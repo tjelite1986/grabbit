@@ -6828,7 +6828,9 @@ async function lookupGenres(artist, title, tags) {
 }
 
 // GET /api/playlists -> saved playlists (subscriptions for new-track checks).
-app.get('/api/playlists', (_req, res) => res.json({ ok: true, playlists: playlistPayload(readPlaylists()) }));
+// watchIntervalMinutes lets a UI say how often watched playlists are re-probed.
+app.get('/api/playlists', (_req, res) =>
+  res.json({ ok: true, playlists: playlistPayload(readPlaylists()), watchIntervalMinutes: WATCH_INTERVAL_MINUTES }));
 
 // POST /api/playlists/save?url=...&name=... -> add (or rename) a saved playlist.
 app.post('/api/playlists/save', (req, res) => {

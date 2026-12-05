@@ -514,3 +514,8 @@ body.embed-page .view { padding: 0; }
   .job.batch-row { grid-template-columns: 48px 1fr auto; }
   .job.batch-row .acts { grid-column: auto; }
 }
+.batch-watch { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; cursor: pointer; }
+.batch-watch input[type='checkbox'] { width: 18px; height: 18px; accent-color: var(--accent); }
+.job.pl-row { grid-template-columns: 1fr auto; padding: 8px 12px; }
+.pl-row .acts { align-items: center; gap: 8px; }
+.pl-row .s { white-space: normal; }
