@@ -16,20 +16,35 @@ test('kindOfFile', () => {
   assert.strictEqual(kindOfFile('x.md'), null);
 });
 
-test('candidates rank the item kind first and keep 18+ roots from general items', () => {
+test('candidates: bound file first, own kind next, 18+ name clash fails closed', () => {
   const rows = [
     { root: '/navidrome-music', rel: 'A/clip.m4a' },
     { root: '/tikshortis-shorts', rel: 'main/c/clip.web.mp4' },
-    { root: '/adults', rel: 'clip.mp4' },
-    { root: '/elitev2-shorts', rel: '18plus/_import/clip.mp4' },
+    { root: '/downloads', rel: 'videos/clip.mp4', item_id: 7 },
     { root: '/tikshortis-shorts', rel: 'main/c/clip.md' },
+    { root: '/adults', rel: 'other.mp4' },
+    { root: '/elitev2-shorts', rel: '18plus/_import/x.mp4' },
+  ];
+  const isAdultPath = (p) => p.startsWith('/adults/');
+  const idx = new ItemFileIndex({ rows: () => rows, isAdultPath });
+  assert.deepStrictEqual(idx.candidates({ id: 7, filename: 'clip.mp4', kind: 'video', audience: 'general' }),
+    ['/downloads/videos/clip.mp4', '/tikshortis-shorts/main/c/clip.web.mp4', '/navidrome-music/A/clip.m4a']);
+  assert.strictEqual(idx.candidates({ id: 1, filename: 'clip.m4a', kind: 'audio', audience: 'general' })[0], '/navidrome-music/A/clip.m4a');
+  // A general item whose name also matches a file under an 18+ root gets nothing.
+  assert.deepStrictEqual(idx.candidates({ id: 2, filename: 'other.mp4', kind: 'video', audience: 'general' }), []);
+  assert.deepStrictEqual(idx.candidates({ id: 3, filename: 'x.mp4', kind: 'video', audience: 'unknown' }), []);
+  // An 18+ item may use them.
+  assert.deepStrictEqual(idx.candidates({ id: 2, filename: 'other.mp4', kind: 'video', audience: 'adult' }), ['/adults/other.mp4']);
+  assert.deepStrictEqual(idx.candidates({ filename: null }), []);
+});
+
+test('a content hash binds a file to the item', () => {
+  const rows = [
+    { root: '/a', rel: 'n.mp4', sha256: 'aa' },
+    { root: '/b', rel: 'n.mp4', sha256: 'bb' },
   ];
   const idx = new ItemFileIndex({ rows: () => rows });
-  assert.deepStrictEqual(idx.candidates({ filename: 'clip.mp4', kind: 'video', audience: 'general' }),
-    ['/tikshortis-shorts/main/c/clip.web.mp4', '/navidrome-music/A/clip.m4a']);
-  assert.deepStrictEqual(idx.candidates({ filename: 'clip.m4a', kind: 'audio', audience: 'general' })[0], '/navidrome-music/A/clip.m4a');
-  assert.strictEqual(idx.candidates({ filename: 'clip.mp4', kind: 'video', audience: 'adult' }).length, 4);
-  assert.deepStrictEqual(idx.candidates({ filename: null }), []);
+  assert.strictEqual(idx.candidates({ id: 1, filename: 'n.mp4', kind: 'video', sha256: 'bb' })[0], '/b/n.mp4');
 });
 
 test('the index is rebuilt after its ttl', () => {

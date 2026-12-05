@@ -4923,10 +4923,46 @@ function withHistory(out) {
 // the duplicate scan's file list (item-file.js). The picture is a frame of the
 // video, the image itself, or an audio file's embedded cover, stored under the
 // item's own ref (`i:<key>`) so the provenance index gates it like any frame.
+// The roots whose files may be 18+: the scan's own adult and mixed-audience
+// roots, the 18+ library, the 18+ app's folders and every retired root, each
+// as configured and as resolved. A general item never takes a picture there.
+let itemAdultRoots = null;
+function itemAdultRootList() {
+  if (itemAdultRoots) return itemAdultRoots;
+  const raw = [
+    ...DUPE_ROOT_CANDIDATES.filter((r) => r.adult || r.mixedAudience).map((r) => r.path),
+    ADULTS_DIR, ELITE_ROOT, ADSHORTIS_LIBRARY_DIR, ...DUPE_RETIRED_ROOTS,
+  ].filter(Boolean);
+  const set = new Set();
+  for (const p of raw) {
+    set.add(path.resolve(p));
+    const real = realPathOrNull(p);
+    if (real) set.add(real);
+  }
+  itemAdultRoots = [...set];
+  return itemAdultRoots;
+}
+// Cheap (prefix only) for the index of every scanned file; `deep` also
+// resolves the file itself and asks the retired-root test, for the one file a
+// picture is about to be made from.
+function isItemAdultPath(p, deep = false) {
+  const abs = path.resolve(p);
+  const under = (f, root) => f === root || f.startsWith(root.endsWith(path.sep) ? root : root + path.sep);
+  if (itemAdultRootList().some((root) => under(abs, root))) return true;
+  if (!deep) return false;
+  const real = realPathOrNull(abs);
+  if (real && itemAdultRootList().some((root) => under(real, root))) return true;
+  try {
+    return isRetiredDupeRoot(abs);
+  } catch {
+    return true;
+  }
+}
 const ITEM_FILES = new itemFileLib.ItemFileIndex({
   rows: () => (ITEM_STORE && ITEM_STORE.raw
-    ? ITEM_STORE.raw.prepare('SELECT root, rel FROM file_hashes WHERE gone_at IS NULL').iterate()
+    ? ITEM_STORE.raw.prepare('SELECT root, rel, item_id, sha256 FROM file_hashes WHERE gone_at IS NULL').iterate()
     : []),
+  isAdultPath: (p) => isItemAdultPath(p),
 });
 const ITEM_THUMB_MISS_MS = 6 * 3600 * 1000;
 const itemThumbMisses = new Map();
@@ -4956,6 +4992,7 @@ function frameFromAudio(src) {
 }
 async function makeItemFrame(item) {
   for (const file of ITEM_FILES.candidates(item)) {
+    if (item.audience !== 'adult' && isItemAdultPath(file, true)) continue;
     if (!fs.existsSync(file)) continue;
     const kind = itemFileLib.kindOfFile(file);
     const buf = await withLocalThumbSlot(() => (kind === 'video' ? frameFromVideo(file, null)
