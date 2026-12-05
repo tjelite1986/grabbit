@@ -1030,3 +1030,30 @@ test('smart route + classify on import: General goes to Shorts or Long Videos, 1
   assert.equal(mediaFiles(s.apps.ads).length, 1, filesUnder(s.apps.ads).join('\n'));
   assert.equal(filesUnder(path.join(root, 'downloads', 'review')).length, 0);
 });
+
+test('source rules: the owner sets General or 18+ per source in Settings; 18+ still wins; removing a rule stops it', async (t) => {
+  const s = await boot(t, { profileList: [{ name: 'Adult Star', audience: 'adult' }] });
+  const rule = (source, r) => fetch(`${s.base}/api/hub/source-rules`, {
+    method: 'POST', headers: { ...s.headers, 'Content-Type': 'application/json' }, body: JSON.stringify({ source, rule: r }),
+  });
+  assert.equal((await rule('tiktok', 'general')).status, 200);
+  assert.equal((await rule('fikfap', 'adult')).status, 200);
+  assert.equal((await rule('redgifs', 'general')).status, 400);
+  const src = await (await fetch(`${s.base}/api/hub/sources`, { headers: s.headers })).json();
+  assert.equal(src.sources.find((x) => x.id === 'tiktok').rule, 'general');
+
+  const g = await s.saveJob(s.fakeUrl('video', 'tiktok', 'newcomer', 'sr1'), 'main');
+  assert.equal(g.job.status, 'done', JSON.stringify(g) + s.logs());
+  const a = await s.saveJob(s.fakeUrl('video', 'tiktok', 'Adult Star', 'sr2'), 'main');
+  assert.match(String(a.job.error), /18\+/);
+  const f = await s.saveJob(s.fakeUrl('video', 'fikfap', 'someone', 'sr3'), 'main');
+  assert.match(String(f.job.error), /18\+/);
+  // The synchronous route co-hosted apps call obeys the same rule.
+  const sync = await s.save(s.fakeUrl('video', 'tiktok', 'other', 'sr4'), 'main');
+  assert.equal(sync.status, 200, JSON.stringify(sync.body));
+
+  assert.equal((await rule('tiktok', '')).status, 200);
+  const off = await s.saveJob(s.fakeUrl('video', 'tiktok', 'newcomer', 'sr5'), 'main');
+  assert.match(String(off.job.error), /not classified/);
+  assert.ok(!s.generalFiles().some((x) => /sr2|sr3|sr5/.test(x)), s.generalFiles().join('\n'));
+});

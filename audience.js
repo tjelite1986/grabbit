@@ -170,6 +170,9 @@ function indexProfiles(store, keyOf = norm) {
 //   requested:  'adult' when the job tightens the audience, else anything
 //   prior:      the audience this item was recorded with before, or null
 //   priorByHand: true when the owner set that audience by hand
+//   sourceRule: the owner's standing rule for this source (source-rules.js):
+//               'adult' adds an 18+ signal, 'general' is the weakest General
+//               evidence, below every 18+ signal and every hand decision
 // -> { audience, reasons: [string], profileId: number|null }
 function classify(input, store, { keyOf = norm, index = null } = {}) {
   const i = input || {};
@@ -182,6 +185,7 @@ function classify(input, store, { keyOf = norm, index = null } = {}) {
   if (i.requested === 'adult') reasons.push('the job saves it as 18+');
   if (i.prior === 'adult') reasons.push('this item was recorded as 18+ before');
   if (isAdultSite(i.site, i.extractor, i.sourceUrl)) reasons.push('the source site is an 18+ site');
+  if (i.sourceRule === 'adult') reasons.push('your source rule classifies this source 18+');
   const matches = matchProfiles(store, { creatorKey, handle, platform }, keyOf, index);
   const adultProfile = matches.find((m) => effectiveAudience(m.profile) === 'adult');
   if (adultProfile) reasons.push(`the creator matches the 18+ profile #${adultProfile.profile.id}`);
@@ -199,6 +203,10 @@ function classify(input, store, { keyOf = norm, index = null } = {}) {
       reasons: [`the creator matches the general profile #${general.profile.id} (classified by hand)`],
       profileId: general.profile.id,
     };
+  }
+
+  if (i.sourceRule === 'general') {
+    return { audience: 'general', reasons: ['your source rule classifies this source General'], profileId: null };
   }
 
   if (!creatorKey && !handle) reasons.push('the item has no creator');
