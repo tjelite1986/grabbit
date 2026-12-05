@@ -3433,19 +3433,48 @@
   const SOURCE_CLASS_LABEL = { general: 'General (suggestion)', review: 'Review', adult: '18+' };
   // Cached for a minute: live repaints rebuild this page on every job event.
   let sourcesCache = null;
+  // The owner's standing rule for one source: off, General or 18+. An 18+
+  // site is 18+ whatever the rule, so it gets no General choice.
+  function sourceRuleSelect(src) {
+    const opts = [['', 'Off (Review)'], ['general', 'General'], ['adult', '18+']].filter(([v]) => !(v === 'general' && src.class === 'adult'));
+    const sel = h('select', { class: 'field small', 'aria-label': `Auto-classify ${src.label}` },
+      opts.map(([v, label]) => h('option', { value: v, selected: (src.rule || '') === v }, label)));
+    sel.addEventListener('change', async () => {
+      const rule = sel.value;
+      if (rule === 'general' && !confirm(`Classify everything downloaded from ${src.label} from now on as General? It can then go to Tikshortis, Platform and the posts library without Review.`)) {
+        sel.value = src.rule || '';
+        return;
+      }
+      sel.disabled = true;
+      try {
+        await jsonPost('/api/hub/source-rules', { source: src.id, rule });
+        src.rule = rule || null;
+        sourcesCache = null;
+        toast(rule ? `${src.label}: ${rule === 'adult' ? '18+' : 'General'} from now on` : `${src.label}: back to Review`);
+      } catch (e) {
+        sel.value = src.rule || '';
+        toast(e.message);
+      } finally {
+        sel.disabled = false;
+      }
+    });
+    return sel;
+  }
   function smartRoutingCard() {
     const box = h('div', null, h('p', { class: 'empty' }, 'Loading ...'));
     const fresh = sourcesCache && Date.now() - sourcesCache.at < 60000;
     (fresh ? Promise.resolve(sourcesCache.d) : api('/api/hub/sources').then((d) => { sourcesCache = { at: Date.now(), d }; return d; })).then((d) => {
       box.replaceChildren(h('table', null,
-        h('thead', null, h('tr', null, h('th', null, 'Source'), h('th', null, 'Class'), h('th', null, ''))),
+        h('thead', null, h('tr', null, h('th', null, 'Source'), h('th', null, 'Class'), h('th', null, 'Auto-classify'), h('th', null, ''))),
         h('tbody', null, d.sources.map((src) => h('tr', null,
           h('td', null, src.label),
           h('td', null, SOURCE_CLASS_LABEL[src.class] || src.class,
             src.specClass && src.specClass !== src.class ? h('span', { class: 'muted' }, ` (table: ${SOURCE_CLASS_LABEL[src.specClass]}; 18+ site, so 18+ wins)`) : null),
+          h('td', null, sourceRuleSelect(src)),
           h('td', { class: 'muted' }, src.detected ? 'new source' : src.seen ? 'in use' : ''))))));
     }).catch((e) => box.replaceChildren(h('p', { class: 'empty' }, e.message)));
     return card('Smart video routing', 'share', null,
+      h('p', null, 'Auto-classify: everything downloaded from a source from now on is classified the way you choose, so it does not wait in Review. 18+ still wins over General, and nothing already downloaded changes.'),
       h('p', null, 'Pick "Smart routing" as the destination when you add a link. Portrait goes to Shorts at any length, landscape to Long Videos (the server library), square and unknown orientation to Review (the server-library folder "review", which no app imports from).'),
       h('p', { class: 'note' }, '18+ always wins: an 18+ site, creator or item goes to the 18+ libraries. A General source is only a suggestion: a creator reaches Shorts after you classify them General in Review. New sources start as Review, and nothing already downloaded is reclassified. Every routing decision is logged in routing.jsonl in the data folder.'),
       box);

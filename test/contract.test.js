@@ -333,6 +333,16 @@ test('only the owner can classify on import: no app, not the internal token', as
   assert.match((await internal.json()).error, /only available to the owner/);
 });
 
+test('only the owner can set source rules: no app, not the internal token', async () => {
+  const body = JSON.stringify({ source: 'tiktok', rule: 'general' });
+  const { cookie } = await appLogin(pw['grabbit-send']);
+  const app = await fetch(`${base}/api/hub/source-rules`, { method: 'POST', headers: { Cookie: cookie, 'Content-Type': 'application/json' }, body });
+  assert.equal(app.status, 403);
+  const internal = await fetch(`${base}/api/hub/source-rules`, { method: 'POST', headers: { 'X-Grabbit-Token': 'internal-test-token', 'Content-Type': 'application/json' }, body });
+  assert.equal(internal.status, 403);
+  assert.ok(!fs.existsSync(path.join(dirs.data, 'source-rules.json')));
+});
+
 test('an app login does not clear the shared-password failure window', async () => {
   const hdr = { 'Content-Type': 'application/x-www-form-urlencoded', 'X-Forwarded-For': '203.0.113.9' };
   // Without trust proxy the key is the socket peer, the same for every call here.

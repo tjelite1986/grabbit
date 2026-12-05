@@ -1,0 +1,44 @@
+'use strict';
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const SR = require('../source-rules');
+const audience = require('../audience');
+
+test('sanitize: known values only, never General for an 18+ site', () => {
+  assert.deepEqual(SR.sanitize({ tiktok: 'general', fikfap: 'adult', redgifs: 'general', x: 'maybe', '': 'adult' }), { tiktok: 'general', fikfap: 'adult' });
+  assert.deepEqual(SR.sanitize(null), {});
+  assert.deepEqual(SR.sanitize([1]), {});
+});
+
+test('store: set, remove, refuse; ruleFor matches by site, host or extractor', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'grabbit-sr-'));
+  const file = path.join(dir, 'source-rules.json');
+  const store = SR.createStore(file, (f, v) => fs.writeFileSync(f, JSON.stringify(v)));
+  store.set('TikTok', 'general');
+  store.set('fikfap', 'adult');
+  assert.throws(() => store.set('redgifs', 'general'), /18\+ site/);
+  assert.throws(() => store.set('tiktok', 'bogus'), /rule must be/);
+  assert.equal(store.ruleFor({ site: 'tiktok' }), 'general');
+  assert.equal(store.ruleFor({ sourceUrl: 'https://www.tiktok.com/@a/video/1' }), 'general');
+  assert.equal(store.ruleFor({ site: 'fikfap' }), 'adult');
+  assert.equal(store.ruleFor({ site: 'youtube' }), null);
+  assert.equal(store.ruleFor({ sourceUrl: 'https://tiktok.com.attacker.example/v' }), null);
+  store.set('tiktok', '');
+  assert.equal(store.ruleFor({ site: 'tiktok' }), null);
+  assert.deepEqual(JSON.parse(fs.readFileSync(file, 'utf8')), { fikfap: 'adult' });
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test('audience.classify: a General rule never beats an 18+ signal; an 18+ rule always wins', () => {
+  const store = { profiles: [] };
+  const c = (input) => audience.classify(input, store).audience;
+  assert.equal(c({ creatorKey: 'x', site: 'tiktok', sourceRule: 'general' }), 'general');
+  assert.equal(c({ creatorKey: 'x', site: 'tiktok' }), 'unknown');
+  assert.equal(c({ creatorKey: 'x', site: 'tiktok', sourceRule: 'general', prior: 'adult' }), 'adult');
+  assert.equal(c({ creatorKey: 'x', site: 'tiktok', sourceRule: 'general', requested: 'adult' }), 'adult');
+  assert.equal(c({ creatorKey: 'x', site: 'pornhub', sourceRule: 'general' }), 'adult');
+  assert.equal(c({ creatorKey: 'x', site: 'fikfap', sourceRule: 'adult', prior: 'general', priorByHand: true }), 'adult');
+});

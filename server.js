@@ -61,6 +61,7 @@ const { isTransientDownloadError, retryDelayMs, isRetryableError } = require('./
 const { durationKnown, fmtClock, contentDisposition, safeExt, imageMime } = require('./media-format');
 const sourceMeta = require('./source-meta');
 const smartRouting = require('./smart-routing');
+const sourceRules = require('./source-rules');
 const itemMeta = require('./item-meta');
 const dupeScan = require('./dupe-scan');
 const { DupeTrash, TrashError } = require('./dupe-trash');
@@ -221,6 +222,9 @@ const AUDIO_FORMATS = ['best', 'm4a', 'mp3', 'opus', 'flac', 'wav', 'vorbis', 'a
 // outside Docker the default is repo-relative, because a plain `npm start` as a
 // normal user cannot create /data and the README promises it needs no config.
 const DATA_DIR = process.env.DATA_DIR || path.join(__dirname, 'data');
+// The owner's standing classification per source (Settings). writeJsonAtomic
+// is a function declaration further down, so it is defined by now.
+const SOURCE_RULES = sourceRules.createStore(path.join(DATA_DIR, 'source-rules.json'), (f, v) => writeJsonAtomic(f, v));
 
 // Plain server download library (alternative to the elite-v2 import). Files are
 // auto-routed by type; PHOTOS_DIR takes the images that are not sent to posts.
@@ -536,6 +540,7 @@ const STATE_FILES = [
   'gda-clients.json',
   'profiles.json',
   'inbox-settings.json',
+  'source-rules.json',
   'thumb-index.json',
   // Native Adshortis: the key that seals linked sessions. Its login records
   // (ads-logins.json) are left out on purpose: a restored copy would bring
@@ -3989,6 +3994,7 @@ function classifyJob(destination, job, { readOnly = false, priorRow = null } = {
         requested: destination === '18plus' || (job && job.audience === 'adult') ? 'adult' : null,
         prior: prior ? prior.audience : null,
         priorByHand: Boolean(prior && prior.classified_by_hand),
+        sourceRule: SOURCE_RULES.ruleFor({ site: job && job.site, extractor: job && job.extractor, sourceUrl: job && job.sourceUrl }),
       },
       store,
       { keyOf: creatorKey }
@@ -4693,9 +4699,30 @@ app.get('/api/hub/sources', (_req, res) => {
     const { stats } = readProfiles();
     const seen = new Set();
     for (const s of stats.values()) s.sites.forEach((x) => seen.add(x));
-    res.json({ ok: true, reviewFolder: smartRouting.REVIEW_FOLDER, sources: smartRouting.sourceOverview([...seen]) });
+    const rules = SOURCE_RULES.read();
+    // A source with a rule is listed even before anything was downloaded from it.
+    for (const id of Object.keys(rules)) seen.add(id);
+    const sources = smartRouting.sourceOverview([...seen]).map((src) => ({ ...src, rule: rules[src.id] || null }));
+    res.json({ ok: true, reviewFolder: smartRouting.REVIEW_FOLDER, sources });
   } catch (e) {
     profileError(res, e);
+  }
+});
+// POST /api/hub/source-rules { source, rule: 'general' | 'adult' | '' }
+// The owner's standing classification for everything later downloaded from a
+// source. Not for apps or the internal token: a rule is the owner's hand.
+app.post('/api/hub/source-rules', (req, res) => {
+  if (!req.principal || req.principal.audience !== 'admin' || req.principal.kind === 'internal') {
+    return res.status(403).json({ ok: false, error: 'Only the owner can set source rules' });
+  }
+  const b = req.body || {};
+  try {
+    const r = SOURCE_RULES.set(String(b.source || ''), b.rule ? String(b.rule) : '');
+    console.log(`source rules: ${r.id} -> ${r.rule || 'no rule'} (set by the owner)`);
+    scheduleAudienceChanged();
+    res.json({ ok: true, ...r, rules: SOURCE_RULES.read() });
+  } catch (e) {
+    res.status(400).json({ ok: false, error: String(e.message || e) });
   }
 });
 // GET /api/hub/review/creators?q=&group=&limit=&offset= -> unclassified profiles, most files first.
@@ -8181,7 +8208,9 @@ function smartRoute(job, meta, params) {
     facts.audience = main.c ? main.c.audience : 'unknown';
     // The owner classified this very item general on the Add form: an unknown
     // source then no longer holds it back in Review.
-    facts.ownerGeneral = params.classify === 'general' && facts.audience === 'general' && !main.why;
+    // So did a standing source rule the owner set in Settings.
+    const rule = SOURCE_RULES.ruleFor(meta);
+    facts.ownerGeneral = (params.classify === 'general' || rule === 'general') && facts.audience === 'general' && !main.why;
     if (ELITE_ENABLED && !shortsUnavailable('18plus')) {
       facts.shorts18 = !audienceVerdict('18plus', meta, { readOnly: true }).why;
     }
