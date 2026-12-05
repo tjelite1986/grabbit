@@ -15,6 +15,7 @@
 
 const fs = require('fs');
 const smartRouting = require('./smart-routing');
+const { platformOfSite } = require('./audience');
 
 const RULES = ['general', 'adult'];
 const MAX_RULES = 200;
@@ -32,11 +33,40 @@ function sanitize(raw) {
   return out;
 }
 
-// The rule for one job's source, or null.
+function hostOf(url) {
+  try {
+    return new URL(String(url)).hostname.toLowerCase();
+  } catch {
+    return '';
+  }
+}
+
+// The ids a job names exactly: a platform recognised by its own domain or
+// subdomain (platformOfSite), or a site slug / extractor key that already is
+// the bare id. The loose slug sourceIdOf builds ("tik-tok.net" -> "tiktok")
+// is never exact.
+function exactIds({ site, extractor, sourceUrl }) {
+  const out = new Set();
+  for (const v of [site, extractor, hostOf(sourceUrl)]) {
+    const s = String(v || '').trim().toLowerCase();
+    if (!s) continue;
+    const p = platformOfSite(s);
+    if (p) out.add(p);
+    if (/^[a-z0-9]+$/.test(s)) out.add(s);
+  }
+  return out;
+}
+
+// The rule for one job's source, or null. An 18+ rule may match loosely, since
+// that only ever tightens. A General rule applies only to an exact match, so a
+// lookalike host (tiktok.net, tik-tok.com) never borrows a General rule.
 function ruleFor(rules, { site, extractor, sourceUrl } = {}) {
   if (!rules) return null;
   const id = smartRouting.classifySource({ site, extractor, sourceUrl }).id;
-  return Object.prototype.hasOwnProperty.call(rules, id) ? rules[id] : null;
+  if (!Object.prototype.hasOwnProperty.call(rules, id)) return null;
+  const rule = rules[id];
+  if (rule === 'general' && !exactIds({ site, extractor, sourceUrl }).has(id)) return null;
+  return rule;
 }
 
 // A file-backed store. `writeJsonAtomic(file, value)` is the server's own.

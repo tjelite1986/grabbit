@@ -26,6 +26,13 @@ test('store: set, remove, refuse; ruleFor matches by site, host or extractor', (
   assert.equal(store.ruleFor({ site: 'fikfap' }), 'adult');
   assert.equal(store.ruleFor({ site: 'youtube' }), null);
   assert.equal(store.ruleFor({ sourceUrl: 'https://tiktok.com.attacker.example/v' }), null);
+  // Lookalike hosts never borrow a General rule; an 18+ rule may match loosely.
+  for (const j of [{ site: 'tiktok.net' }, { sourceUrl: 'https://tiktok.net/x' }, { sourceUrl: 'https://tik-tok.com/x' }, { site: 'tik_tok' }]) {
+    assert.equal(store.ruleFor(j), null, JSON.stringify(j));
+  }
+  assert.equal(store.ruleFor({ extractor: 'TikTok' }), 'general');
+  assert.equal(store.ruleFor({ sourceUrl: 'https://vm.tiktok.com/x' }), 'general');
+  assert.equal(store.ruleFor({ sourceUrl: 'https://fik-fap.net/x' }), 'adult');
   store.set('tiktok', '');
   assert.equal(store.ruleFor({ site: 'tiktok' }), null);
   assert.deepEqual(JSON.parse(fs.readFileSync(file, 'utf8')), { fikfap: 'adult' });
