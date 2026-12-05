@@ -8133,17 +8133,55 @@ function queueJobRetry(job, params, err) {
   });
 }
 
+// The owner's classification chosen on the hub's Add form ("Classify as"),
+// applied to the item behind this job as a hand classification, exactly as the
+// Review page would record it. 18+ always wins: an item, creator or site with
+// any 18+ signal is never made general, and the job then goes on as 18+.
+// Never throws: a failure leaves the item unclassified (Review), which is the
+// fail-closed outcome. Returns the audience applied, or null.
+function applyOwnerClassification(job, meta, audienceChoice) {
+  if (!ITEM_STORE || !['general', 'adult'].includes(audienceChoice)) return null;
+  const subject = { ...job, extractor: meta.extractor, mediaType: meta.mediaType, audioOnly: job.audioOnly };
+  if (!itemKeyOf(subject)) {
+    console.log(`classify on import: job ${job.id} has no source id or URL, left in Review`);
+    return null;
+  }
+  try {
+    const c = classifyJob('main', subject);
+    let aud = audienceChoice;
+    if (aud === 'general' && c.audience === 'adult') {
+      console.log(`classify on import: job ${job.id} stays 18+ (${c.reasons.join('; ')}), not made general`);
+      aud = 'adult';
+    }
+    const base = aud === 'adult' && c.audience !== 'adult'
+      ? { audience: 'adult', reasons: ['classified 18+ by hand on import'], profileId: c.profileId }
+      : c;
+    const item = recordItemWithMeta(subject, base, null);
+    if (!item) return null;
+    const r = ITEM_STORE.classifyItems([item.id], aud);
+    if (r.changed.length) scheduleAudienceChanged();
+    console.log(`classify on import: item ${item.id} (${job.creator || 'no creator'}) classified ${aud} by hand from job ${job.id}`);
+    return aud;
+  } catch (e) {
+    console.error(`classify on import: job ${job.id} left unclassified: ${e.message}`);
+    return null;
+  }
+}
+
 // The smart route for one resolved video: the read-only audience verdicts feed
 // smartRouting.decideRoute, the decision lands on the job and the routing log,
 // and the caller switches params to it. The audience gate still runs at write
 // time; this only chooses where to ask.
 function smartRoute(job, meta, params) {
-  const facts = { audience: 'unknown', mainRefusal: null, shortsMain: false, shorts18: false };
+  const facts = { audience: 'unknown', mainRefusal: null, shortsMain: false, shorts18: false, ownerGeneral: false };
   try {
     facts.shortsMain = ELITE_ENABLED && !shortsUnavailable('main');
     const main = audienceVerdict('main', meta, { readOnly: true });
     facts.mainRefusal = main.why || null;
     facts.audience = main.c ? main.c.audience : 'unknown';
+    // The owner classified this very item general on the Add form: an unknown
+    // source then no longer holds it back in Review.
+    facts.ownerGeneral = params.classify === 'general' && facts.audience === 'general' && !main.why;
     if (ELITE_ENABLED && !shortsUnavailable('18plus')) {
       facts.shorts18 = !audienceVerdict('18plus', meta, { readOnly: true }).why;
     }
@@ -8219,6 +8257,10 @@ async function runJob(job, params) {
     // survives being shared as a different URL.
     site: meta.site || null, mediaId: meta.mediaId || null,
   });
+
+  // The owner chose the audience when starting the job: record it by hand now,
+  // before routing and the gate read the item.
+  if (params.classify) applyOwnerClassification(job, { ...meta, mediaType }, params.classify);
 
   // Smart Video Routing picks the destination now that orientation, source
   // and creator are known. Images keep the destination they were sent to.
@@ -8896,9 +8938,22 @@ function startJobFromQuery(query, who, via) {
       // Smart Video Routing: the server picks the video destination from the
       // orientation, the source and the audience once the URL is resolved.
       route: req.query.route === 'smart' ? 'smart' : null,
+      // The owner's classification for what this job downloads (general |
+      // adult), applied by hand as soon as the link is resolved; see
+      // applyOwnerClassification. Absent means Review as before.
+      classify: ['general', 'adult'].includes(req.query.classify) ? req.query.classify : null,
     };
   } catch (e) {
     return { status: 400, body: { ok: false, error: String(e.message || e) } };
+  }
+  if (params.classify) {
+    // A classification is the owner's hand: an app may never make its own
+    // items general (or anything else) by asking. The internal token is an app
+    // too (co-hosted callers), even though it carries admin scope.
+    if (who.audience !== 'admin' || who.kind === 'internal') return { status: 400, body: { ok: false, error: 'classify is only available to the owner.' } };
+    if (params.classify === 'general' && params.dest === 'elite' && params.channel === '18plus') {
+      return { status: 400, body: { ok: false, error: 'A save into the 18+ app cannot be classified general.' } };
+    }
   }
   if (params.route) {
     // The owner's web UI only: an app names its own target, and a smart route

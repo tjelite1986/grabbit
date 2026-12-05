@@ -415,6 +415,14 @@
     return out;
   }
   const DEST_KEY = 'grabbit.hub.dest';
+  // The owner's "Classify as" choice on the Add form, kept between visits so a
+  // run of downloads does not need a trip to Review for each one.
+  const CLASSIFY_KEY = 'grabbit.hub.classify';
+  const CLASSIFY_CHOICES = [
+    { value: '', label: 'Classify: later in Review' },
+    { value: 'general', label: 'Classify: General' },
+    { value: 'adult', label: 'Classify: 18+' },
+  ];
 
   // The form survives live repaints (job events re-render the dashboard), so
   // a half-typed link is not wiped. It is rebuilt on navigation only.
@@ -441,6 +449,10 @@
         : general.map(opt));
     const webBox = h('input', { type: 'checkbox' });
     const webLabel = h('label', null, webBox, ' Web copy (H.264/AAC) next to the original');
+    const savedClassify = localStorage.getItem(CLASSIFY_KEY) || '';
+    const classify = h('select', { class: 'field', 'aria-label': 'Classify as', title: 'Classified by hand as soon as the link is resolved. 18+ always wins: an item, creator or site that is 18+ is never made General.' },
+      CLASSIFY_CHOICES.map((c) => h('option', { value: c.value, selected: c.value === savedClassify }, c.label)));
+    classify.addEventListener('change', () => localStorage.setItem(CLASSIFY_KEY, classify.value));
     const adultBox = h('input', { type: 'checkbox' });
     const adultLabel = h('label', { class: 'adult-confirm' }, adultBox, ' This link is 18+ content for Adshortis');
     const syncDest = () => {
@@ -448,6 +460,8 @@
       webLabel.hidden = !(d && d.shorts);
       adultLabel.hidden = !(d && d.adult);
       adultBox.checked = false;
+      // Audio libraries and the 18+ app have no General/18+ choice to make.
+      classify.hidden = !d || !!d.adult || ['navidrome', 'audiobooks'].includes(d.value);
     };
     select.addEventListener('change', () => {
       const d = dests.find((x) => x.value === select.value);
@@ -468,20 +482,22 @@
         if (d.adult && !adultBox.checked) return toast('Confirm that this link is 18+ content first');
         const q = new URLSearchParams({ url: input.value.trim(), device: '0', ...d.q });
         if (d.shorts && webBox.checked) q.set('web', '1');
+        if (!classify.hidden && classify.value) q.set('classify', classify.value);
         button.disabled = true;
         try {
           await api('/api/jobs/start?' + q.toString());
           connectStream();
           input.value = '';
           adultBox.checked = false;
-          toast(`Queued for ${d.label}`);
+          const cl = !classify.hidden && CLASSIFY_CHOICES.find((c) => c.value && c.value === classify.value);
+          toast(`Queued for ${d.label}${cl ? ` (${cl.value === 'adult' ? '18+' : 'General'})` : ''}`);
         } catch (err) {
           toast(err.message);
         } finally {
           button.disabled = false;
         }
       },
-    }, h('span', { class: 'field-wrap', style: 'display:contents' }, input), select, button);
+    }, h('span', { class: 'field-wrap', style: 'display:contents' }, input), select, classify, button);
     const sites = ((state.summary && state.summary.sites) || []).slice(0, 8);
     return h('section', { class: 'card grab' },
       big ? h('h2', null, icon('link'), 'Add a link') : null,

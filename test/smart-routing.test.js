@@ -96,3 +96,20 @@ test('decideRoute: the full table', () => {
 function pick(d) {
   return [d.dest, d.channel, d.folder, d.route];
 }
+
+test('decideRoute: an owner General verdict on the Add form skips Review, never 18+', () => {
+  const facts = { audience: 'general', mainRefusal: null, shortsMain: true, shorts18: true, ownerGeneral: true };
+  const P = { width: 1080, height: 1920 };
+  // An unknown source no longer holds the owner's General item back.
+  assert.equal(R.decideRoute({ ...P, site: 'brandnew.example' }, facts).route, 'shorts');
+  assert.equal(R.decideRoute({ ...P, site: 'brandnew.example' }, { ...facts, ownerGeneral: false }).route, 'review');
+  // Square, unknown orientation or no Shorts library: Long Videos, not Review.
+  assert.equal(R.decideRoute({ width: 1080, height: 1080, site: 'tiktok' }, facts).route, 'long-videos');
+  assert.equal(R.decideRoute({ site: 'tiktok' }, facts).route, 'long-videos');
+  assert.equal(R.decideRoute({ ...P, site: 'tiktok' }, { ...facts, shortsMain: false }).route, 'long-videos');
+  // 18+ still wins over the owner's flag.
+  assert.equal(R.decideRoute({ ...P, site: 'redgifs' }, facts).route, 'shorts-18');
+  assert.equal(R.decideRoute({ ...P, site: 'tiktok' }, { ...facts, audience: 'adult' }).route, 'shorts-18');
+  // The flag alone without a General verdict does nothing.
+  assert.equal(R.decideRoute({ ...P, site: 'brandnew.example' }, { ...facts, audience: 'unknown' }).route, 'review');
+});
