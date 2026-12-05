@@ -92,6 +92,8 @@
     const s = String(u || '');
     if (/^https?:\/\//i.test(s)) return adultParam('/api/thumb?url=' + encodeURIComponent(s) + '&v=2');
     if (/^\/api\/thumb\?id=f-[0-9a-f]{40}$/.test(s)) return adultParam(`${s}&v=2`);
+    // A library item's picture made from its own file on first view.
+    if (/^\/api\/library\/thumb\?key=[^&#]+$/.test(s)) return adultParam(s);
     return null;
   };
   // H4: the Media page's 18+ and Unclassified views are the hub's 18+ view, the
@@ -1481,7 +1483,8 @@
           : h('p', { class: 'empty' }, qNow ? 'Nothing matches the search here.' : 'Nothing here yet.'),
         items.length < total
           ? h('button', { class: 'btn ghost small', type: 'button', onclick: () => loadItems(items.length) }, `Show more (${num(total - items.length)} left)`)
-          : null);
+          // replaceChildren() would print a null as the text "null".
+          : '');
       paintBulk();
     }
 

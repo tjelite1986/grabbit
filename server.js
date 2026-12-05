@@ -24,6 +24,7 @@ const gda = require('./gda');
 const platformDrop = require('./platform-drop');
 const hub = require('./hub');
 const thumbIndexLib = require('./thumb-index');
+const itemFileLib = require('./item-file');
 const profiles = require('./profiles');
 const audience = require('./audience');
 const itemStore = require('./item-store');
@@ -4902,6 +4903,13 @@ function withHistory(out) {
     if (!it.thumb && /^https?:\/\//i.test(e.thumbnail || '')) it.thumb = e.thumbnail;
     if (mediaViewer.isPlainName(e.filename)) it.historyId = e.id;
   }
+  // The history holds only the newest rows. Anything older gets a picture
+  // made from its own file: the frame already taken, or the lazy maker.
+  for (const it of out.items) {
+    if (it.thumb || !it.key || !it.filename) continue;
+    const fid = itemFrameId(it.key);
+    it.thumb = fid ? `/api/thumb?id=${fid}` : `/api/library/thumb?key=${encodeURIComponent(it.key)}`;
+  }
   // The item itself is the provenance of the picture it is listed with.
   for (const it of out.items) {
     if (it.thumb && it.key) {
@@ -4910,6 +4918,94 @@ function withHistory(out) {
   }
   return out;
 }
+// --- Local pictures for library items ---------------------------------------
+// A library item has no folder, only a file name, so its file is found through
+// the duplicate scan's file list (item-file.js). The picture is a frame of the
+// video, the image itself, or an audio file's embedded cover, stored under the
+// item's own ref (`i:<key>`) so the provenance index gates it like any frame.
+const ITEM_FILES = new itemFileLib.ItemFileIndex({
+  rows: () => (ITEM_STORE && ITEM_STORE.raw
+    ? ITEM_STORE.raw.prepare('SELECT root, rel FROM file_hashes WHERE gone_at IS NULL').iterate()
+    : []),
+});
+const ITEM_THUMB_MISS_MS = 6 * 3600 * 1000;
+const itemThumbMisses = new Map();
+const itemThumbMaking = new Map();
+// item key -> frame id, learned from the provenance index once, then kept up to date.
+let itemFrames = null;
+function itemFrameId(key) {
+  if (!itemFrames) {
+    itemFrames = new Map();
+    for (const [id, row] of THUMBS.keys) {
+      if (!id.startsWith('f-')) continue;
+      for (const p of row.provs) {
+        if (p.kind === 'local' && typeof p.ref === 'string' && p.ref.startsWith('i:')) itemFrames.set(p.ref.slice(2), id);
+      }
+    }
+  }
+  const id = itemFrames.get(key);
+  if (id && !cachedThumb(id)) {
+    itemFrames.delete(key);
+    return null;
+  }
+  return id || null;
+}
+function frameFromAudio(src) {
+  // The cover art an audio file carries as an attached picture stream.
+  return ffmpegJpeg(['-i', src, '-map', '0:v:0']);
+}
+async function makeItemFrame(item) {
+  for (const file of ITEM_FILES.candidates(item)) {
+    if (!fs.existsSync(file)) continue;
+    const kind = itemFileLib.kindOfFile(file);
+    const buf = await withLocalThumbSlot(() => (kind === 'video' ? frameFromVideo(file, null)
+      : kind === 'image' ? frameFromImage(file) : frameFromAudio(file)));
+    if (!buf) continue;
+    const input = thumbIn({
+      creator: item.creator_edit || item.creator, site: item.site, sourceUrl: item.source_url,
+      filename: item.filename, itemKey: item.key, audience: item.audience,
+    }, null);
+    const id = storeFrame(`i:${item.key}`, input, buf, 'jpg');
+    if (id) {
+      if (itemFrames) itemFrames.set(item.key, id);
+      return id;
+    }
+  }
+  return null;
+}
+// GET /api/library/thumb?key=<item key>[&audience=adult] -> 302 to the item's
+// frame on /api/thumb, which applies the audience gate; 404 when the item has
+// no file Grabbit can find or read.
+app.get('/api/library/thumb', async (req, res) => {
+  const none = () => res.status(404).json({ ok: false, error: 'No picture for this item' });
+  const key = String(req.query.key || '');
+  if (!key || key.length > 2100 || !ITEM_STORE) return none();
+  const item = ITEM_STORE.get(key);
+  if (!item || !passesAudience(item.audience, wantsAdultView(req))) return none();
+  let id = itemFrameId(key);
+  if (!id) {
+    const missAt = itemThumbMisses.get(key);
+    if (missAt && Date.now() - missAt < ITEM_THUMB_MISS_MS) return none();
+    let job = itemThumbMaking.get(key);
+    if (!job) {
+      job = makeItemFrame(item).catch((e) => {
+        console.warn('library thumb:', e.message);
+        return null;
+      }).finally(() => itemThumbMaking.delete(key));
+      itemThumbMaking.set(key, job);
+    }
+    id = await job;
+    if (!id) {
+      if (itemThumbMisses.size > THUMB_MISS_MAX) itemThumbMisses.clear();
+      itemThumbMisses.set(key, Date.now());
+      return none();
+    }
+  }
+  const q = new URLSearchParams({ id, v: '2' });
+  if (wantsAdultView(req)) q.set('audience', 'adult');
+  res.set('Cache-Control', 'private, no-store');
+  res.redirect(302, `/api/thumb?${q}`);
+});
 app.get('/api/library/items', libraryRoute((lib, req) => withHistory(lib.listItems({
   scope: libScope(req), node: req.query.node, q: req.query.q, uncertain: req.query.uncertain === '1',
   limit: req.query.limit, offset: req.query.offset, store: readProfilesReadOnly().store,
