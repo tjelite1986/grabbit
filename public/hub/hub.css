@@ -519,3 +519,5 @@ body.embed-page .view { padding: 0; }
 .job.pl-row { grid-template-columns: 1fr auto; padding: 8px 12px; }
 .pl-row .acts { align-items: center; gap: 8px; }
 .pl-row .s { white-space: normal; }
+.batch .batch-hint { color: var(--muted); font-size: 13px; }
+.batch .batch-fmt-label { display: inline-flex; align-items: center; gap: 8px; }
