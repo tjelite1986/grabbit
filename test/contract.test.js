@@ -323,6 +323,16 @@ test('an app cannot pick its own folder or pass yt-dlp args', async () => {
   assert.ok(!JSON.stringify(sched.params.extraArgs || []).includes('no-mtime'));
 });
 
+test('only the owner can classify on import: no app, not the internal token', async () => {
+  const q = (extra) => new URLSearchParams({ url: 'https://example.com/c', dest: 'elite', channel: 'main', device: '0', classify: 'general', at: String(FUTURE), ...extra });
+  const { cookie } = await appLogin(pw['grabbit-send']);
+  const app = await fetch(`${base}/api/jobs/start?${q()}`, { headers: { Cookie: cookie } });
+  assert.equal(app.status, 400);
+  const internal = await fetch(`${base}/api/jobs/start?${q()}`, { headers: { 'X-Grabbit-Token': 'internal-test-token' } });
+  assert.equal(internal.status, 400);
+  assert.match((await internal.json()).error, /only available to the owner/);
+});
+
 test('an app login does not clear the shared-password failure window', async () => {
   const hdr = { 'Content-Type': 'application/x-www-form-urlencoded', 'X-Forwarded-For': '203.0.113.9' };
   // Without trust proxy the key is the socket peer, the same for every call here.

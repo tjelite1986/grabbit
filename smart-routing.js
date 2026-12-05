@@ -145,6 +145,8 @@ function sourceOverview(seenSites) {
 //   mainRefusal: string | null   (why the main shorts app would refuse it),
 //   shortsMain: boolean          (a main shorts library exists),
 //   shorts18: boolean            (an 18+ shorts library exists and takes it),
+//   ownerGeneral: boolean        (the owner classified this item general by
+//                                 hand when starting the job),
 // }
 // Returns { dest: 'elite' | 'server', channel, folder, route, orientation,
 //           source, reasons: [string] }.
@@ -167,14 +169,24 @@ function decideRoute(input = {}, facts = {}) {
     return out('server', 'main', 'adults', 'adults');
   }
 
-  if (source.class !== 'general') {
+  if (facts.ownerGeneral && facts.audience === 'general' && source.class !== 'general') {
+    // A Review source holds back what nobody has looked at. The owner's own
+    // General verdict for this item is that look.
+    reasons.push(`${source.label} is not a General source, but you classified this item General`);
+  } else if (source.class !== 'general') {
     reasons.push(source.known ? `${source.label} is a Review source` : `${source.label} is a new or unknown source, so Review`);
     return out('server', 'main', REVIEW_FOLDER, 'review');
+  } else {
+    reasons.push(`${source.label} is a General source`);
   }
-  reasons.push(`${source.label} is a General source`);
 
   if (orientation === 'landscape') {
     reasons.push('landscape goes to Long Videos');
+    return out('server', 'main', 'videos', 'long-videos');
+  }
+  // An owner-classified General video that is not a Short still has a home.
+  if (facts.ownerGeneral && (orientation !== 'portrait' || !facts.shortsMain)) {
+    reasons.push(orientation !== 'portrait' ? `${orientation} orientation, so Long Videos` : 'no Shorts library, so Long Videos');
     return out('server', 'main', 'videos', 'long-videos');
   }
   if (orientation !== 'portrait') {

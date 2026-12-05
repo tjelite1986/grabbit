@@ -979,3 +979,54 @@ test('a device copy of an 18+ job needs the starting tab\'s key or the 18+ view 
   assert.equal(gone.status, 422);
   assert.match((await gone.json()).error, /no longer available/);
 });
+
+test('classify on import: the owner classifies the item by hand when starting the job; 18+ still wins', async (t) => {
+  const s = await boot(t, { profileList: [{ name: 'Adult Star', audience: 'adult' }] });
+
+  // General chosen on the Add form: an unclassified creator's item is delivered.
+  const g = await s.saveJob(s.fakeUrl('video', 'tiktok', 'newcomer', 'ci1'), 'main', { classify: 'general' });
+  assert.equal(g.job.status, 'done', JSON.stringify(g) + s.logs());
+  let item = s.items().rows.find((x) => x.key && x.key.includes('ci1'));
+  assert.equal(item.audience, 'general');
+  assert.equal(item.classified_by_hand, 1);
+  // Only that item: without the choice the creator's next video waits for Review.
+  const next = await s.saveJob(s.fakeUrl('video', 'tiktok', 'newcomer', 'ci2'), 'main');
+  assert.match(String(next.job.error), /not classified/);
+
+  // An 18+ creator is never made general by the choice.
+  const a = await s.saveJob(s.fakeUrl('video', 'tiktok', 'Adult Star', 'ci3'), 'main', { classify: 'general' });
+  assert.match(String(a.job.error), /18\+/);
+  item = s.items().rows.find((x) => x.key && x.key.includes('ci3'));
+  assert.equal(item.audience, 'adult');
+
+  // 18+ chosen: the item is recorded 18+ by hand and a general app refuses it.
+  const x = await s.saveJob(s.fakeUrl('video', 'tiktok', 'someone', 'ci4'), 'main', { classify: 'adult' });
+  assert.match(String(x.job.error), /18\+/);
+  item = s.items().rows.find((r) => r.key && r.key.includes('ci4'));
+  assert.equal(item.audience, 'adult');
+  assert.equal(item.classified_by_hand, 1);
+
+  // A save into the 18+ app cannot be classified general.
+  const bad = await s.saveJob(s.fakeUrl('video', 'tiktok', 'someone', 'ci5'), '18plus', { classify: 'general' });
+  assert.equal(bad.status, 400);
+  assert.ok(!s.generalFiles().some((f) => /ci3|ci4/.test(f)), s.generalFiles().join('\n'));
+});
+
+test('smart route + classify on import: General goes to Shorts or Long Videos, 18+ to the 18+ app, never Review', async (t) => {
+  const s = await boot(t);
+  const root = path.dirname(s.dataDir);
+  const job = (url, classify) => s.saveJob(url, 'main', { route: 'smart', classify });
+  // An unclassified creator from an unknown source: Shorts, not Review.
+  const p = await job(s.fakeUrl('video', 'brandnew.example', 'stranger', 'sc1') + portrait, 'general');
+  assert.equal(p.job.status, 'done', JSON.stringify(p.job) + s.logs());
+  assert.equal(p.job.route.route, 'shorts');
+  assert.equal(mediaFiles(s.apps.tik).length, 1);
+  // Square: Long Videos, not Review.
+  const sq = await job(s.fakeUrl('video', 'tiktok', 'stranger2', 'sc2') + '?w=1080&h=1080', 'general');
+  assert.equal(sq.job.route.route, 'long-videos', JSON.stringify(sq.job));
+  // 18+ chosen: the 18+ shorts app.
+  const a = await job(s.fakeUrl('video', 'tiktok', 'stranger3', 'sc3') + portrait, 'adult');
+  assert.equal(a.job.route.route, 'shorts-18', JSON.stringify(a.job));
+  assert.equal(mediaFiles(s.apps.ads).length, 1, filesUnder(s.apps.ads).join('\n'));
+  assert.equal(filesUnder(path.join(root, 'downloads', 'review')).length, 0);
+});
