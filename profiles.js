@@ -476,11 +476,16 @@ function view(p, stats) {
 // The profiles a list shows. `status` filters on the gate's audience
 // ('general', 'adult', 'unknown'); `audience` on the registry bucket.
 // `group` (a groupKey) needs `stats`, since sites and history come from the registry.
-function matching(store, { q = '', audience = '', status = '', group = '', stats = null } = {}) {
+// `except(view)` drops a profile the caller does not want listed (the review
+// queue leaves out creators the owner's source rules already cover); it needs
+// `stats` too.
+function matching(store, { q = '', audience = '', status = '', group = '', stats = null, except = null } = {}) {
   const needle = String(q || '').trim().toLowerCase();
   if (group && !stats) throw new Error('matching on a group needs the registry stats');
+  if (except && !stats) throw new Error('matching with except needs the registry stats');
   return store.profiles
     .filter((p) => !group || view(p, stats).group === group)
+    .filter((p) => !except || !except(view(p, stats)))
     .filter((p) => !audience || p.audience === audience)
     .filter((p) => !status || effectiveAudience(p) === status)
     .filter((p) => !needle
@@ -489,8 +494,8 @@ function matching(store, { q = '', audience = '', status = '', group = '', stats
       || p.accounts.some((a) => a.handle.toLowerCase().includes(needle)));
 }
 
-function list(store, stats, { q = '', audience = '', status = '', group = '', limit = 200, offset = 0 } = {}) {
-  const all = matching(store, { q, audience, status, group, stats })
+function list(store, stats, { q = '', audience = '', status = '', group = '', limit = 200, offset = 0, except = null } = {}) {
+  const all = matching(store, { q, audience, status, group, stats, except })
     .map((p) => view(p, stats))
     .sort((a, b) => b.files - a.files || (b.lastAt || 0) - (a.lastAt || 0) || a.id - b.id);
   return {
@@ -508,9 +513,9 @@ function list(store, stats, { q = '', audience = '', status = '', group = '', li
 
 // The profiles with this gate status, grouped by groupKey, biggest group first:
 // [{ group, sites, history, count, files, lastAt }].
-function groups(store, stats, { status = 'unknown', q = '' } = {}) {
+function groups(store, stats, { status = 'unknown', q = '', except = null } = {}) {
   const out = new Map();
-  for (const p of matching(store, { q, status })) {
+  for (const p of matching(store, { q, status, stats, except })) {
     const v = view(p, stats);
     let g = out.get(v.group);
     if (!g) out.set(v.group, (g = { group: v.group, sites: v.sites, history: v.history, count: 0, files: 0, lastAt: null }));

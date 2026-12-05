@@ -1051,9 +1051,52 @@ test('source rules: the owner sets General or 18+ per source in Settings; 18+ st
   // The synchronous route co-hosted apps call obeys the same rule.
   const sync = await s.save(s.fakeUrl('video', 'tiktok', 'other', 'sr4'), 'main');
   assert.equal(sync.status, 200, JSON.stringify(sync.body));
-
+  // The queue names the rule-General job, like the gate that delivered it.
+  const jobs = async () => (await (await fetch(`${s.base}/api/jobs`, { headers: s.headers })).json()).jobs;
+  const gJob = (await jobs()).find((j) => j.id === g.job.id);
+  assert.equal(gJob.audienceHidden, undefined, JSON.stringify(gJob));
+  assert.equal(gJob.creator, 'newcomer');
   assert.equal((await rule('tiktok', '')).status, 200);
   const off = await s.saveJob(s.fakeUrl('video', 'tiktok', 'newcomer', 'sr5'), 'main');
   assert.match(String(off.job.error), /not classified/);
+  // Without the rule the job is hidden again.
+  assert.equal((await jobs()).find((j) => j.id === g.job.id).audienceHidden, true);
   assert.ok(!s.generalFiles().some((x) => /sr2|sr3|sr5/.test(x)), s.generalFiles().join('\n'));
+});
+
+test('review: a creator leaves Review only when every file was saved under a General source rule; older files keep it there', async (t) => {
+  // Downloaded before any rule existed: nobody classified these.
+  const registry = {
+    'id:tiktok:old1': { filename: 'Old Tok_-_a old1.mp4', at: 1, channel: 'main' },
+    'id:tiktok:old2': { filename: 'Mixed_-_b old2.mp4', at: 2, channel: 'main' },
+  };
+  const s = await boot(t, { registry });
+  const jget = (p) => fetch(`${s.base}${p}`, { headers: s.headers }).then((r) => r.json());
+  const jpost = (p, body) =>
+    fetch(`${s.base}${p}`, { method: 'POST', headers: { ...s.headers, 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
+      .then(async (r) => ({ status: r.status, body: await r.json() }));
+  const names = async () => (await jget('/api/hub/review/creators')).items.map((v) => v.name).sort();
+
+  assert.equal((await jpost('/api/hub/source-rules', { source: 'tiktok', rule: 'general' })).status, 200);
+  // A rule is not retroactive: the old files keep their creators in Review.
+  assert.deepEqual(await names(), ['Mixed', 'Old Tok']);
+
+  const fresh = await s.saveJob(s.fakeUrl('video', 'tiktok', 'Fresh', 'rv1'), 'main');
+  assert.equal(fresh.job.status, 'done', JSON.stringify(fresh.job));
+  const mixed = await s.saveJob(s.fakeUrl('video', 'tiktok', 'Mixed', 'rv2'), 'main');
+  assert.equal(mixed.job.status, 'done', JSON.stringify(mixed.job));
+  // Fresh has only files saved under the rule; Mixed still has an old one.
+  assert.deepEqual(await names(), ['Mixed', 'Old Tok']);
+  assert.equal((await jget('/api/hub/review')).creators.unclassified, 2);
+  const groups = (await jget('/api/hub/review/groups')).groups;
+  assert.equal(groups.reduce((n, g) => n + g.count, 0), 2, JSON.stringify(groups));
+  // The bulk path counts the same list the owner saw.
+  assert.equal((await jpost('/api/hub/review/creators', { audience: 'general', all: true, q: 'fresh', expected: 1 })).status, 409);
+  // Left out of Review is not classified: the creator is still unclassified.
+  const f = (await jget('/api/hub/profiles?q=Fresh')).items.find((v) => v.name === 'Fresh');
+  assert.equal(f.status, 'unknown');
+
+  // Without the rule, Fresh waits in Review again.
+  assert.equal((await jpost('/api/hub/source-rules', { source: 'tiktok', rule: '' })).status, 200);
+  assert.deepEqual(await names(), ['Fresh', 'Mixed', 'Old Tok']);
 });

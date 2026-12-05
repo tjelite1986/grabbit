@@ -174,6 +174,19 @@ function indexProfiles(store, keyOf = norm) {
 //               'adult' adds an 18+ signal, 'general' is the weakest General
 //               evidence, below every 18+ signal and every hand decision
 // -> { audience, reasons: [string], profileId: number|null }
+// The reason a General source rule gives. An item row that carries it was
+// saved under the rule; views use that to tell it from an older item of the
+// same source that nobody classified (no retroactive reclassification).
+const SOURCE_RULE_GENERAL_REASON = 'your source rule classifies this source General';
+function savedUnderSourceRule(row) {
+  if (!row || row.audience !== 'general' || !row.audience_reasons) return false;
+  try {
+    const r = JSON.parse(row.audience_reasons);
+    return Array.isArray(r) && r.includes(SOURCE_RULE_GENERAL_REASON);
+  } catch {
+    return false;
+  }
+}
 function classify(input, store, { keyOf = norm, index = null } = {}) {
   const i = input || {};
   const ck = norm(i.creatorKey ? keyOf(i.creatorKey) : '');
@@ -206,7 +219,7 @@ function classify(input, store, { keyOf = norm, index = null } = {}) {
   }
 
   if (i.sourceRule === 'general') {
-    return { audience: 'general', reasons: ['your source rule classifies this source General'], profileId: null };
+    return { audience: 'general', reasons: [SOURCE_RULE_GENERAL_REASON], profileId: null };
   }
 
   if (!creatorKey && !handle) reasons.push('the item has no creator');
@@ -275,6 +288,8 @@ function storedAudience(prior, next) {
 }
 
 module.exports = {
+  SOURCE_RULE_GENERAL_REASON,
+  savedUnderSourceRule,
   AUDIENCES,
   DESTINATIONS,
   ADULT_SITE_DOMAINS,

@@ -540,12 +540,15 @@ function wrap(db, migrationBackup) {
     audienceIndex() {
       const byKey = new Map();
       const byFilename = new Map();
-      for (const r of db.prepare('SELECT key, filename, audience, classified_by_hand FROM items ORDER BY id').all()) {
+      for (const r of db.prepare('SELECT key, filename, audience, audience_reasons, classified_by_hand FROM items ORDER BY id').all()) {
         byKey.set(r.key, r);
         if (r.filename) byFilename.set(r.filename, r);
       }
       return { get: (key) => byKey.get(String(key)) || null, getByFilename: (name) => byFilename.get(String(name)) || null };
     },
+    // Every item that has a file: name, source and audience, for the review
+    // queue's source-rule check (one read per request).
+    fileAudiences: () => db.prepare("SELECT filename, site, source_url, audience, audience_reasons FROM items WHERE filename IS NOT NULL AND filename <> ''").all(),
     // The newest row saved from this source URL (a no-file history entry's lookup).
     getBySourceUrl: (url) => st.bySourceUrl.get(String(url)) || null,
     upsert,
