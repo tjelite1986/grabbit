@@ -469,25 +469,54 @@
       syncDest();
     });
     syncDest();
-    const input = h('input', { type: 'url', required: true, placeholder: 'Paste a link (Facebook, TikTok, Instagram, YouTube ...)', 'aria-label': 'Link' });
+    // A text box, not type=url: it takes several links at once (one per line,
+    // space-separated or pasted back-to-back), and a single-line input would
+    // join pasted lines into one string.
+    const input = h('textarea', { class: 'grab-input', rows: 1, placeholder: 'Paste one or more links, a profile or a playlist (YouTube, TikTok, Instagram, SoundCloud ...)', 'aria-label': 'Links' });
     const button = h('button', { class: 'btn', type: 'submit' }, icon('download'), 'Add');
     const advanced = h('a', { href: '/classic/' }, 'Advanced options in the classic view');
+    const grow = () => { input.style.height = 'auto'; input.style.height = `${Math.min(input.scrollHeight, 200)}px`; };
     input.addEventListener('input', () => {
-      advanced.href = input.value ? '/share?url=' + encodeURIComponent(input.value) : '/classic/';
+      const first = extractUrls(input.value)[0];
+      advanced.href = first ? '/share?url=' + encodeURIComponent(first) : '/classic/';
+      grow();
+    });
+    // Enter adds, Shift+Enter starts a new line.
+    input.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); form.requestSubmit(); }
     });
     const form = h('form', {
       onsubmit: async (e) => {
         e.preventDefault();
+        const urls = extractUrls(input.value);
+        if (!urls.length) return toast(input.value.trim() ? 'No link found in that text' : 'Paste a link first');
+        // Several links: a list to pick from, like a playlist.
+        if (urls.length > 1) {
+          input.value = '';
+          grow();
+          return openBatch({ kind: 'links', urls });
+        }
+        const url = urls[0];
         const d = dests.find((x) => x.value === select.value) || dests[0];
-        if (d.adult && !adultBox.checked) return toast('Confirm that this link is 18+ content first');
-        const q = new URLSearchParams({ url: input.value.trim(), device: '0', ...d.q });
-        if (d.shorts && webBox.checked) q.set('web', '1');
-        if (!classify.hidden && classify.value) q.set('classify', classify.value);
         button.disabled = true;
+        input.disabled = true;
         try {
+          // A profile, channel or playlist opens as a list first. Anything
+          // that is not one (or a probe that fails) is a single download.
+          const pd = await api('/api/profile?url=' + encodeURIComponent(url)).catch(() => null);
+          if (pd && pd.isProfile) {
+            input.value = '';
+            grow();
+            return openBatch({ kind: 'profile', url, data: pd });
+          }
+          if (d.adult && !adultBox.checked) return toast('Confirm that this link is 18+ content first');
+          const q = new URLSearchParams({ url, device: '0', ...d.q });
+          if (d.shorts && webBox.checked) q.set('web', '1');
+          if (!classify.hidden && classify.value) q.set('classify', classify.value);
           await api('/api/jobs/start?' + q.toString());
           connectStream();
           input.value = '';
+          grow();
           adultBox.checked = false;
           const cl = !classify.hidden && CLASSIFY_CHOICES.find((c) => c.value && c.value === classify.value);
           toast(`Queued for ${d.label}${cl ? ` (${cl.value === 'adult' ? '18+' : 'General'})` : ''}`);
@@ -495,9 +524,13 @@
           toast(err.message);
         } finally {
           button.disabled = false;
+          input.disabled = false;
         }
       },
     }, h('span', { class: 'field-wrap', style: 'display:contents' }, input), select, classify, button);
+    // The batch list reads the destination, classification, web copy and 18+
+    // confirmation from this form when its download buttons are pressed.
+    grabCtl = { dests, select, classify, webBox, adultBox };
     const sites = ((state.summary && state.summary.sites) || []).slice(0, 8);
     return h('section', { class: 'card grab' },
       big ? h('h2', null, icon('link'), 'Add a link') : null,
@@ -507,6 +540,221 @@
         webLabel,
         sites.length ? h('span', { class: 'sites' }, 'Most used:', sites.map((s) => h('span', { class: 'chip' }, s.site))) : null,
         advanced));
+  }
+
+  // --- Batch list: several links, or a profile / channel / playlist --------
+  // Pull every link out of pasted text, with the classic view's rules: one per
+  // line, several separated by spaces, links copied without the scheme, and
+  // links pasted back-to-back with no separator (the lookahead ends a link
+  // where the next scheme starts). A bare domain needs a real TLD and a path,
+  // so "3.5/5 stars" is not a link. Trailing prose punctuation is trimmed.
+  const URL_IN_TEXT = /https?:\/\/(?:(?!https?:\/\/)[^\s"'<>])+|(?:[a-z0-9-]+\.)+[a-z]{2,24}\/(?:(?!https?:\/\/)[^\s"'<>])*/gi;
+  function extractUrls(text) {
+    const seen = new Set();
+    for (const raw of String(text || '').match(URL_IN_TEXT) || []) {
+      const trimmed = raw.replace(/[.,;:!?)\]}]+$/, '');
+      if (trimmed) seen.add(/^https?:\/\//i.test(trimmed) ? trimmed : 'https://' + trimmed);
+    }
+    return [...seen];
+  }
+  // Saved before (any destination), or the same song is in the music library.
+  // A title-only ("weak") library match does not count.
+  const haveIt = (it) => !!(it && (it.downloaded || (it.inLibrary && !it.inLibrary.weak)));
+  const clock = (s) => {
+    const n = Math.round(Number(s) || 0);
+    const hh = Math.floor(n / 3600), mm = Math.floor((n % 3600) / 60), ss = String(n % 60).padStart(2, '0');
+    return hh ? `${hh}:${String(mm).padStart(2, '0')}:${ss}` : `${mm}:${ss}`;
+  };
+  // A listing's thumbnail carries a preview key the server handed out with it.
+  const listThumb = (it) => {
+    const src = thumbSrc(it.thumbnail);
+    return src && it.thumbToken ? `${src}&pt=${encodeURIComponent(it.thumbToken)}` : src;
+  };
+  const MUSIC_FORMATS = [['opus', 'Opus'], ['mp3', 'MP3'], ['m4a', 'M4A (AAC)'], ['flac', 'FLAC']];
+  const MUSIC_FMT_KEY = 'grabbit.hub.musicFormat';
+  const HIDE_DONE_KEY = 'grabbit.hub.hideDownloaded';
+  const BATCH_LOOKUPS = 3; // parallel lookups for pasted links; more only queue at the site
+
+  // The open list lives outside the render loop (job events repaint the page
+  // many times a second), like the Add form. One list at a time.
+  let batch = null;
+  let grabCtl = null;
+  function openBatch(spec) {
+    batch = { seq: (batch ? batch.seq : 0) + 1 };
+    const b = batch;
+    if (spec.kind === 'profile') {
+      const pd = spec.data;
+      const name = pd.title && pd.title !== pd.creator ? pd.title : '';
+      b.title = [name, pd.creator ? '@' + pd.creator : ''].filter(Boolean).join(' - ') || spec.url;
+      b.sub = `${num(pd.count)} items${pd.extractor ? ' from ' + pd.extractor : ''}`;
+      b.items = (pd.items || []).map((it) => ({ ...it, url: it.sourceUrl || spec.url, state: 'ok' }));
+    } else {
+      b.title = `${num(spec.urls.length)} links`;
+      b.sub = 'Pasted together';
+      b.items = spec.urls.map((u) => ({ url: u, sourceUrl: u, title: null, mediaType: 'video', state: 'loading' }));
+    }
+    // Everything not saved before starts selected.
+    b.picked = new Set(b.items.map((it, i) => (haveIt(it) ? -1 : i)).filter((i) => i >= 0));
+    b.el = buildBatch(b);
+    if (spec.kind === 'links') resolveBatch(b);
+    if (route().id !== 'download') location.hash = '#/download';
+    else render(false);
+    requestAnimationFrame(() => b.el.scrollIntoView({ behavior: 'smooth', block: 'start' }));
+  }
+  function closeBatch() {
+    batch = null;
+    render(false);
+  }
+  // Pasted links: one placeholder row each, filled in as its lookup lands.
+  async function resolveBatch(b) {
+    let next = 0;
+    const worker = async () => {
+      while (next < b.items.length && batch === b) {
+        const i = next++;
+        const it = b.items[i];
+        try {
+          const d = await api('/api/resolve?url=' + encodeURIComponent(it.url));
+          Object.assign(it, d, { url: it.url, sourceUrl: it.url, state: 'ok' });
+          if (haveIt(it)) b.picked.delete(i);
+        } catch {
+          it.state = 'nometa';
+        }
+        if (batch === b) b.paintRow(i);
+      }
+    };
+    await Promise.all(Array.from({ length: Math.min(BATCH_LOOKUPS, b.items.length) }, worker));
+  }
+  function buildBatch(b) {
+    let hideDone = localStorage.getItem(HIDE_DONE_KEY) === '1';
+    const rows = [];
+    const list = h('div', { class: 'jobs batch-list' });
+    const countEl = h('span', { class: 'batch-count' });
+    const destBtn = h('button', { class: 'btn small', type: 'button' }, icon('download'), 'Download selected');
+    const musicBtn = h('button', { class: 'btn small', type: 'button' }, icon('audio'), 'Download as music');
+    const savedFmt = localStorage.getItem(MUSIC_FMT_KEY) || 'opus';
+    const fmt = h('select', { class: 'field batch-fmt', 'aria-label': 'Music format', title: 'Audio format for the music library' },
+      MUSIC_FORMATS.map(([v, l]) => h('option', { value: v, selected: v === savedFmt }, l)));
+    fmt.addEventListener('change', () => localStorage.setItem(MUSIC_FMT_KEY, fmt.value));
+    const hideBtn = h('button', { class: 'btn ghost small', type: 'button' });
+
+    const selectable = (i) => b.items[i].state !== 'queued';
+    const sync = () => {
+      const n = b.picked.size;
+      const done = b.items.filter(haveIt).length;
+      const loading = b.items.filter((it) => it.state === 'loading').length;
+      countEl.textContent = `${num(n)} of ${num(b.items.length)} selected${done ? ` - ${num(done)} saved before` : ''}${loading ? ` - reading ${num(loading)} ...` : ''}`;
+      destBtn.lastChild.textContent = n ? `Download selected (${num(n)})` : 'Download selected';
+      destBtn.disabled = !n || b.busy;
+      musicBtn.disabled = !n || b.busy;
+      hideBtn.textContent = hideDone ? `Show all (${num(b.items.length)})` : `Hide saved before (${num(done)})`;
+      hideBtn.hidden = !done && !hideDone;
+    };
+    const paintRow = (i) => {
+      const it = b.items[i];
+      const box = h('input', { type: 'checkbox', 'aria-label': 'Select', disabled: !selectable(i) });
+      box.checked = b.picked.has(i);
+      box.addEventListener('change', () => {
+        if (box.checked) b.picked.add(i);
+        else b.picked.delete(i);
+        sync();
+      });
+      const src = listThumb(it);
+      const status = it.state === 'loading' ? 'Reading metadata ...'
+        : it.state === 'queued' ? 'Queued'
+        : it.state === 'failed' ? (it.error || 'Could not queue')
+        : [
+          it.duration ? clock(it.duration) : null,
+          it.mediaType === 'image' ? 'image' : null,
+          it.creator || it.extractor || null,
+          it.state === 'nometa' ? 'no metadata - the download may still work' : null,
+          it.downloaded ? 'downloaded before' : it.inLibrary && !it.inLibrary.weak ? 'in the music library' : null,
+        ].filter(Boolean).join(' - ');
+      const row = h('label', { class: `job batch-row${haveIt(it) ? ' done' : ''}`, hidden: hideDone && haveIt(it) && !b.picked.has(i) },
+        src ? h('img', { class: 'thumb', src, alt: '', loading: 'lazy', 'data-media-bg': '1', onerror: (e) => e.currentTarget.replaceWith(h('div', { class: 'thumb' })) }) : h('div', { class: 'thumb' }),
+        h('div', { style: 'min-width:0' },
+          h('div', { class: 't' }, it.title || it.filename || it.url),
+          h('div', { class: `s${it.state === 'failed' ? ' err' : ''}` }, status)),
+        h('div', { class: 'acts' }, box));
+      if (rows[i]) rows[i].replaceWith(row);
+      rows[i] = row;
+      sync();
+    };
+    b.paintRow = paintRow;
+    const setAll = (fn) => {
+      b.picked = new Set(b.items.map((it, i) => (selectable(i) && fn(it) ? i : -1)).filter((i) => i >= 0));
+      b.items.forEach((_, i) => paintRow(i));
+    };
+    hideBtn.addEventListener('click', () => {
+      hideDone = !hideDone;
+      localStorage.setItem(HIDE_DONE_KEY, hideDone ? '1' : '0');
+      b.items.forEach((_, i) => paintRow(i));
+    });
+
+    // mode 'dest': the destination chosen in the Add form. mode 'music': the
+    // music library as audio, tagged from the site's metadata (artist, title,
+    // album, year, cover) with a genre looked up when the site has none.
+    const queue = async (mode) => {
+      const ctl = grabCtl;
+      if (!ctl) return toast('The Add form is not ready yet');
+      const d = mode === 'music'
+        ? ctl.dests.find((x) => x.value === 'navidrome')
+        : ctl.dests.find((x) => x.value === ctl.select.value) || ctl.dests[0];
+      if (!d) return toast('The music library is not available on this server');
+      if (d.adult && !ctl.adultBox.checked) return toast('Tick "This link is 18+ content" under the form first');
+      const audio = d.value === 'navidrome' || d.value === 'audiobooks';
+      const picked = [...b.picked].sort((x, y) => x - y);
+      const idx = picked.filter((i) => !(audio && b.items[i].mediaType === 'image'));
+      const skipped = picked.length - idx.length;
+      if (!idx.length) return toast(skipped ? 'Images cannot be saved as audio' : 'Nothing selected');
+      if (idx.length > 25 && !confirm(`Queue ${idx.length} downloads to ${d.label}?`)) return;
+      b.busy = true;
+      sync();
+      let ok = 0, failed = 0, lastErr = '';
+      for (const i of idx) {
+        if (batch !== b) break;
+        const it = b.items[i];
+        const q = new URLSearchParams({ url: it.url, device: '0', ...d.q });
+        if (mode === 'music') q.set('afmt', fmt.value);
+        if (d.shorts && ctl.webBox.checked) q.set('web', '1');
+        if (!audio && !ctl.classify.hidden && ctl.classify.value) q.set('classify', ctl.classify.value);
+        try {
+          await api('/api/jobs/start?' + q.toString());
+          it.state = 'queued';
+          b.picked.delete(i);
+          ok++;
+        } catch (err) {
+          it.state = 'failed';
+          it.error = err.message;
+          lastErr = err.message;
+          failed++;
+        }
+        paintRow(i);
+      }
+      b.busy = false;
+      sync();
+      if (ok) connectStream();
+      if (d.adult) ctl.adultBox.checked = false;
+      toast(`Queued ${num(ok)} for ${d.label}${failed ? ` - ${num(failed)} failed: ${lastErr}` : ''}${skipped ? ` - ${num(skipped)} images skipped` : ''}`);
+    };
+    destBtn.addEventListener('click', () => queue('dest'));
+    musicBtn.addEventListener('click', () => queue('music'));
+
+    b.items.forEach((_, i) => paintRow(i));
+    const el = h('section', { class: 'card batch' },
+      h('h2', null, icon(b.items.length > 1 ? 'queue' : 'link'), h('span', { class: 'batch-title' }, b.title),
+        h('button', { class: 'btn ghost small', type: 'button', onclick: closeBatch, 'aria-label': 'Close list' }, icon('close'))),
+      h('p', { class: 'batch-sub' }, b.sub, '. Download selected goes to the destination chosen above; Download as music saves audio to the music library with artist, title, album, year, genre and cover filled in.'),
+      h('div', { class: 'toolbar batch-tools' },
+        h('button', { class: 'btn ghost small', type: 'button', onclick: () => setAll((it) => !haveIt(it)) }, 'Select new'),
+        h('button', { class: 'btn ghost small', type: 'button', onclick: () => setAll(() => true) }, 'Select all'),
+        h('button', { class: 'btn ghost small', type: 'button', onclick: () => setAll(() => false) }, 'Select none'),
+        hideBtn,
+        countEl),
+      h('div', { class: 'toolbar batch-tools' }, destBtn, musicBtn, fmt),
+      list);
+    list.append(...rows);
+    sync();
+    return el;
   }
 
   function jobRow(j, withActions) {
@@ -668,8 +916,9 @@
   function viewDownload() {
     return [
       h('h1', null, 'Download'),
-      h('p', { class: 'lead' }, 'Paste a link and choose where it goes. Profiles, playlists, formats and scheduling are in the classic view for now.'),
+      h('p', { class: 'lead' }, 'Paste one link, many links at once, or a profile, channel or playlist, and choose where it goes. A profile or playlist opens as a list to pick from, and music can be saved as tagged audio. Formats and scheduling are in the classic view for now.'),
       grabForm({ big: true }),
+      batch ? [h('div', { style: 'height:18px' }), batch.el] : null,
       h('div', { style: 'height:18px' }),
       card('Supported sources in use', 'sites', null,
         state.summary && state.summary.sites.length

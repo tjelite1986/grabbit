@@ -109,10 +109,21 @@ kbd { font-size: 11px; color: var(--muted); border: 1px solid var(--line); borde
 
 .grab { border: 1.5px solid var(--accent); box-shadow: 0 0 0 4px rgba(124, 77, 255, 0.12); }
 .grab form { display: flex; gap: 10px; flex-wrap: wrap; }
-.grab input[type='url'], .field {
+.grab input[type='url'], .grab .grab-input, .field {
   flex: 1 1 320px; min-width: 0; background: var(--bg); border: 1px solid var(--line); border-radius: 12px; padding: 12px 14px; outline: 0;
 }
 .grab input:focus, .field:focus { border-color: var(--accent); }
+.grab .grab-input { resize: none; font: inherit; color: inherit; line-height: 1.4; max-height: 200px; overflow-y: auto; }
+.grab .grab-input:focus { border-color: var(--accent); }
+.batch h2 .batch-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.batch .batch-sub { margin: -4px 0 12px; color: var(--muted); font-size: 13px; }
+.batch .batch-tools { align-items: center; margin-bottom: 10px; }
+.batch .batch-count { color: var(--muted); font-size: 13px; }
+.batch select.batch-fmt { flex: 0 0 auto; padding: 6px 10px; }
+.batch-list { max-height: 70vh; overflow-y: auto; }
+.batch-row { cursor: pointer; }
+.batch-row.done { opacity: 0.6; }
+.batch-row input[type='checkbox'] { width: 20px; height: 20px; accent-color: var(--accent); }
 select.field { flex: 0 1 220px; }
 .btn {
   display: inline-flex; align-items: center; gap: 8px; border: 0; border-radius: 12px; padding: 11px 18px; cursor: pointer;
@@ -497,4 +508,9 @@ body.embed-page .view { padding: 0; }
 }
 @media (pointer: coarse) {
   .build-banner .btn { min-height: 44px; }
+}
+/* Batch list rows keep the checkbox on the title's line on a phone. */
+@media (max-width: 1180px) {
+  .job.batch-row { grid-template-columns: 48px 1fr auto; }
+  .job.batch-row .acts { grid-column: auto; }
 }
