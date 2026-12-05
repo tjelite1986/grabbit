@@ -4666,21 +4666,47 @@ app.get('/api/hub/inbox/shadow', (_req, res) => {
 // Nothing here downgrades 18+: the profile store and the item store both refuse
 // to classify an 18+ creator or item general, and say so per id.
 const reviewAudience = (v) => (v === 'general' || v === 'adult' ? v : null);
-// An unclassified creator whose every file came from a source with an owner
-// General rule is not waiting for anything: those items are General through the
-// rule. The creator stays unclassified, so a file from another source is still
-// gated; it is only left out of the review queue.
-function coveredBySourceRule(v) {
-  if (!v || !v.sites || !v.sites.length) return false;
+// An unclassified creator is not waiting for anything when every one of its
+// files is an item saved under an owner General source rule that still stands.
+// The creator stays unclassified, so a file from another source is still gated;
+// it is only left out of the review queue. A file with no such item (older
+// downloads, other sources) keeps the creator in Review.
+// Returns a predicate over a profile view; one item read per request.
+function sourceRuleCoverage() {
   const rules = SOURCE_RULES.read();
-  return v.sites.every((site) => sourceRules.ruleFor(rules, { site }) === 'general');
+  if (!ITEM_STORE || !Object.values(rules).includes('general')) return () => false;
+  const byCreator = new Map(); // filename creator -> { n, covered }
+  let rows;
+  try {
+    rows = ITEM_STORE.fileAudiences();
+  } catch (e) {
+    console.error('review: item store unreadable, source rules not applied:', e.message);
+    return () => false;
+  }
+  for (const r of rows) {
+    const cut = r.filename.indexOf('_-_');
+    if (cut <= 0) continue;
+    const name = r.filename.slice(0, cut);
+    const c = byCreator.get(name) || { n: 0, covered: 0 };
+    c.n++;
+    if (audience.savedUnderSourceRule(r) && sourceRules.ruleFor(rules, { site: r.site, sourceUrl: r.source_url }) === 'general') c.covered++;
+    byCreator.set(name, c);
+  }
+  return (v) => {
+    if (!v || !v.files || !v.aliases || !v.aliases.length) return false;
+    return v.aliases.every((a) => {
+      if (!a.files) return true;
+      const c = byCreator.get(a.name);
+      return Boolean(c) && c.n === c.covered && c.covered >= a.files;
+    });
+  };
 }
 
 // GET /api/hub/review -> how much is waiting.
 app.get('/api/hub/review', (_req, res) => {
   try {
     const { store, stats } = readProfiles();
-    const unclassified = profiles.matching(store, { status: 'unknown', stats, except: coveredBySourceRule }).length;
+    const unclassified = profiles.matching(store, { status: 'unknown', stats, except: sourceRuleCoverage() }).length;
     res.json({ ok: true, creators: { unclassified }, items: ITEM_STORE ? ITEM_STORE.counts() : null, itemStoreError: ITEM_STORE ? null : ITEM_STORE_ERROR });
   } catch (e) {
     profileError(res, e);
@@ -4693,7 +4719,7 @@ app.get('/api/hub/review/groups', (req, res) => {
     const { store, stats } = readProfiles();
     // A General-source suggestion per group: shown to the owner, who confirms
     // it. It never classifies anything by itself.
-    const groups = profiles.groups(store, stats, { status: 'unknown', q: req.query.q, except: coveredBySourceRule })
+    const groups = profiles.groups(store, stats, { status: 'unknown', q: req.query.q, except: sourceRuleCoverage() })
       .map((g) => ({ ...g, suggestion: smartRouting.suggestionForSites(g.sites) }));
     res.json({ ok: true, groups });
   } catch (e) {
@@ -4738,7 +4764,7 @@ app.post('/api/hub/source-rules', (req, res) => {
 app.get('/api/hub/review/creators', (req, res) => {
   try {
     const { store, stats } = readProfiles();
-    const r = profiles.list(store, stats, { q: req.query.q, group: req.query.group, status: 'unknown', limit: Number(req.query.limit) || 100, offset: req.query.offset, except: coveredBySourceRule });
+    const r = profiles.list(store, stats, { q: req.query.q, group: req.query.group, status: 'unknown', limit: Number(req.query.limit) || 100, offset: req.query.offset, except: sourceRuleCoverage() });
     r.items = r.items.map((v) => ({ ...v, suggestion: smartRouting.suggestionForSites(v.sites) }));
     res.json({ ok: true, ...r });
   } catch (e) {
@@ -4769,7 +4795,7 @@ app.post('/api/hub/review/creators', (req, res) => {
     let ids = b.ids;
     if (b.all === true) {
       if (b.group != null && typeof b.group !== 'string') return res.status(400).json({ ok: false, error: 'group must be a string' });
-      ids = profiles.matching(store, { q: b.q, group: b.group || '', stats, status: 'unknown', except: coveredBySourceRule }).map((p) => p.id);
+      ids = profiles.matching(store, { q: b.q, group: b.group || '', stats, status: 'unknown', except: sourceRuleCoverage() }).map((p) => p.id);
       if (b.expected == null || Number(b.expected) !== ids.length) {
         return res.status(409).json({ ok: false, error: `The list changed: ${ids.length} creators match now, not ${b.expected}. Reload and check again.` });
       }
@@ -5330,6 +5356,17 @@ function siteOfUrl(u) {
 // `memo` (optional, per request) reuses a classification for identical inputs,
 // so a registry of thousands of rows costs one classify per distinct creator.
 // `items` (optional) is an ITEM_STORE.audienceIndex() read once for many rows.
+// The owner's source rule as the views apply it. An 18+ rule tightens every
+// item of the source. A General rule counts only for an item saved under it
+// (its row records the rule's reason) and only while the rule stands, so the
+// queue, media and history views agree with what the gate delivered, and an
+// older item of the same source is not reclassified after the fact.
+function viewSourceRule(entry, row) {
+  const rule = SOURCE_RULES.ruleFor({ site: entry.site || siteOfUrl(entry.sourceUrl), extractor: entry.extractor, sourceUrl: entry.sourceUrl });
+  if (rule === 'adult') return 'adult';
+  if (rule === 'general' && audience.savedUnderSourceRule(row)) return 'general';
+  return null;
+}
 function entryClassification(entry, store, memo = null, items = ITEM_STORE) {
   const names = entry.filename ? [...new Set([entry.filename, `${mediaViewer.stemOf(entry.filename)}.mp4`])] : [];
   let row = null;
@@ -5355,9 +5392,7 @@ function entryClassification(entry, store, memo = null, items = ITEM_STORE) {
     requested: savedAdult ? 'adult' : null,
     prior: row ? row.audience : null,
     priorByHand: Boolean(row && row.classified_by_hand),
-    // The owner's standing source rule, the same one the delivery gate reads,
-    // so the queue, media and history views agree with what was delivered.
-    sourceRule: SOURCE_RULES.ruleFor({ site: entry.site || siteOfUrl(entry.sourceUrl), extractor: entry.extractor, sourceUrl: entry.sourceUrl }),
+    sourceRule: viewSourceRule(entry, row),
   };
   // A row whose creator was renamed is classified by both names, the way
   // the delivery gate does (Codex phase-0 B4).
