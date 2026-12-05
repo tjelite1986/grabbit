@@ -691,6 +691,19 @@
       MUSIC_FORMATS.map(([v, l]) => h('option', { value: v, selected: v === savedFmt }, l)));
     fmt.addEventListener('change', () => localStorage.setItem(MUSIC_FMT_KEY, fmt.value));
     const hideBtn = h('button', { class: 'btn ghost small', type: 'button' });
+    // What each button saves, in plain words: the format menu belongs to the
+    // music button only, Download selected follows the Add form's destination.
+    const destHint = h('span', { class: 'batch-hint' });
+    const fmtLabel = h('label', { class: 'batch-hint batch-fmt-label' }, 'Music format:', fmt);
+    const paintHint = () => {
+      const ctl = grabCtl;
+      const d = ctl && (ctl.dests.find((x) => x.value === ctl.select.value) || ctl.dests[0]);
+      destHint.textContent = !d ? ''
+        : d.value === 'navidrome' ? `Audio as Opus to ${d.label}`
+        : d.value === 'audiobooks' ? `Audio as M4A to ${d.label}`
+        : `Video as MP4 (images as they are) to ${d.label}`;
+    };
+    if (grabCtl) grabCtl.select.addEventListener('change', paintHint);
 
     const selectable = (i) => b.items[i].state !== 'queued';
     const sync = () => {
@@ -703,6 +716,7 @@
       musicBtn.disabled = !n || b.busy;
       hideBtn.textContent = hideDone ? `Show all (${num(b.items.length)})` : `Hide saved before (${num(done)})`;
       hideBtn.hidden = !done && !hideDone;
+      paintHint();
     };
     const paintRow = (i) => {
       const it = b.items[i];
@@ -844,7 +858,8 @@
         h('button', { class: 'btn ghost small', type: 'button', onclick: () => setAll(() => false) }, 'Select none'),
         hideBtn,
         countEl),
-      h('div', { class: 'toolbar batch-tools' }, destBtn, musicBtn, fmt),
+      h('div', { class: 'toolbar batch-tools' }, destBtn, destHint),
+      h('div', { class: 'toolbar batch-tools' }, musicBtn, fmtLabel),
       plTools,
       list);
     list.append(...rows);
