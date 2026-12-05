@@ -4666,12 +4666,21 @@ app.get('/api/hub/inbox/shadow', (_req, res) => {
 // Nothing here downgrades 18+: the profile store and the item store both refuse
 // to classify an 18+ creator or item general, and say so per id.
 const reviewAudience = (v) => (v === 'general' || v === 'adult' ? v : null);
+// An unclassified creator whose every file came from a source with an owner
+// General rule is not waiting for anything: those items are General through the
+// rule. The creator stays unclassified, so a file from another source is still
+// gated; it is only left out of the review queue.
+function coveredBySourceRule(v) {
+  if (!v || !v.sites || !v.sites.length) return false;
+  const rules = SOURCE_RULES.read();
+  return v.sites.every((site) => sourceRules.ruleFor(rules, { site }) === 'general');
+}
 
 // GET /api/hub/review -> how much is waiting.
 app.get('/api/hub/review', (_req, res) => {
   try {
-    const { store } = readProfiles();
-    const unclassified = store.profiles.filter((p) => profiles.effectiveAudience(p) === 'unknown').length;
+    const { store, stats } = readProfiles();
+    const unclassified = profiles.matching(store, { status: 'unknown', stats, except: coveredBySourceRule }).length;
     res.json({ ok: true, creators: { unclassified }, items: ITEM_STORE ? ITEM_STORE.counts() : null, itemStoreError: ITEM_STORE ? null : ITEM_STORE_ERROR });
   } catch (e) {
     profileError(res, e);
@@ -4684,7 +4693,7 @@ app.get('/api/hub/review/groups', (req, res) => {
     const { store, stats } = readProfiles();
     // A General-source suggestion per group: shown to the owner, who confirms
     // it. It never classifies anything by itself.
-    const groups = profiles.groups(store, stats, { status: 'unknown', q: req.query.q })
+    const groups = profiles.groups(store, stats, { status: 'unknown', q: req.query.q, except: coveredBySourceRule })
       .map((g) => ({ ...g, suggestion: smartRouting.suggestionForSites(g.sites) }));
     res.json({ ok: true, groups });
   } catch (e) {
@@ -4729,7 +4738,7 @@ app.post('/api/hub/source-rules', (req, res) => {
 app.get('/api/hub/review/creators', (req, res) => {
   try {
     const { store, stats } = readProfiles();
-    const r = profiles.list(store, stats, { q: req.query.q, group: req.query.group, status: 'unknown', limit: Number(req.query.limit) || 100, offset: req.query.offset });
+    const r = profiles.list(store, stats, { q: req.query.q, group: req.query.group, status: 'unknown', limit: Number(req.query.limit) || 100, offset: req.query.offset, except: coveredBySourceRule });
     r.items = r.items.map((v) => ({ ...v, suggestion: smartRouting.suggestionForSites(v.sites) }));
     res.json({ ok: true, ...r });
   } catch (e) {
@@ -4760,7 +4769,7 @@ app.post('/api/hub/review/creators', (req, res) => {
     let ids = b.ids;
     if (b.all === true) {
       if (b.group != null && typeof b.group !== 'string') return res.status(400).json({ ok: false, error: 'group must be a string' });
-      ids = profiles.matching(store, { q: b.q, group: b.group || '', stats, status: 'unknown' }).map((p) => p.id);
+      ids = profiles.matching(store, { q: b.q, group: b.group || '', stats, status: 'unknown', except: coveredBySourceRule }).map((p) => p.id);
       if (b.expected == null || Number(b.expected) !== ids.length) {
         return res.status(409).json({ ok: false, error: `The list changed: ${ids.length} creators match now, not ${b.expected}. Reload and check again.` });
       }
@@ -5346,6 +5355,9 @@ function entryClassification(entry, store, memo = null, items = ITEM_STORE) {
     requested: savedAdult ? 'adult' : null,
     prior: row ? row.audience : null,
     priorByHand: Boolean(row && row.classified_by_hand),
+    // The owner's standing source rule, the same one the delivery gate reads,
+    // so the queue, media and history views agree with what was delivered.
+    sourceRule: SOURCE_RULES.ruleFor({ site: entry.site || siteOfUrl(entry.sourceUrl), extractor: entry.extractor, sourceUrl: entry.sourceUrl }),
   };
   // A row whose creator was renamed is classified by both names, the way
   // the delivery gate does (Codex phase-0 B4).
