@@ -154,6 +154,8 @@
     inbox: null,
     ads: null,
     adsError: null,
+    playlists: null,
+    watchIntervalMinutes: null,
   };
   const ACTIVE = new Set(['queued', 'running', 'scheduled']);
   const activeJobs = () => [...state.jobs.values()].filter((j) => ACTIVE.has(j.status)).sort((a, b) => a.createdAt - b.createdAt);
@@ -179,6 +181,7 @@
       review: () => api('/api/hub/review').then((d) => () => { state.review = d; }),
       inbox: () => api('/api/hub/inbox?limit=1').then((d) => () => { state.inbox = d; }),
       jobs: () => api('/api/jobs').then((d) => () => { state.jobs = new Map((d.jobs || []).map((j) => [j.id, j])); }),
+      playlists: () => api('/api/playlists').then((d) => () => { setPlaylists(d, true); }),
     };
     await Promise.all(what.map((k) => tasks[k]()
       .then((apply) => { if (apply && gen === audienceGen) apply(); })
@@ -588,6 +591,9 @@
       b.title = [name, pd.creator ? '@' + pd.creator : ''].filter(Boolean).join(' - ') || spec.url;
       b.sub = `${num(pd.count)} items${pd.extractor ? ' from ' + pd.extractor : ''}`;
       b.items = (pd.items || []).map((it) => ({ ...it, url: it.sourceUrl || spec.url, state: 'ok' }));
+      // A profile or playlist can be saved and watched for new tracks.
+      b.url = spec.url;
+      b.plName = name || (pd.creator ? '@' + pd.creator : 'Playlist');
     } else {
       b.title = `${num(spec.urls.length)} links`;
       b.sub = 'Pasted together';
@@ -624,6 +630,55 @@
     };
     await Promise.all(Array.from({ length: Math.min(BATCH_LOOKUPS, b.items.length) }, worker));
   }
+  // Saved playlists. The server re-probes the watched ones on an interval and
+  // queues every new track to the music library as Opus audio.
+  const savedPlaylist = (url) => (state.playlists || []).find((p) => p.url === url) || null;
+  function setPlaylists(d, quiet) {
+    state.playlists = d.playlists || [];
+    if (d.watchIntervalMinutes) state.watchIntervalMinutes = d.watchIntervalMinutes;
+    if (batch && batch.paintPl) batch.paintPl();
+    if (!quiet && route().id === 'download') render(false);
+  }
+  function watchEvery() {
+    const m = state.watchIntervalMinutes;
+    if (!m) return 'every few hours';
+    if (m < 60) return `every ${m} minutes`;
+    const hrs = Math.round(m / 6) / 10;
+    return hrs === 1 ? 'every hour' : `every ${hrs} hours`;
+  }
+  async function playlistAction(path, msg) {
+    try {
+      setPlaylists(await post(path));
+      if (msg) toast(msg);
+      return true;
+    } catch (err) {
+      toast(err.message);
+      return false;
+    }
+  }
+  const savePlaylist = (url, name) =>
+    playlistAction('/api/playlists/save?' + new URLSearchParams({ url, name }), 'Playlist saved');
+  const watchPlaylist = (p, on) =>
+    playlistAction('/api/playlists/watch?' + new URLSearchParams({ id: p.id, on: on ? '1' : '0' }),
+      on ? `Watching - new tracks go to the music library ${watchEvery()}` : 'Stopped watching');
+  function deletePlaylist(p) {
+    if (!confirm(`Remove the saved playlist "${p.name}"? Tracks already downloaded stay in the library.`)) return;
+    playlistAction('/api/playlists/delete?id=' + encodeURIComponent(p.id), 'Playlist removed');
+  }
+  async function openSavedPlaylist(p, btn) {
+    if (btn) btn.disabled = true;
+    try {
+      const pd = await api('/api/profile?url=' + encodeURIComponent(p.url));
+      if (!pd || !pd.isProfile) throw new Error('The playlist could not be read right now');
+      openBatch({ kind: 'profile', url: p.url, data: pd });
+    } catch (err) {
+      toast(err.message);
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+  }
+  const hasMusicLibrary = () => !!(grabCtl && grabCtl.dests.some((x) => x.value === 'navidrome'));
+
   function buildBatch(b) {
     let hideDone = localStorage.getItem(HIDE_DONE_KEY) === '1';
     const rows = [];
@@ -739,6 +794,45 @@
     destBtn.addEventListener('click', () => queue('dest'));
     musicBtn.addEventListener('click', () => queue('music'));
 
+    // Save / watch, only for a list that came from a profile or playlist.
+    let plTools = null;
+    if (b.url) {
+      const saveBtn = h('button', { class: 'btn ghost small', type: 'button' });
+      const watchBox = h('input', { type: 'checkbox' });
+      const watchLabel = h('label', { class: 'batch-watch' }, watchBox, h('span', null, 'Watch for new'));
+      const plNote = h('span', { class: 'batch-count' });
+      saveBtn.addEventListener('click', async () => {
+        const p = savedPlaylist(b.url);
+        saveBtn.disabled = true;
+        if (p) deletePlaylist(p);
+        else await savePlaylist(b.url, b.plName);
+        saveBtn.disabled = false;
+      });
+      watchBox.addEventListener('change', async () => {
+        const on = watchBox.checked;
+        let p = savedPlaylist(b.url);
+        watchBox.disabled = true;
+        // Watching needs a saved playlist: save it first in the same click.
+        if (!p && on && (await savePlaylist(b.url, b.plName))) p = savedPlaylist(b.url);
+        if (p) await watchPlaylist(p, on);
+        watchBox.disabled = false;
+        b.paintPl();
+      });
+      b.paintPl = () => {
+        const p = savedPlaylist(b.url);
+        const music = hasMusicLibrary();
+        saveBtn.replaceChildren(icon(p ? 'close' : 'queue'), p ? 'Remove saved playlist' : 'Save playlist');
+        watchBox.checked = !!(p && p.watch);
+        watchLabel.hidden = !music;
+        plNote.textContent = !music ? (p ? 'Saved.' : '')
+          : p && p.watch ? `Watching: new tracks are saved to the music library as Opus audio ${watchEvery()}.`
+          : p ? 'Saved. Tick Watch for new to download new tracks automatically.'
+          : `Watch for new saves the playlist and downloads new tracks to the music library ${watchEvery()}.`;
+      };
+      b.paintPl();
+      plTools = h('div', { class: 'toolbar batch-tools' }, saveBtn, watchLabel, plNote);
+    }
+
     b.items.forEach((_, i) => paintRow(i));
     const el = h('section', { class: 'card batch' },
       h('h2', null, icon(b.items.length > 1 ? 'queue' : 'link'), h('span', { class: 'batch-title' }, b.title),
@@ -751,6 +845,7 @@
         hideBtn,
         countEl),
       h('div', { class: 'toolbar batch-tools' }, destBtn, musicBtn, fmt),
+      plTools,
       list);
     list.append(...rows);
     sync();
@@ -919,6 +1014,7 @@
       h('p', { class: 'lead' }, 'Paste one link, many links at once, or a profile, channel or playlist, and choose where it goes. A profile or playlist opens as a list to pick from, and music can be saved as tagged audio. Formats and scheduling are in the classic view for now.'),
       grabForm({ big: true }),
       batch ? [h('div', { style: 'height:18px' }), batch.el] : null,
+      state.playlists && state.playlists.length ? [h('div', { style: 'height:18px' }), savedPlaylistsCard()] : null,
       h('div', { style: 'height:18px' }),
       card('Supported sources in use', 'sites', null,
         state.summary && state.summary.sites.length
@@ -926,6 +1022,38 @@
             h('tbody', null, state.summary.sites.map((s) => h('tr', null, h('td', null, s.site), h('td', { class: 'num' }, num(s.count))))))
           : h('p', { class: 'empty' }, 'Nothing downloaded yet.')),
     ];
+  }
+
+  function savedPlaylistsCard() {
+    const music = hasMusicLibrary();
+    const rows = state.playlists.map((p) => {
+      const watch = h('input', { type: 'checkbox', checked: !!p.watch, 'aria-label': `Watch ${p.name} for new tracks` });
+      watch.addEventListener('change', async () => {
+        watch.disabled = true;
+        if (!(await watchPlaylist(p, watch.checked))) watch.checked = !watch.checked;
+        watch.disabled = false;
+      });
+      const bits = [
+        p.watch ? 'watching' : 'not watched',
+        p.lastChecked ? `checked ${ago(p.lastChecked)}` : null,
+        p.lastQueued ? `${num(p.lastQueued)} queued last time` : null,
+        p.exhausted ? `${num(p.exhausted)} skipped after repeated failures` : null,
+        p.lastError ? `last check failed: ${p.lastError}` : null,
+      ].filter(Boolean).join(' - ');
+      return h('div', { class: 'job pl-row' },
+        h('div', { style: 'min-width:0' },
+          h('div', { class: 't' }, p.name),
+          h('div', { class: `s${p.lastError ? ' err' : ''}` }, bits)),
+        h('div', { class: 'acts' },
+          h('button', { class: 'btn ghost small', type: 'button', onclick: (e) => openSavedPlaylist(p, e.currentTarget) }, 'Open'),
+          music ? h('label', { class: 'batch-watch' }, watch, h('span', null, 'Watch')) : null,
+          h('button', { class: 'btn ghost small', type: 'button', 'aria-label': `Remove ${p.name}`, onclick: () => deletePlaylist(p) }, icon('close'))));
+    });
+    return card('Saved playlists', 'audio', null,
+      h('p', { class: 'batch-sub' }, music
+        ? `Watched playlists are checked ${watchEvery()}; new tracks are saved to the music library as Opus audio.`
+        : 'There is no music library on this server, so playlists cannot be watched here.'),
+      h('div', { class: 'jobs' }, rows));
   }
 
   function viewQueue() {
@@ -3920,7 +4048,7 @@
   async function boot() {
     buildNav();
     render();
-    await load(['config', 'summary', 'history', 'media', 'jobs', 'review', 'inbox']);
+    await load(['config', 'summary', 'history', 'media', 'jobs', 'review', 'inbox', 'playlists']);
     const apps = (state.summary && state.summary.apps) || [];
     if (state.summary && state.summary.brand) $('#brandSub').textContent = state.summary.brand;
     if (apps.length) {
