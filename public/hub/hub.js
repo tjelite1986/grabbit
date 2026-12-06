@@ -1473,6 +1473,16 @@
         h('button', { class: 'btn small ghost', type: 'button', onclick: () => { picked.clear(); paintList(); } }, 'Clear'));
     }
 
+    // The viewer asks for the entry in the Media page's own audience view: an
+    // 18+ or unclassified item opens under that filter, or the server answers
+    // "No such media entry" to the general view.
+    const playHref = (it) => {
+      const q = new URLSearchParams();
+      if (it.audience !== 'general') q.set('aud', it.audience === 'adult' ? 'adult' : 'unknown');
+      q.set('open', it.historyId);
+      return `#/media?${q}`;
+    };
+
     function itemRow(it) {
       const src = thumbSrc(it.thumb);
       const catNames = it.categories.map((id) => (cats.find((c) => c.id === id) || {}).name).filter(Boolean);
@@ -1484,7 +1494,7 @@
           paintBulk();
         } }),
         h(it.historyId ? 'a' : 'span', { class: `lib-thumb${src ? '' : ' no-thumb'}`, 'data-kind': it.kind || '',
-          href: it.historyId ? `#/media?open=${encodeURIComponent(it.historyId)}` : null, title: it.historyId ? 'Play in the media viewer' : null },
+          href: it.historyId ? playHref(it) : null, title: it.historyId ? 'Play in the media viewer' : null },
           src ? h('img', { src, alt: '', loading: 'lazy', 'data-media-bg': '1', onerror: dropBrokenImg }) : null,
           it.historyId ? h('span', { class: 'play', 'aria-hidden': 'true' }, icon('play')) : null),
         h('span', { class: 'lib-meta' },
