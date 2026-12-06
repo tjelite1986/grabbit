@@ -3012,7 +3012,9 @@
     const tabs = [['image', 'Photos'], ['video', 'Videos']];
     const other = mine.filter((it) => it.kind !== 'image' && it.kind !== 'video');
     if (other.length) tabs.push(['audio', 'Audio']);
-    let kind = mine.some((it) => it.kind === 'image') || !mine.some((it) => it.kind === 'video') ? 'image' : 'video';
+    // The tab with the most posts opens first; Photos on a tie.
+    const count = (k) => mine.filter((it) => it.kind === k).length;
+    let kind = count('video') > count('image') ? 'video' : 'image';
     const grid = h('div', { class: 'pf-grid' });
     const bar = h('div', { class: 'pf-tabs', role: 'tablist' });
     const more = h('div', { class: 'toolbar' });
