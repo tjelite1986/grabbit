@@ -2856,7 +2856,7 @@
         box.replaceChildren(
           h('p', { class: 'empty' }, `${num(d.total)} profiles${d.total > d.items.length ? `, showing the top ${d.items.length}` : ''}. ${num(d.counts.general)} general, ${num(d.counts.adult)} 18+, ${num(d.counts.linked)} with linked accounts.`),
           h('div', { class: 'scroll-x' }, h('table', null,
-            h('thead', null, h('tr', null, h('th', null, ''), h('th', null, 'Profile'), h('th', null, 'Accounts'), h('th', { class: 'num' }, 'Aliases'), h('th', { class: 'num' }, 'Files'), h('th', null, 'Latest'))),
+            h('thead', null, h('tr', null, h('th', null, ''), h('th', null, 'Profile'), h('th', null, 'Accounts'), h('th', { class: 'num' }, 'Aliases'), h('th', { class: 'num', title: 'Downloads remembered by the registry, including files deleted since' }, 'Downloaded'), h('th', null, 'Latest'))),
             h('tbody', null, d.items.map((p) => h('tr', null,
               h('td', null, h('input', { type: 'checkbox', 'aria-label': `Select ${p.name}`, checked: picked.has(p.id), onchange: (e) => { if (e.target.checked) picked.set(p.id, p); else picked.delete(p.id); paintMergeBar(); } })),
               h('td', null, h('span', { class: 'who' }, avatar(p), h('a', { href: `#/profiles?id=${p.id}` }, p.name)), ' ', p.status !== 'general' ? audienceChip(p.status) : null),
@@ -2975,7 +2975,7 @@
       classifyBar(p),
       profileGallery(p),
       h('p', { class: 'lead' },
-        `#${p.id} · ${num(p.files)} files · ${p.sites.length ? p.sites.join(', ') : 'no files yet'}`,
+        `#${p.id} · ${num(p.files)} downloaded · ${libraryCount(p)} · ${p.sites.length ? p.sites.join(', ') : 'no files yet'}`,
         p.lastAt ? ` · latest ${ago(p.lastAt)}` : '',
         p.origin === 'registry' ? ' · created from file names' : p.origin === 'manual' ? ' · created by hand' : p.origin.startsWith('split:') ? ` · split from #${p.origin.slice(6)}` : '',
         p.mergedFrom.length ? ` · merged from #${p.mergedFrom.join(', #')}` : ''),
@@ -2983,7 +2983,7 @@
         form,
         card('Names in file names', 'profiles', null,
           p.aliases.length
-            ? h('ul', { class: 'rows' }, aliasBoxes.map(({ a, box }) => h('li', null, h('label', { class: 'pick' }, box, a.name), h('span', { class: 'v' }, `${num(a.files)} files${a.lastAt ? ' · ' + ago(a.lastAt) : ''}`))))
+            ? h('ul', { class: 'rows' }, aliasBoxes.map(({ a, box }) => h('li', null, h('label', { class: 'pick' }, box, a.name), h('span', { class: 'v' }, `${num(a.files)} downloaded${a.lastAt ? ' · ' + ago(a.lastAt) : ''}`))))
             : h('p', { class: 'empty' }, 'None. Merge a profile in to give this one its files.'),
           accBoxes.length ? h('ul', { class: 'rows', style: 'margin-top:8px' }, accBoxes.map(({ a, box }) => h('li', null, h('label', { class: 'pick' }, box, accountLabel(a)), h('span', { class: 'v' }, a.source)))) : null,
           h('p', { class: 'empty' }, 'Tick names or accounts that belong to someone else and split them into a new profile. At least one must stay here.'),
@@ -2997,6 +2997,16 @@
   function profileItems(p) {
     const pm = state.profileMedia;
     return pm && pm.pid === p.id && pm.adult === inAdultView() ? pm.items : [];
+  }
+
+  // `p.files` counts every download the registry remembers, including files
+  // deleted from the library since; this is what the library holds now.
+  function libraryCount(p) {
+    const pm = state.profileMedia;
+    if (!pm || pm.pid !== p.id || pm.adult !== inAdultView()) return '… in the library';
+    if (pm.error) return 'library unavailable';
+    const n = pm.items.length + (pm.hidden || 0);
+    return `${num(n)}${pm.capped ? '+' : ''} in the library`;
   }
 
   function profileHeader(p) {
@@ -3223,7 +3233,7 @@
             h('button', { class: 'btn small ghost', type: 'button', onclick: () => decide('general', null, true) }, `All ${num(d.total)} general`),
             h('button', { class: 'btn small ghost danger', type: 'button', onclick: () => decide('adult', null, true) }, `All ${num(d.total)} 18+`)),
           h('div', { class: 'scroll-x' }, h('table', null,
-            h('thead', null, h('tr', null, h('th', null, all), h('th', null, 'Creator'), h('th', null, 'Sources'), h('th', { class: 'num' }, 'Files'), h('th', null, 'Latest'))),
+            h('thead', null, h('tr', null, h('th', null, all), h('th', null, 'Creator'), h('th', null, 'Sources'), h('th', { class: 'num', title: 'Downloads remembered by the registry, including files deleted since' }, 'Downloaded'), h('th', null, 'Latest'))),
             h('tbody', null, d.items.map((p) => h('tr', null,
               h('td', null, h('input', { type: 'checkbox', 'aria-label': `Select ${p.name}`, checked: picked.has(p.id), onchange: (e) => { if (e.target.checked) picked.add(p.id); else picked.delete(p.id); fill(); } })),
               h('td', null, h('a', { href: `#/profiles?id=${p.id}` }, p.name)),
