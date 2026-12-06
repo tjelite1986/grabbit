@@ -5507,7 +5507,7 @@ function diskMediaId(channel, alias, filename) {
   return `d-${Buffer.from(JSON.stringify([channel, alias, filename]), 'utf8').toString('base64url')}`;
 }
 // Tikshortis files a clip under `<folder>_-_<name>` when the name already
-// starts with a creator: "bellbo_-_Bellbo_-_Title.web.mp4". The registry and
+// starts with a creator: "jane_doe_-_Jane Doe_-_Title.web.mp4". The registry and
 // the item store know the inner name.
 function registryNameOf(name) {
   const m = /^(.+?)_-_(.+)$/.exec(name);
