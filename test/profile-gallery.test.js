@@ -43,7 +43,7 @@ const ADA_FILE = 'Ada_-_adult clip 333.mp4';
 const ADS_STEM = 'Beach_day_h_summer_f_Jane_Doe_id_9a8b_';
 const ADS_FILES = [`${ADS_STEM}.web.mp4`, `${ADS_STEM}.src.mp4`, `${ADS_STEM}.jpg`];
 
-async function boot(t, { extraProfiles = [], adsLibrary = false, adflixLibrary = false, unsortedFiles = false, ffmpeg = null } = {}) {
+async function boot(t, { extraProfiles = [], adsLibrary = false, adflixLibrary = false, unsortedFiles = false, ffmpeg = null, frames = null } = {}) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'grabbit-pf-gallery-'));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const data = path.join(root, 'data');
@@ -85,6 +85,7 @@ async function boot(t, { extraProfiles = [], adsLibrary = false, adflixLibrary =
       execFileSync(ffmpeg, ['-v', 'error', '-f', 'lavfi', '-i', 'testsrc=size=160x120:rate=5:duration=3', '-pix_fmt', 'yuv420p', path.join(unsorted, 'ada_-_Real clip.mp4')]);
     }
   }
+  if (frames) frames(path.join(data, 'disk-frames'));
   let store = profiles.emptyStore();
   for (const p of [{ name: 'Jane Doe', audience: 'general' }, { name: 'Ada', audience: 'adult' }, ...extraProfiles]) {
     store = profiles.create(store, p, NOW).store;
@@ -108,6 +109,7 @@ async function boot(t, { extraProfiles = [], adsLibrary = false, adflixLibrary =
       FFMPEG_BIN: ffmpeg || '/bin/false', FFPROBE_BIN: '/bin/false', DUPES_SCAN: 'off', TIKSHORTIS_ROOT: tik, ELITE_ROOT: ads,
       ...(adsLibrary ? { ADSHORTIS_LIBRARY_DIR: adsLib } : {}),
       ...(adflixLibrary ? { ADFLIX_LIBRARY: flix } : {}),
+      DISK_FRAME_PRUNE_DELAY_MS: '200',
     },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
@@ -368,4 +370,28 @@ test('an unsorted video with no poster gets a frame of its own as its picture', 
   // A file that is no video makes no picture.
   const fake = adult.body.items.find((it) => it.filename === 'ada_-_Loose clip.mp4');
   assert.equal((await s.get(`${fake.thumbnail}&audience=adult`)).status, 404);
+});
+
+test('frames nobody asked for in 30 days and stale temp files are cleaned up at boot', async (t) => {
+  const dir = { path: null };
+  const old = new Date(Date.now() - 31 * 24 * 60 * 60 * 1000);
+  const hours = new Date(Date.now() - 2 * 60 * 60 * 1000);
+  const name = (c) => c.repeat(40);
+  await boot(t, {
+    frames: (d) => {
+      dir.path = d;
+      fs.mkdirSync(d, { recursive: true });
+      const put = (n, when) => {
+        fs.writeFileSync(path.join(d, n), 'x');
+        if (when) fs.utimesSync(path.join(d, n), when, when);
+      };
+      put(`${name('a')}.jpg`, old);
+      put(`${name('b')}.jpg`, null);
+      put(`${name('c')}.jpg.1.x.part`, hours);
+      put(`${name('d')}.jpg.1.y.part`, null);
+      put('keep-me.txt', old);
+    },
+  });
+  for (let i = 0; i < 30 && fs.existsSync(path.join(dir.path, `${name('a')}.jpg`)); i++) await new Promise((r) => setTimeout(r, 100));
+  assert.deepEqual(fs.readdirSync(dir.path).sort(), [`${name('b')}.jpg`, `${name('d')}.jpg.1.y.part`, 'keep-me.txt']);
 });

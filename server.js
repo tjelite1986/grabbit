@@ -2935,7 +2935,10 @@ function diskFrame(src) {
   }
   const key = crypto.createHash('sha1').update(`${src}\0${st.size}\0${Math.round(st.mtimeMs)}`).digest('hex');
   const file = path.join(DISK_FRAME_DIR, `${key}.jpg`);
-  if (fs.existsSync(file)) return Promise.resolve(file);
+  if (fs.existsSync(file)) {
+    touchDiskFrame(file);
+    return Promise.resolve(file);
+  }
   if (!diskFramesBusy.has(key)) {
     const job = withLocalThumbSlot(async () => (await ffmpegJpeg(['-ss', '30', '-i', src])) || ffmpegJpeg(['-ss', '1', '-i', src]))
       .then((buf) => {
@@ -2952,6 +2955,51 @@ function diskFrame(src) {
   }
   return diskFramesBusy.get(key);
 }
+
+// Clean-up: a frame's mtime is when it was last served (bumped at most once a
+// day), so a frame nobody asked for in DISK_FRAME_MAX_DAYS goes, whether its
+// file moved, changed or is simply not looked at; it is made again if needed.
+// Leftover .part files from a crash go after an hour. At boot and daily.
+const DISK_FRAME_MAX_DAYS = Math.max(1, Number(process.env.DISK_FRAME_MAX_DAYS) || 30);
+const DAY_MS = 24 * 60 * 60 * 1000;
+function touchDiskFrame(file) {
+  try {
+    if (Date.now() - fs.statSync(file).mtimeMs > DAY_MS) {
+      const now = new Date();
+      fs.utimesSync(file, now, now);
+    }
+  } catch {
+    /* gone in between: it is made again on the next ask */
+  }
+}
+function pruneDiskFrames(now = Date.now()) {
+  let names;
+  try {
+    names = fs.readdirSync(DISK_FRAME_DIR, { withFileTypes: true }).filter((d) => d.isFile()).map((d) => d.name);
+  } catch {
+    return 0;
+  }
+  let removed = 0;
+  for (const n of names) {
+    const isFrame = /^[0-9a-f]{40}\.jpg$/.test(n);
+    const isPart = /^[0-9a-f]{40}\.jpg\..+\.part$/.test(n);
+    if (!isFrame && !isPart) continue;
+    const file = path.join(DISK_FRAME_DIR, n);
+    try {
+      const age = now - fs.statSync(file).mtimeMs;
+      if (age > (isFrame ? DISK_FRAME_MAX_DAYS * DAY_MS : 60 * 60 * 1000)) {
+        fs.unlinkSync(file);
+        removed++;
+      }
+    } catch {
+      /* already gone */
+    }
+  }
+  if (removed) console.log(`[grabbit] disk-frames: removed ${removed} frame(s) unused for ${DISK_FRAME_MAX_DAYS} days`);
+  return removed;
+}
+setTimeout(() => pruneDiskFrames(), Number(process.env.DISK_FRAME_PRUNE_DELAY_MS) || 60 * 1000).unref();
+setInterval(() => pruneDiskFrames(), DAY_MS).unref();
 
 // A picture made again from one history entry's own library file: the poster
 // beside a video, the image itself, or a frame from the video. The folders
