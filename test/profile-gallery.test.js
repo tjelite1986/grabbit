@@ -236,7 +236,18 @@ test('the Adshortis library adds a profile\'s 18+ clips, shown only in the 18+ v
   assert.equal(d.body.item.audience, 'adult');
 });
 
-test('an Adshortis folder two profiles would claim is left out of both', async (t) => {
+test('an Adshortis folder claimed by a general and an 18+ profile of the same name is listed on both', async (t) => {
+  const s = await boot(t, { adsLibrary: true, extraProfiles: [{ name: 'Jane Doe', audience: 'adult' }] });
+  const id = diskId('adshortis', 'jane_doe', `${ADS_STEM}.web.mp4`);
+  for (const pid of [1, 3]) {
+    const r = await s.json(`/api/hub/profiles/${pid}/media?audience=adult`);
+    assert.deepEqual(r.body.items.filter((it) => it.channel === 'adshortis').map((it) => it.id), [id], `profile ${pid}`);
+    const plain = await s.json(`/api/hub/profiles/${pid}/media`);
+    assert.equal(plain.body.items.some((it) => it.channel === 'adshortis'), false, `profile ${pid} general view`);
+  }
+});
+
+test('an Adshortis folder two differently named profiles would claim is left out of both', async (t) => {
   const s = await boot(t, { adsLibrary: true, extraProfiles: [{ name: 'Jane_Doe', audience: 'adult' }] });
   for (const pid of [1, 3]) {
     const r = await s.json(`/api/hub/profiles/${pid}/media?audience=adult`);

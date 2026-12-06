@@ -5696,9 +5696,11 @@ function profileDiskMedia(p, store, adultView) {
   return { items, hidden, capped: items.length >= DISK_MEDIA_MAX };
 }
 // The Adshortis library's folders a profile owns: one whose name is, ignoring
-// case, the folder slug of one of its aliases or account handles. A folder two
-// profiles would both claim is left out of both: the app's file names cannot
-// tell whose clip is whose.
+// case, the folder slug of one of its aliases or account handles. A folder
+// profiles of different names would both claim is left out of all of them:
+// the app's file names cannot tell whose clip is whose. Profiles of the same
+// name are one creator kept apart by audience (a general and an 18+ profile
+// are never merged), so each of them lists the folder.
 function adsFolderNames(pr) {
   const names = [...(pr.aliases || []).map((a) => a.name), ...(pr.accounts || []).map((a) => a.handle)];
   const out = new Set();
@@ -5716,7 +5718,7 @@ function adsProfileMedia(p, store, adultView, max) {
   if (!own.size) return { items, hidden };
   const claimed = new Map();
   for (const pr of (store && store.profiles) || []) {
-    for (const f of adsFolderNames(pr)) if (own.has(f)) claimed.set(f, (claimed.get(f) || new Set()).add(pr.id));
+    for (const f of adsFolderNames(pr)) if (own.has(f)) claimed.set(f, (claimed.get(f) || new Set()).add(String(pr.name).trim().toLowerCase()));
   }
   for (const clip of ADS_DISK.list()) {
     const f = String(clip.folder).toLowerCase();
