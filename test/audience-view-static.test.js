@@ -105,3 +105,10 @@ test('the classic page downloads a hidden job only in the tab that started it (B
   assert.equal(starts, 3);
   assert.equal(kept, 2, 'the two device-capable starts keep the key; the audio batch is device=0');
 });
+
+test('a Library item that is not general opens the media viewer under its 18+ filter', () => {
+  const hub = fs.readFileSync(path.join(PUBLIC, 'hub', 'hub.js'), 'utf8');
+  assert.match(hub, /if \(it\.audience !== 'general'\) q\.set\('aud', it\.audience === 'adult' \? 'adult' : 'unknown'\);/);
+  assert.match(hub, /href: it\.historyId \? playHref\(it\) : null,/);
+  assert.equal(/#\/media\?open=\$\{encodeURIComponent\(it\.historyId\)\}/.test(hub), false, 'no Library link opens the viewer without its audience');
+});
