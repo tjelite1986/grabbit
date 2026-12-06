@@ -6,7 +6,7 @@
 // as a history entry.
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { spawn } = require('child_process');
+const { spawn, execFileSync, spawnSync } = require('child_process');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
@@ -43,7 +43,7 @@ const ADA_FILE = 'Ada_-_adult clip 333.mp4';
 const ADS_STEM = 'Beach_day_h_summer_f_Jane_Doe_id_9a8b_';
 const ADS_FILES = [`${ADS_STEM}.web.mp4`, `${ADS_STEM}.src.mp4`, `${ADS_STEM}.jpg`];
 
-async function boot(t, { extraProfiles = [], adsLibrary = false, adflixLibrary = false, unsortedFiles = false } = {}) {
+async function boot(t, { extraProfiles = [], adsLibrary = false, adflixLibrary = false, unsortedFiles = false, ffmpeg = null } = {}) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'grabbit-pf-gallery-'));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const data = path.join(root, 'data');
@@ -81,6 +81,9 @@ async function boot(t, { extraProfiles = [], adsLibrary = false, adflixLibrary =
     fs.writeFileSync(path.join(unsorted, 'ada_-_Loose clip.mp4'), 'bytes of loose clip');
     fs.writeFileSync(path.join(unsorted, 'Someone_-_Other clip.mp4'), 'bytes of other clip');
     fs.writeFileSync(path.join(unsorted, 'no creator here.mp4'), 'bytes of nameless');
+    if (ffmpeg) {
+      execFileSync(ffmpeg, ['-v', 'error', '-f', 'lavfi', '-i', 'testsrc=size=160x120:rate=5:duration=3', '-pix_fmt', 'yuv420p', path.join(unsorted, 'ada_-_Real clip.mp4')]);
+    }
   }
   let store = profiles.emptyStore();
   for (const p of [{ name: 'Jane Doe', audience: 'general' }, { name: 'Ada', audience: 'adult' }, ...extraProfiles]) {
@@ -102,7 +105,7 @@ async function boot(t, { extraProfiles = [], adsLibrary = false, adflixLibrary =
     env: {
       PATH: process.env.PATH, TMPDIR: os.tmpdir(), PORT: String(port), DATA_DIR: data, DOWNLOAD_DIR: path.join(root, 'downloads'),
       GRABBIT_PASSWORD: SHARED, STATE_BACKUP_DAYS: '0', YTDLP_BIN: '/bin/false', GALLERY_DL_BIN: '/bin/false',
-      FFMPEG_BIN: '/bin/false', FFPROBE_BIN: '/bin/false', DUPES_SCAN: 'off', TIKSHORTIS_ROOT: tik, ELITE_ROOT: ads,
+      FFMPEG_BIN: ffmpeg || '/bin/false', FFPROBE_BIN: '/bin/false', DUPES_SCAN: 'off', TIKSHORTIS_ROOT: tik, ELITE_ROOT: ads,
       ...(adsLibrary ? { ADSHORTIS_LIBRARY_DIR: adsLib } : {}),
       ...(adflixLibrary ? { ADFLIX_LIBRARY: flix } : {}),
     },
@@ -346,4 +349,23 @@ test('the unsorted 18+ folder adds the files named after the profile, in the 18+
   ]) {
     assert.equal((await s.get(`/api/hub/media/${encodeURIComponent(id)}/file?v=original&audience=adult`)).status, 404, id);
   }
+});
+
+const FFMPEG = spawnSync('ffmpeg', ['-version']).status === 0 ? 'ffmpeg' : null;
+test('an unsorted video with no poster gets a frame of its own as its picture', { skip: !FFMPEG && 'ffmpeg not installed' }, async (t) => {
+  const s = await boot(t, { unsortedFiles: true, ffmpeg: FFMPEG });
+  const adult = await s.json('/api/hub/profiles/2/media?audience=adult');
+  const real = adult.body.items.find((it) => it.filename === 'ada_-_Real clip.mp4');
+  assert.ok(real && real.thumbnail, 'the tile names a picture');
+  // Never to the general view.
+  assert.equal((await s.get(real.thumbnail)).status, 404);
+  for (let i = 0; i < 2; i++) {
+    const r = await s.get(`${real.thumbnail}&audience=adult`);
+    assert.equal(r.status, 200, `try ${i}`);
+    const buf = Buffer.from(await r.arrayBuffer());
+    assert.deepEqual([...buf.subarray(0, 3)], [0xff, 0xd8, 0xff], 'a JPEG');
+  }
+  // A file that is no video makes no picture.
+  const fake = adult.body.items.find((it) => it.filename === 'ada_-_Loose clip.mp4');
+  assert.equal((await s.get(`${fake.thumbnail}&audience=adult`)).status, 404);
 });

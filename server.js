@@ -2921,6 +2921,38 @@ async function withLocalThumbSlot(fn) {
   }
 }
 
+// Frames for folder-listed videos with no poster (a profile page's tiles):
+// DATA_DIR/disk-frames/<sha1 of path, size and mtime>.jpg, so a replaced file
+// gets a new frame. 30 s in skips most intros; a shorter clip falls back to 1 s.
+const DISK_FRAME_DIR = path.join(DATA_DIR, 'disk-frames');
+const diskFramesBusy = new Map();
+function diskFrame(src) {
+  let st;
+  try {
+    st = fs.statSync(src);
+  } catch {
+    return Promise.resolve(null);
+  }
+  const key = crypto.createHash('sha1').update(`${src}\0${st.size}\0${Math.round(st.mtimeMs)}`).digest('hex');
+  const file = path.join(DISK_FRAME_DIR, `${key}.jpg`);
+  if (fs.existsSync(file)) return Promise.resolve(file);
+  if (!diskFramesBusy.has(key)) {
+    const job = withLocalThumbSlot(async () => (await ffmpegJpeg(['-ss', '30', '-i', src])) || ffmpegJpeg(['-ss', '1', '-i', src]))
+      .then((buf) => {
+        if (!buf || !buf.length) return null;
+        fs.mkdirSync(DISK_FRAME_DIR, { recursive: true });
+        const tmp = `${file}.${process.pid}.${Math.random().toString(36).slice(2)}.part`;
+        fs.writeFileSync(tmp, buf);
+        fs.renameSync(tmp, file);
+        return file;
+      })
+      .catch(() => null)
+      .finally(() => diskFramesBusy.delete(key));
+    diskFramesBusy.set(key, job);
+  }
+  return diskFramesBusy.get(key);
+}
+
 // A picture made again from one history entry's own library file: the poster
 // beside a video, the image itself, or a frame from the video. The folders
 // come from the entry's channel and must lie inside a media root. Only a row
@@ -5875,7 +5907,7 @@ function adflixProfileMedia(p, store, adultView, max) {
       place: mediaPlace('adflix'),
       site: null,
       sourceUrl: null,
-      thumbnail: pic ? `/api/hub/adflix/file?id=${encodeURIComponent(film.id)}&v=${pic}` : null,
+      thumbnail: pic ? `/api/hub/adflix/file?id=${encodeURIComponent(film.id)}&v=${pic}` : `/api/hub/media/${e.id}/file?v=poster&gen=2`,
       audience: 'adult',
       profileId: p.id,
     });
@@ -5931,7 +5963,7 @@ function unsortedProfileMedia(p, store, adultView, max) {
       place: mediaPlace('unsorted'),
       site: null,
       sourceUrl: null,
-      thumbnail: null,
+      thumbnail: mediaViewer.kindOfName(n) === 'video' ? `/api/hub/media/${e.id}/file?v=poster&gen=2` : null,
       audience: 'adult',
       profileId: p.id,
     });
@@ -6274,14 +6306,20 @@ app.get('/api/hub/media/:id', async (req, res) => {
 
 // GET /api/hub/media/:id/file?v=original|web|poster[&download=1] -> the file,
 // with Range support so a video can seek before it has fully arrived.
-app.get('/api/hub/media/:id/file', (req, res) => {
+app.get('/api/hub/media/:id/file', async (req, res) => {
   const e = mediaEntry(req.params.id);
   const v = String(req.query.v || 'original');
   if (!e || !mediaViewer.VARIANTS.includes(v)) return res.status(404).json({ ok: false, error: 'Not available' });
   const fileAudience = entryClassification(e, readProfileStoreQuietly()).audience;
   if (!passesAudience(fileAudience, wantsAdultView(req))) return res.status(404).json({ ok: false, error: 'Not available' });
   const found = mediaViewer.findVariants(e.filename, mediaDirsOf(e), MEDIA_ROOTS);
-  const file = found && found[v];
+  let file = found && found[v];
+  // A file listed from a folder with no poster beside it gets a frame of its
+  // own video, made once and kept (see diskFrame).
+  if (!file && v === 'poster' && found && Array.isArray(e.dirs)) {
+    const src = found.original || found.web;
+    if (src && mediaViewer.kindOfName(src) === 'video') file = await diskFrame(src);
+  }
   // Media only: a name the history log got from a site could end in .html or
   // .svg, and that must never render as a page on this origin.
   const kind = mediaViewer.kindOfName(file);
