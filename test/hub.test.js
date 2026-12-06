@@ -14,6 +14,14 @@ test('kindOf reads the extension, case-insensitively', () => {
   assert.equal(hub.kindOf(null), 'other');
 });
 
+test('creatorOf reads the [@name] group of the bracket grammar', () => {
+  assert.equal(hub.creatorOf('19yo debuts lovableburly [@whatgirlsdofordaddy] [id=lovableburly].mp4'), 'whatgirlsdofordaddy');
+  assert.equal(hub.creatorOf('Says hi to [@someone] [#tag] [@real_one] [id=x].mp4'), 'real_one');
+  assert.equal(hub.creatorOf('Some_One_-_A title [@other] [id=x].mp4'), 'Some_One');
+  assert.equal(hub.creatorOf('A title [@unknown] [id=x].mp4'), null);
+  assert.equal(hub.creatorOf('A title [@] [id=x].mp4'), null);
+});
+
 test('creatorOf takes the part before _-_ and nothing else', () => {
   assert.equal(hub.creatorOf('Some_One_-_A title.mp4'), 'Some_One');
   assert.equal(hub.creatorOf('Artist - Song.opus'), null);

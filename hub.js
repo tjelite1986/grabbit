@@ -30,7 +30,11 @@ function kindOf(filename) {
 function creatorOf(filename) {
   const name = String(filename || '');
   const at = name.indexOf('_-_');
-  const creator = at > 0 ? name.slice(0, at) : null;
+  // The 18+ drop's bracket grammar (DROP_FORMAT_18PLUS=brackets) names the
+  // creator in an `[@name]` group instead: `Title [@name] [id=x].mp4`. The
+  // last group wins, since a title may itself quote a handle.
+  const tagged = at > 0 ? null : [...name.matchAll(/\[@([^\]\/]+)\]/g)].pop();
+  const creator = at > 0 ? name.slice(0, at) : tagged ? tagged[1].trim() || null : null;
   // The naming's own fallback for a missing creator is not a creator.
   return creator && creator.toLowerCase() !== 'unknown' ? creator : null;
 }
