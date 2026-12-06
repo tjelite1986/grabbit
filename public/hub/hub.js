@@ -94,6 +94,8 @@
     if (/^\/api\/thumb\?id=f-[0-9a-f]{40}$/.test(s)) return adultParam(`${s}&v=2`);
     // A library item's picture made from its own file on first view.
     if (/^\/api\/library\/thumb\?key=[^&#]+$/.test(s)) return adultParam(s);
+    // A profile file's own poster or picture, from its library folder.
+    if (/^\/api\/hub\/media\/d-[A-Za-z0-9_-]+\/file\?v=(poster|original)&gen=2$/.test(s)) return adultParam(s);
     return null;
   };
   // H4: the Media page's 18+ and Unclassified views are the hub's 18+ view, the
@@ -111,7 +113,37 @@
     return r.id === 'media' && ADULT_AUDS.includes(r.params.get('aud') || '');
   };
   const adultParam = (url) => (inAdultView() ? `${url}${url.includes('?') ? '&' : '?'}audience=adult` : url);
-  const mediaSource = () => (inAdultView() ? state.mediaAdult : state.media);
+  // A profile's files come from its library folders (/api/hub/profiles/:id/media),
+  // not from the history log, which keeps only the newest downloads.
+  const mediaSource = () => {
+    const r = route();
+    const pid = r.id === 'media' ? Number(r.params.get('profile')) || 0 : 0;
+    if (pid) {
+      const pm = state.profileMedia;
+      return pm && pm.pid === pid && pm.adult === inAdultView() ? pm.items : null;
+    }
+    return inAdultView() ? state.mediaAdult : state.media;
+  };
+  let profileMediaLoading = null;
+  // Loads one profile's files for the view on screen (general, or the Media
+  // page's 18+ view); a page that needs them draws again once they are here.
+  function loadProfileMedia(pid) {
+    const adult = inAdultView();
+    const key = `${pid}|${adult}`;
+    if (profileMediaLoading && profileMediaLoading.key === key) return profileMediaLoading.job;
+    const gen = audienceGen;
+    const job = api(adultParam(`/api/hub/profiles/${encodeURIComponent(pid)}/media`))
+      .then((d) => {
+        if (gen !== audienceGen) return;
+        state.profileMedia = { pid, adult, items: d.items || [], hidden: d.hidden || 0, files: d.files || 0, capped: Boolean(d.capped) };
+      })
+      .catch((e) => {
+        if (gen === audienceGen) state.profileMedia = { pid, adult, items: [], hidden: 0, files: 0, error: e.message };
+      })
+      .finally(() => { if (profileMediaLoading && profileMediaLoading.key === key) profileMediaLoading = null; });
+    profileMediaLoading = { key, job };
+    return job;
+  }
   // Signed CDN links expire; a picture that can no longer be fetched gives way
   // to the empty placeholder instead of a broken-image icon.
   const dropBrokenImg = (e) => {
@@ -152,6 +184,7 @@
     config: null,
     history: null,
     media: null,
+    profileMedia: null,
     mediaMisses: null,
     mediaAdult: null,
     mediaAdultMisses: null,
@@ -242,6 +275,7 @@
         state.mediaMisses = null;
         state.mediaAdult = null;
         state.mediaAdultMisses = null;
+        state.profileMedia = null;
         const onPage = () => AUDIENCE_PAGES.includes(route().id);
         if (onPage()) render(false);
         load(['summary', 'history', 'media']).then(() => { if (onPage()) render(false); });
@@ -1168,6 +1202,11 @@
     // They stay out of the grid, but the newest ones are named above it so the
     // latest download never just goes missing.
     const adultView = ADULT_AUDS.includes(aud);
+    const pid = Number(params.get('profile')) || 0;
+    const pm = state.profileMedia;
+    if (pid && !(pm && pm.pid === pid && pm.adult === adultView)) {
+      loadProfileMedia(pid).then(() => { if (route().id === 'media') render(false); });
+    }
     if (!adultView) {
       state.mediaAdult = null;
       state.mediaAdultMisses = null;
@@ -2847,7 +2886,10 @@
     const box = h('div', null, h('p', { class: 'empty' }, 'Loading ...'));
     (async () => {
       try {
-        const d = await api(`/api/hub/profiles/${encodeURIComponent(id)}`);
+        const [d] = await Promise.all([
+          api(`/api/hub/profiles/${encodeURIComponent(id)}`),
+          loadProfileMedia(Number(id)),
+        ]);
         box.replaceChildren(...profileDetail(d.profile, d.platforms));
       } catch (e) {
         box.replaceChildren(h('p', { class: 'empty' }, e.message));
@@ -2935,8 +2977,14 @@
 
   // Instagram-style header: avatar (first picture of the profile laid over the
   // same coloured initial badge the list uses; no profile picture is stored), name, audience and the post counts.
+  // The profile's files in the general view, as loaded with its page.
+  function profileItems(p) {
+    const pm = state.profileMedia;
+    return pm && pm.pid === p.id && !pm.adult ? pm.items : [];
+  }
+
   function profileHeader(p) {
-    const mine = (state.media || []).filter((it) => it.profileId === p.id);
+    const mine = profileItems(p);
     const count = (k) => mine.filter((it) => it.kind === k).length;
     const first = mine.find((it) => it.kind === 'image' && thumbSrc(it.thumbnail)) || mine.find((it) => thumbSrc(it.thumbnail));
     const src = first ? thumbSrc(first.thumbnail) : null;
@@ -2956,27 +3004,38 @@
 
   // Photos and Videos in separate tabs, as on a creator page. Tiles open the
   // media viewer, which then steps through the same tab.
+  const PF_PAGE = 60;
   function profileGallery(p) {
-    const mine = (state.media || []).filter((it) => it.profileId === p.id);
+    const mine = profileItems(p);
+    const pm = state.profileMedia || {};
+    let shown = PF_PAGE;
     const tabs = [['image', 'Photos'], ['video', 'Videos']];
     const other = mine.filter((it) => it.kind !== 'image' && it.kind !== 'video');
     if (other.length) tabs.push(['audio', 'Audio']);
     let kind = mine.some((it) => it.kind === 'image') || !mine.some((it) => it.kind === 'video') ? 'image' : 'video';
     const grid = h('div', { class: 'pf-grid' });
     const bar = h('div', { class: 'pf-tabs', role: 'tablist' });
+    const more = h('div', { class: 'toolbar' });
     const draw = () => {
       const items = mine.filter((it) => it.kind === kind);
       const query = new URLSearchParams({ profile: String(p.id), kind });
       grid.replaceChildren(...(items.length
-        ? items.map((it) => tile(it, query))
-        : [h('p', { class: 'empty' }, mine.length ? `No ${kind === 'image' ? 'photos' : kind === 'video' ? 'videos' : 'audio'} for this profile yet.` : 'No downloaded media for this profile yet.')]));
+        ? items.slice(0, shown).map((it) => tile(it, query))
+        : [h('p', { class: 'empty' }, pm.error || (mine.length ? `No ${kind === 'image' ? 'photos' : kind === 'video' ? 'videos' : 'audio'} for this profile yet.` : 'No media for this profile in the library folders.'))]));
+      more.replaceChildren(...(items.length > shown
+        ? [h('button', { class: 'btn small ghost', type: 'button', onclick: () => { shown += PF_PAGE; draw(); } }, `Show more (${num(items.length - shown)} left)`)]
+        : []));
       bar.replaceChildren(...tabs.map(([k, label]) => h('button', {
         class: `pf-tab${k === kind ? ' on' : ''}`, type: 'button', role: 'tab', 'aria-selected': String(k === kind),
-        onclick: () => { kind = k; draw(); },
+        onclick: () => { kind = k; shown = PF_PAGE; draw(); },
       }, `${label} (${num(mine.filter((it) => it.kind === k).length)})`)));
     };
     draw();
-    return h('div', { class: 'pf-gallery' }, bar, grid);
+    const notes = [];
+    if (pm.hidden) notes.push(`${num(pm.hidden)} ${pm.hidden === 1 ? 'file is' : 'files are'} 18+ or not classified and not shown here.`);
+    if (pm.capped) notes.push('Only the newest files are listed.');
+    return h('div', { class: 'pf-gallery' }, bar, grid, more,
+      notes.length ? h('p', { class: 'muted' }, notes.join(' ')) : null);
   }
 
   // The owner's decision for one profile, from its own page.

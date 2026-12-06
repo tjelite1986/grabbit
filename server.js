@@ -4187,6 +4187,20 @@ app.get('/api/hub/profiles/:id', (req, res) => {
     profileError(res, e);
   }
 });
+// GET /api/hub/profiles/:id/media[?audience=adult] -> the files in the
+// profile's library folders this view may see, newest first. `hidden` counts
+// the files left out for their audience; `files` is the registry's count.
+app.get('/api/hub/profiles/:id/media', (req, res) => {
+  try {
+    const { store, stats } = readProfiles();
+    const p = profiles.view(profiles.findProfile(store, req.params.id), stats);
+    const out = profileDiskMedia(p, store, wantsAdultView(req));
+    res.set('Cache-Control', 'private, no-store');
+    res.json({ ok: true, profileId: p.id, files: p.files, ...out });
+  } catch (e) {
+    profileError(res, e);
+  }
+});
 // POST /api/hub/profiles { name, audience, note?, accounts? } -> a manual profile.
 app.post('/api/hub/profiles', (req, res) => changeProfiles(res, (s, now) => profiles.create(s, req.body, now)));
 // POST /api/hub/profiles/merge { target, sources: [id] }
@@ -5452,6 +5466,8 @@ function mediaPlace(channel) {
 }
 // The folders an entry's files can be in, most likely first.
 function mediaDirsOf(entry) {
+  // A file found by listing a profile's folders names its folders itself.
+  if (Array.isArray(entry.dirs)) return entry.dirs;
   const ch = String(entry.channel || '');
   if (ch === 'main' || ch === '18plus') {
     if (!CHANNEL_ROOTS[ch]) return [];
@@ -5471,9 +5487,175 @@ function mediaDirsOf(entry) {
 }
 const MEDIA_ID_RE = /^(legacy-)?\d+-\d+$/;
 function mediaEntry(id) {
+  if (String(id || '').startsWith('d-')) return diskMediaEntry(String(id));
   if (!MEDIA_ID_RE.test(String(id || ''))) return null;
   const e = readHistory().find((x) => x.id === id);
   return e && mediaViewer.isPlainName(e.filename) ? e : null;
+}
+// --- A profile's media, read from its library folders --------------------------
+// The history log keeps only the newest HISTORY_MAX rows, so a profile page
+// built from it showed a handful of a creator's files. The profile gallery
+// instead lists what lies in the creator's folders of the shorts libraries
+// (`main` and `18plus`), one post per stem (original, web copy and poster
+// together). Every file is classified on its own, as the history view does:
+// the item store's row (found through the name the registry knew), the
+// creator's profile and the folder. Nothing here moves or changes a file.
+const DISK_CHANNELS = ['main', '18plus'];
+const DISK_MEDIA_RE = /^d-[A-Za-z0-9_-]{8,4000}$/;
+const DISK_MEDIA_MAX = 5000;
+function diskMediaId(channel, alias, filename) {
+  return `d-${Buffer.from(JSON.stringify([channel, alias, filename]), 'utf8').toString('base64url')}`;
+}
+// Tikshortis files a clip under `<folder>_-_<name>` when the name already
+// starts with a creator: "bellbo_-_Bellbo_-_Title.web.mp4". The registry and
+// the item store know the inner name.
+function registryNameOf(name) {
+  const m = /^(.+?)_-_(.+)$/.exec(name);
+  if (!m) return name;
+  const inner = hub.creatorOf(m[2]);
+  return inner && profileSlug(inner).toLowerCase() === m[1].toLowerCase() ? m[2] : name;
+}
+function itemRowByName(name) {
+  if (!ITEM_STORE) return null;
+  const stem = mediaViewer.stemOf(name);
+  try {
+    return ITEM_STORE.getByFilename(name) || ITEM_STORE.getByFilename(`${stem}.mp4`) || null;
+  } catch {
+    return null;
+  }
+}
+function diskEntry(channel, alias, filename) {
+  const base = CHANNEL_ROOTS[channel] && path.join(CHANNEL_ROOTS[channel], channel);
+  if (!base) return null;
+  const known = registryNameOf(filename);
+  const knownStem = mediaViewer.stemOf(known);
+  const row = itemRowByName(known);
+  const creator = hub.creatorOf(known) || alias;
+  const at = knownStem.indexOf('_-_');
+  const sourceUrl = row && /^https?:\/\//i.test(row.source_url || '') ? row.source_url : null;
+  return {
+    id: diskMediaId(channel, alias, filename),
+    filename,
+    altNames: known === filename ? [] : [known, `${knownStem}.mp4`],
+    dirs: creatorDirs(base, alias),
+    channel,
+    creator,
+    title: (row && row.title) || (at > 0 ? knownStem.slice(at + 3) : knownStem),
+    sourceUrl,
+    site: (row && row.site) || null,
+    itemKey: row ? row.key : null,
+    time: null,
+    thumbnail: null,
+    extractor: null,
+  };
+}
+function diskMediaEntry(id) {
+  if (!DISK_MEDIA_RE.test(id)) return null;
+  let v;
+  try {
+    v = JSON.parse(Buffer.from(id.slice(2), 'base64url').toString('utf8'));
+  } catch {
+    return null;
+  }
+  if (!Array.isArray(v) || v.length !== 3) return null;
+  const [channel, alias, filename] = v;
+  if (!DISK_CHANNELS.includes(channel) || typeof alias !== 'string' || !alias.trim() || alias.length > 200) return null;
+  if (!mediaViewer.isPlainName(filename) || filename.startsWith('.')) return null;
+  return diskEntry(channel, alias, filename);
+}
+// The folder slug each alias of every profile maps to. A slug shared by
+// aliases of more than one profile is ambiguous: in such a folder only files
+// named after one of this profile's aliases are counted as its own.
+function sharedSlugs(store) {
+  const owner = new Map();
+  const shared = new Set();
+  for (const pr of (store && store.profiles) || []) {
+    for (const a of pr.aliases || []) {
+      const slug = profileSlug(safeCreator(a.name)).toLowerCase();
+      if (owner.has(slug) && owner.get(slug) !== pr.id) shared.add(slug);
+      else owner.set(slug, pr.id);
+    }
+  }
+  return shared;
+}
+function profileDiskMedia(p, store, adultView) {
+  const items = [];
+  let hidden = 0;
+  const seenDirs = new Set();
+  const shared = sharedSlugs(store);
+  const ownNames = new Set(p.aliases.map((a) => String(a.name).toLowerCase()));
+  const memo = new Map();
+  for (const a of p.aliases) {
+    const slug = profileSlug(safeCreator(a.name));
+    // A name with no letters the folder can hold files under "unknown".
+    if (slug === 'unknown' && String(a.name).toLowerCase() !== 'unknown') continue;
+    for (const channel of DISK_CHANNELS) {
+      const base = CHANNEL_ROOTS[channel] && path.join(CHANNEL_ROOTS[channel], channel);
+      if (!base) continue;
+      for (const dir of creatorDirs(base, a.name)) {
+        const real = mediaViewer.insideRoots(dir, MEDIA_ROOTS);
+        if (!real || seenDirs.has(real)) continue;
+        seenDirs.add(real);
+        let names;
+        try {
+          names = fs.readdirSync(dir, { withFileTypes: true }).filter((d) => d.isFile()).map((d) => d.name);
+        } catch {
+          continue;
+        }
+        const groups = new Map();
+        for (const n of names) {
+          if (n.startsWith('.') || !mediaViewer.isPlainName(n)) continue;
+          if (!['video', 'image', 'audio'].includes(mediaViewer.kindOfName(n))) continue;
+          const key = mediaViewer.stemOf(n).replace(/_+/g, '_').replace(/[\s.]+$/u, '');
+          if (!groups.has(key)) groups.set(key, []);
+          groups.get(key).push(n);
+        }
+        for (const list of groups.values()) {
+          const isWeb = (n) => /\.web\.mp4$/i.test(n);
+          const ofKind = (k) => list.filter((n) => mediaViewer.kindOfName(n) === k);
+          const main = ofKind('video').find((n) => !isWeb(n)) || ofKind('video')[0] || ofKind('audio')[0] || ofKind('image')[0];
+          if (!main) continue;
+          const kind = mediaViewer.kindOfName(main);
+          if (shared.has(slug.toLowerCase())) {
+            const c = hub.creatorOf(registryNameOf(main));
+            if (!c || !ownNames.has(c.toLowerCase())) continue;
+          }
+          const e = diskEntry(channel, a.name, main);
+          if (!e) continue;
+          const c = entryClassification(e, store, memo);
+          if (!passesAudience(c.audience, adultView)) {
+            hidden++;
+            continue;
+          }
+          let time = null;
+          try {
+            time = fs.statSync(path.join(dir, main)).mtimeMs;
+          } catch {
+            continue;
+          }
+          const hasPoster = kind === 'video' ? ofKind('image').length > 0 : kind === 'image';
+          items.push({
+            id: e.id,
+            time,
+            kind,
+            creator: e.creator,
+            title: e.title,
+            filename: main,
+            channel,
+            place: mediaPlace(channel),
+            site: e.site || siteOfUrl(e.sourceUrl),
+            sourceUrl: e.sourceUrl,
+            thumbnail: hasPoster ? `/api/hub/media/${e.id}/file?v=${kind === 'video' ? 'poster' : 'original'}&gen=2` : null,
+            audience: c.audience,
+            profileId: p.id,
+          });
+          if (items.length >= DISK_MEDIA_MAX) break;
+        }
+      }
+    }
+  }
+  items.sort((x, y) => (y.time || 0) - (x.time || 0));
+  return { items, hidden, capped: items.length >= DISK_MEDIA_MAX };
 }
 function siteOfUrl(u) {
   try {
@@ -5501,7 +5683,7 @@ function viewSourceRule(entry, row) {
   return null;
 }
 function entryClassification(entry, store, memo = null, items = ITEM_STORE) {
-  const names = entry.filename ? [...new Set([entry.filename, `${mediaViewer.stemOf(entry.filename)}.mp4`])] : [];
+  const names = entry.filename ? [...new Set([entry.filename, `${mediaViewer.stemOf(entry.filename)}.mp4`, ...(entry.altNames || [])])] : [];
   let row = null;
   if (items) {
     try {

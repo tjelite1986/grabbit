@@ -1,0 +1,190 @@
+'use strict';
+// A profile page lists the files in the creator's library folders, not the
+// newest history rows: the history keeps only HISTORY_MAX entries, so a
+// creator with hundreds of files showed a handful. Each listed file opens in
+// the media viewer by a folder id (`d-...`) and passes the same audience gate
+// as a history entry.
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const { spawn } = require('child_process');
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const net = require('net');
+const profiles = require('../profiles');
+
+const SHARED = 'profile-gallery-test-password';
+const NOW = 1_700_000_000_000;
+
+function freePort() {
+  return new Promise((resolve) => {
+    const s = net.createServer();
+    s.listen(0, '127.0.0.1', () => {
+      const { port } = s.address();
+      s.close(() => resolve(port));
+    });
+  });
+}
+
+// Jane Doe (general) has three posts in the general library: a clip filed
+// under a doubled creator prefix with its poster, a photo, and a clip the app
+// renamed to a uuid. Ada (18+) has one clip in the 18+ library.
+const JANE_FILES = [
+  'jane_doe_-_Jane Doe_-_clip one 111.web.mp4',
+  'jane_doe_-_Jane Doe_-_clip one 111.jpg',
+  'jane_doe_-_Jane Doe_-_clip one 111.md',
+  'Jane Doe_-_photo two 222.jpg',
+  '0aeeb0a3-86ef-495e-abd6-16ae8e0150e7.web.mp4',
+];
+const ADA_FILE = 'Ada_-_adult clip 333.mp4';
+
+async function boot(t, { extraProfiles = [] } = {}) {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'grabbit-pf-gallery-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const data = path.join(root, 'data');
+  const tik = path.join(root, 'tik');
+  const ads = path.join(root, 'ads');
+  fs.mkdirSync(data, { recursive: true });
+  const janeDir = path.join(tik, 'main', 'Jane_Doe');
+  const adaDir = path.join(ads, '18plus', 'Ada');
+  fs.mkdirSync(janeDir, { recursive: true });
+  fs.mkdirSync(adaDir, { recursive: true });
+  for (const n of JANE_FILES) fs.writeFileSync(path.join(janeDir, n), `bytes of ${n}`);
+  fs.writeFileSync(path.join(adaDir, ADA_FILE), `bytes of ${ADA_FILE}`);
+  let store = profiles.emptyStore();
+  for (const p of [{ name: 'Jane Doe', audience: 'general' }, { name: 'Ada', audience: 'adult' }, ...extraProfiles]) {
+    store = profiles.create(store, p, NOW).store;
+    // Each profile holds its own name as the alias its folder is named after.
+    store.profiles[store.profiles.length - 1].aliases.push({ name: p.name, addedAt: NOW });
+  }
+  fs.writeFileSync(path.join(data, 'profiles.json'), JSON.stringify(store));
+  // No history at all: everything below comes from the folders.
+  fs.writeFileSync(path.join(data, 'history.json'), '[]');
+  fs.writeFileSync(path.join(data, 'downloaded.json'), JSON.stringify({
+    'facebook.com/reel/111': { filename: 'Jane Doe_-_clip one 111.mp4', at: NOW },
+    'facebook.com/photo/222': { filename: 'Jane Doe_-_photo two 222.jpg', at: NOW },
+    'tiktok.com/@ada/video/333': { filename: ADA_FILE, at: NOW, channel: '18plus' },
+  }));
+  const port = await freePort();
+  const proc = spawn(process.execPath, ['-r', path.join(__dirname, 'fixtures', 'loopback-listen.js'), 'server.js'], {
+    cwd: path.join(__dirname, '..'),
+    env: {
+      PATH: process.env.PATH, TMPDIR: os.tmpdir(), PORT: String(port), DATA_DIR: data, DOWNLOAD_DIR: path.join(root, 'downloads'),
+      GRABBIT_PASSWORD: SHARED, STATE_BACKUP_DAYS: '0', YTDLP_BIN: '/bin/false', GALLERY_DL_BIN: '/bin/false',
+      FFMPEG_BIN: '/bin/false', FFPROBE_BIN: '/bin/false', DUPES_SCAN: 'off', TIKSHORTIS_ROOT: tik, ELITE_ROOT: ads,
+    },
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  let logs = '';
+  proc.stdout.on('data', (d) => (logs += d));
+  proc.stderr.on('data', (d) => (logs += d));
+  t.after(() => proc.kill());
+  for (let i = 0; i < 100 && !logs.includes('grabbit listening'); i++) await new Promise((r) => setTimeout(r, 100));
+  if (!logs.includes('grabbit listening')) throw new Error(`server did not start:\n${logs}`);
+  const base = `http://127.0.0.1:${port}`;
+  const login = await fetch(`${base}/login`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded', Accept: 'application/json' },
+    body: `password=${encodeURIComponent(SHARED)}`,
+    redirect: 'manual',
+  });
+  const cookie = login.headers.getSetCookie().map((v) => v.split(';')[0]).find((v) => v.startsWith('grabbit_auth='));
+  const get = (p) => fetch(`${base}${p}`, { headers: { Cookie: cookie, Accept: 'application/json' } });
+  const json = async (p) => {
+    const r = await get(p);
+    return { status: r.status, body: await r.json().catch(() => null) };
+  };
+  return { get, json };
+}
+
+const diskId = (channel, alias, filename) => `d-${Buffer.from(JSON.stringify([channel, alias, filename])).toString('base64url')}`;
+
+test('a profile lists every post in its folders, with no history behind them', async (t) => {
+  const s = await boot(t);
+  const r = await s.json('/api/hub/profiles/1/media');
+  assert.equal(r.status, 200);
+  assert.equal(r.body.items.length, 3);
+  assert.equal(r.body.hidden, 0);
+  const byName = Object.fromEntries(r.body.items.map((it) => [it.filename, it]));
+  const clip = byName['jane_doe_-_Jane Doe_-_clip one 111.web.mp4'];
+  assert.ok(clip, 'the clip under a doubled prefix is listed');
+  assert.equal(clip.kind, 'video');
+  assert.equal(clip.title, 'clip one 111');
+  assert.equal(clip.creator, 'Jane Doe');
+  assert.equal(clip.profileId, 1);
+  assert.match(clip.thumbnail, /^\/api\/hub\/media\/d-[A-Za-z0-9_-]+\/file\?v=poster&gen=2$/);
+  assert.equal(byName['Jane Doe_-_photo two 222.jpg'].kind, 'image');
+  assert.equal(byName['0aeeb0a3-86ef-495e-abd6-16ae8e0150e7.web.mp4'].thumbnail, null);
+});
+
+test('a listed file opens in the viewer and serves its web copy and poster', async (t) => {
+  const s = await boot(t);
+  const list = (await s.json('/api/hub/profiles/1/media')).body.items;
+  const clip = list.find((it) => it.kind === 'video' && it.title === 'clip one 111');
+  const d = await s.json(`/api/hub/media/${clip.id}`);
+  assert.equal(d.status, 200);
+  assert.equal(d.body.item.available, true);
+  assert.equal(d.body.item.poster, true);
+  const web = await s.get(`/api/hub/media/${clip.id}/file?v=web&gen=2`);
+  assert.equal(web.status, 200);
+  assert.equal(await web.text(), 'bytes of jane_doe_-_Jane Doe_-_clip one 111.web.mp4');
+  const poster = await s.get(clip.thumbnail);
+  assert.equal(poster.status, 200);
+  assert.equal(await poster.text(), 'bytes of jane_doe_-_Jane Doe_-_clip one 111.jpg');
+});
+
+test('an 18+ profile shows nothing in the general view and its files answer 404', async (t) => {
+  const s = await boot(t);
+  const plain = await s.json('/api/hub/profiles/2/media');
+  assert.equal(plain.status, 200);
+  assert.deepEqual(plain.body.items, []);
+  assert.equal(plain.body.hidden, 1);
+  const id = diskId('18plus', 'Ada', ADA_FILE);
+  assert.equal((await s.json(`/api/hub/media/${id}`)).status, 404);
+  const f = await s.get(`/api/hub/media/${id}/file?v=original`);
+  assert.equal(f.status, 404);
+  assert.equal((await f.text()).includes('bytes of'), false);
+  const adult = await s.json('/api/hub/profiles/2/media?audience=adult');
+  assert.deepEqual(adult.body.items.map((it) => it.id), [id]);
+  assert.equal(adult.body.items[0].audience, 'adult');
+  const f2 = await s.get(`/api/hub/media/${id}/file?v=original&audience=adult`);
+  assert.equal(f2.status, 200);
+});
+
+test('an 18+ file named under a general alias is still 18+', async (t) => {
+  const s = await boot(t);
+  // The 18+ library makes a file 18+ whatever profile the id names.
+  const id = diskId('18plus', 'Jane Doe', ADA_FILE);
+  assert.equal((await s.get(`/api/hub/media/${id}/file?v=original`)).status, 404);
+});
+
+test('a forged folder id is refused', async (t) => {
+  const s = await boot(t);
+  const bad = [
+    diskId('main', 'Jane Doe', '../Jane_Doe/Jane Doe_-_photo two 222.jpg'),
+    diskId('platform', 'Jane Doe', 'Jane Doe_-_photo two 222.jpg'),
+    diskId('main', '', 'Jane Doe_-_photo two 222.jpg'),
+    diskId('main', '../..', 'passwd'),
+    'd-notbase64json',
+  ];
+  for (const id of bad) {
+    assert.equal((await s.get(`/api/hub/media/${encodeURIComponent(id)}/file?v=original`)).status, 404, id);
+  }
+  // The same file by a well-formed id is served.
+  assert.equal((await s.get(`/api/hub/media/${diskId('main', 'Jane Doe', 'Jane Doe_-_photo two 222.jpg')}/file?v=original`)).status, 200);
+});
+
+test('in a folder two profiles map to, only files named after this profile count', async (t) => {
+  // "Jane_Doe" files under the same folder slug as "Jane Doe".
+  const s = await boot(t, { extraProfiles: [{ name: 'Jane_Doe', audience: 'general' }] });
+  const r = await s.json('/api/hub/profiles/1/media');
+  assert.deepEqual(r.body.items.map((it) => it.filename).sort(), [
+    'Jane Doe_-_photo two 222.jpg',
+    'jane_doe_-_Jane Doe_-_clip one 111.web.mp4',
+  ]);
+});
+
+test('an unknown profile answers 404', async (t) => {
+  const s = await boot(t);
+  assert.equal((await s.json('/api/hub/profiles/999/media')).status, 404);
+});
