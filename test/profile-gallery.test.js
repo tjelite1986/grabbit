@@ -43,7 +43,7 @@ const ADA_FILE = 'Ada_-_adult clip 333.mp4';
 const ADS_STEM = 'Beach_day_h_summer_f_Jane_Doe_id_9a8b_';
 const ADS_FILES = [`${ADS_STEM}.web.mp4`, `${ADS_STEM}.src.mp4`, `${ADS_STEM}.jpg`];
 
-async function boot(t, { extraProfiles = [], adsLibrary = false, adflixLibrary = false } = {}) {
+async function boot(t, { extraProfiles = [], adsLibrary = false, adflixLibrary = false, unsortedFiles = false } = {}) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'grabbit-pf-gallery-'));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const data = path.join(root, 'data');
@@ -73,6 +73,14 @@ async function boot(t, { extraProfiles = [], adsLibrary = false, adflixLibrary =
     fs.writeFileSync(path.join(ada, 'Ada - 2024-01-02 - Film Two', 'Ada - 2024-01-02 - Film Two.mp4'), 'bytes of film two');
     fs.mkdirSync(path.join(flix, 'adults', 'Other Studio'), { recursive: true });
     fs.writeFileSync(path.join(flix, 'adults', 'Other Studio', 'Other.mp4'), 'bytes of other');
+  }
+  // The unsorted 18+ downloads: one flat folder, creator before `_-_`.
+  const unsorted = path.join(root, 'downloads', 'adults', 'sortera');
+  if (unsortedFiles) {
+    fs.mkdirSync(unsorted, { recursive: true });
+    fs.writeFileSync(path.join(unsorted, 'ada_-_Loose clip.mp4'), 'bytes of loose clip');
+    fs.writeFileSync(path.join(unsorted, 'Someone_-_Other clip.mp4'), 'bytes of other clip');
+    fs.writeFileSync(path.join(unsorted, 'no creator here.mp4'), 'bytes of nameless');
   }
   let store = profiles.emptyStore();
   for (const p of [{ name: 'Jane Doe', audience: 'general' }, { name: 'Ada', audience: 'adult' }, ...extraProfiles]) {
@@ -314,6 +322,28 @@ test('a forged Adflix id is refused', async (t) => {
     diskId('adflix', 'Ada', '/etc/passwd'),
   ];
   for (const id of bad) {
+    assert.equal((await s.get(`/api/hub/media/${encodeURIComponent(id)}/file?v=original&audience=adult`)).status, 404, id);
+  }
+});
+
+test('the unsorted 18+ folder adds the files named after the profile, in the 18+ view only', async (t) => {
+  const s = await boot(t, { unsortedFiles: true });
+  const plain = await s.json('/api/hub/profiles/2/media');
+  assert.equal(plain.body.items.some((it) => it.channel === 'unsorted'), false);
+  const adult = await s.json('/api/hub/profiles/2/media?audience=adult');
+  const loose = adult.body.items.filter((it) => it.channel === 'unsorted');
+  assert.deepEqual(loose.map((it) => it.filename), ['ada_-_Loose clip.mp4']);
+  assert.equal(loose[0].title, 'Loose clip');
+  assert.equal(loose[0].audience, 'adult');
+  assert.equal((await s.get(`/api/hub/media/${loose[0].id}/file?v=original&gen=2`)).status, 404);
+  const f = await s.get(`/api/hub/media/${loose[0].id}/file?v=original&gen=2&audience=adult`);
+  assert.equal(await f.text(), 'bytes of loose clip');
+  // Forged: a creator the name does not start with, a path, a missing file.
+  for (const id of [
+    diskId('unsorted', 'Someone', 'ada_-_Loose clip.mp4'),
+    diskId('unsorted', 'ada', '../sortera/ada_-_Loose clip.mp4'),
+    diskId('unsorted', 'ada', 'ada_-_missing.mp4'),
+  ]) {
     assert.equal((await s.get(`/api/hub/media/${encodeURIComponent(id)}/file?v=original&audience=adult`)).status, 404, id);
   }
 });

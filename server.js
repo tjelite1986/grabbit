@@ -5450,6 +5450,9 @@ const ADS_DISK = ADS_DISK_ROOT ? adshortisLibrary.createLibrary(ADS_DISK_ROOT) :
 // the profile of that name. Read only; everything in it is 18+. (The library
 // object itself, ADFLIX_LIBRARY, is created with the Adflix routes below.)
 const ADFLIX_DISK_ROOT = process.env.ADFLIX_LIBRARY || null;
+// The 18+ downloads still waiting to be sorted: one flat folder of
+// `<creator>_-_<title>.<ext>` files. Read for profile pages; all 18+.
+const ADULTS_UNSORTED_DIR = process.env.ADULTS_UNSORTED_DIR || path.join(DOWNLOAD_DIR, 'adults', 'sortera');
 const MEDIA_ROOTS = [
   CHANNEL_ROOTS.main && path.join(CHANNEL_ROOTS.main, 'main'),
   // Null when the boot check found the 18+ folder overlapping a general one.
@@ -5472,6 +5475,7 @@ function mediaPlace(channel) {
   if (ch === 'platform') return `${CHANNEL_LIBRARY.platform} drop folder`;
   if (ch === 'adshortis') return 'Adshortis library (18+)';
   if (ch === 'adflix') return 'Adflix library (18+)';
+  if (ch === 'unsorted') return 'Unsorted 18+ downloads';
   if (ch === 'elite/posts') return 'Posts import';
   if (ch.startsWith('server/')) return `Server library: ${ch.slice(7)}`;
   return ch || 'unknown';
@@ -5614,6 +5618,36 @@ function adflixDiskEntry(studio, film) {
     extractor: null,
   };
 }
+// The creator a file in the unsorted folder is named after: the text before
+// its first `_-_`, or null.
+function unsortedCreatorOf(filename) {
+  const i = String(filename).indexOf('_-_');
+  const c = i > 0 ? filename.slice(0, i).trim() : '';
+  return c || null;
+}
+// A file in the unsorted 18+ folder; `creator` must be the one its name
+// starts with, and the file must be a plain media file there.
+function unsortedDiskEntry(creator, filename) {
+  if (!mediaViewer.isPlainName(filename) || filename.startsWith('.')) return null;
+  if (!['video', 'image', 'audio'].includes(mediaViewer.kindOfName(filename))) return null;
+  if (unsortedCreatorOf(filename) !== creator) return null;
+  return {
+    id: diskMediaId('unsorted', creator, filename),
+    filename,
+    altNames: [],
+    dirs: [ADULTS_UNSORTED_DIR],
+    channel: 'unsorted',
+    creator,
+    title: mediaViewer.stemOf(filename).slice(filename.indexOf('_-_') + 3).trim() || mediaViewer.stemOf(filename),
+    sourceUrl: null,
+    site: null,
+    itemKey: null,
+    audience: 'adult',
+    time: null,
+    thumbnail: null,
+    extractor: null,
+  };
+}
 function diskMediaEntry(id) {
   if (!DISK_MEDIA_RE.test(id)) return null;
   let v;
@@ -5625,6 +5659,7 @@ function diskMediaEntry(id) {
   if (!Array.isArray(v) || v.length !== 3) return null;
   const [channel, alias, filename] = v;
   if (channel === 'adflix') return typeof alias === 'string' && typeof filename === 'string' ? adflixDiskEntry(alias, filename) : null;
+  if (channel === 'unsorted') return typeof alias === 'string' && typeof filename === 'string' ? unsortedDiskEntry(alias, filename) : null;
   if (!(DISK_CHANNELS.includes(channel) || channel === 'adshortis') || typeof alias !== 'string' || !alias.trim() || alias.length > 200) return null;
   if (!mediaViewer.isPlainName(filename) || filename.startsWith('.')) return null;
   return diskEntry(channel, alias, filename);
@@ -5729,6 +5764,11 @@ function profileDiskMedia(p, store, adultView) {
     const films = adflixProfileMedia(p, store, adultView, DISK_MEDIA_MAX - items.length);
     items.push(...films.items);
     hidden += films.hidden;
+  }
+  if (items.length < DISK_MEDIA_MAX) {
+    const loose = unsortedProfileMedia(p, store, adultView, DISK_MEDIA_MAX - items.length);
+    items.push(...loose.items);
+    hidden += loose.hidden;
   }
   items.sort((x, y) => (y.time || 0) - (x.time || 0));
   return { items, hidden, capped: items.length >= DISK_MEDIA_MAX };
@@ -5843,6 +5883,62 @@ function adflixProfileMedia(p, store, adultView, max) {
   }
   return { items, hidden };
 }
+// The unsorted 18+ files named after the profile: the creator before `_-_`
+// matches the profile's names the way an Adflix studio does, with the same
+// rule for a name two differently named profiles would claim.
+function unsortedProfileMedia(p, store, adultView, max) {
+  const items = [];
+  let hidden = 0;
+  const own = adflixStudioNames(p);
+  if (!own.size) return { items, hidden };
+  let names;
+  try {
+    names = fs.readdirSync(ADULTS_UNSORTED_DIR, { withFileTypes: true }).filter((d) => d.isFile()).map((d) => d.name);
+  } catch {
+    return { items, hidden };
+  }
+  const claimed = new Map();
+  for (const pr of (store && store.profiles) || []) {
+    for (const f of adflixStudioNames(pr)) if (own.has(f)) claimed.set(f, (claimed.get(f) || new Set()).add(String(pr.name).trim().toLowerCase()));
+  }
+  for (const n of names) {
+    const creator = unsortedCreatorOf(n);
+    if (!creator) continue;
+    const raw = creator.toLowerCase();
+    const slug = profileSlug(safeCreator(creator)).toLowerCase();
+    const f = own.has(raw) ? raw : own.has(slug) ? slug : null;
+    if (!f || (claimed.get(f) && claimed.get(f).size > 1)) continue;
+    const e = unsortedDiskEntry(creator, n);
+    if (!e) continue;
+    if (!passesAudience('adult', adultView)) {
+      hidden++;
+      continue;
+    }
+    let time = null;
+    try {
+      time = fs.statSync(path.join(ADULTS_UNSORTED_DIR, n)).mtimeMs;
+    } catch {
+      continue;
+    }
+    items.push({
+      id: e.id,
+      time,
+      kind: mediaViewer.kindOfName(n),
+      creator,
+      title: e.title,
+      filename: n,
+      channel: 'unsorted',
+      place: mediaPlace('unsorted'),
+      site: null,
+      sourceUrl: null,
+      thumbnail: null,
+      audience: 'adult',
+      profileId: p.id,
+    });
+    if (items.length >= max) break;
+  }
+  return { items, hidden };
+}
 function siteOfUrl(u) {
   try {
     return new URL(u).hostname.replace(/^(www|m|music)\./, '');
@@ -5880,7 +5976,7 @@ function entryClassification(entry, store, memo = null, items = ITEM_STORE) {
     }
   }
   const ch = String(entry.channel || '');
-  const savedAdult = ch === '18plus' || ch === 'adshortis' || ch === 'adflix' || ch === 'server/adults' || ch.startsWith('server/adults/');
+  const savedAdult = ch === '18plus' || ch === 'adshortis' || ch === 'adflix' || ch === 'unsorted' || ch === 'server/adults' || ch.startsWith('server/adults/');
   // classify() reads the source URL only to see whether it names an 18+ site,
   // so only an 18+ URL is passed on; that keeps the memo key free of per-item
   // URLs.
