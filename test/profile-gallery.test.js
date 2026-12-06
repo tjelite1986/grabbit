@@ -37,8 +37,13 @@ const JANE_FILES = [
   '0aeeb0a3-86ef-495e-abd6-16ae8e0150e7.web.mp4',
 ];
 const ADA_FILE = 'Ada_-_adult clip 333.mp4';
+// The 18+ app's own library: one creator folder per profile, spelled the way
+// the app saw the creator first (here lower case), with web copy, original
+// and poster per clip.
+const ADS_STEM = 'Beach_day_h_summer_f_Jane_Doe_id_9a8b_';
+const ADS_FILES = [`${ADS_STEM}.web.mp4`, `${ADS_STEM}.src.mp4`, `${ADS_STEM}.jpg`];
 
-async function boot(t, { extraProfiles = [] } = {}) {
+async function boot(t, { extraProfiles = [], adsLibrary = false } = {}) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'grabbit-pf-gallery-'));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const data = path.join(root, 'data');
@@ -51,6 +56,13 @@ async function boot(t, { extraProfiles = [] } = {}) {
   fs.mkdirSync(adaDir, { recursive: true });
   for (const n of JANE_FILES) fs.writeFileSync(path.join(janeDir, n), `bytes of ${n}`);
   fs.writeFileSync(path.join(adaDir, ADA_FILE), `bytes of ${ADA_FILE}`);
+  const adsLib = path.join(root, 'adslib');
+  if (adsLibrary) {
+    for (const folder of ['jane_doe', '_unsorted']) {
+      fs.mkdirSync(path.join(adsLib, folder), { recursive: true });
+      for (const n of ADS_FILES) fs.writeFileSync(path.join(adsLib, folder, n), `bytes of ${folder}/${n}`);
+    }
+  }
   let store = profiles.emptyStore();
   for (const p of [{ name: 'Jane Doe', audience: 'general' }, { name: 'Ada', audience: 'adult' }, ...extraProfiles]) {
     store = profiles.create(store, p, NOW).store;
@@ -72,6 +84,7 @@ async function boot(t, { extraProfiles = [] } = {}) {
       PATH: process.env.PATH, TMPDIR: os.tmpdir(), PORT: String(port), DATA_DIR: data, DOWNLOAD_DIR: path.join(root, 'downloads'),
       GRABBIT_PASSWORD: SHARED, STATE_BACKUP_DAYS: '0', YTDLP_BIN: '/bin/false', GALLERY_DL_BIN: '/bin/false',
       FFMPEG_BIN: '/bin/false', FFPROBE_BIN: '/bin/false', DUPES_SCAN: 'off', TIKSHORTIS_ROOT: tik, ELITE_ROOT: ads,
+      ...(adsLibrary ? { ADSHORTIS_LIBRARY_DIR: adsLib } : {}),
     },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
@@ -187,4 +200,63 @@ test('in a folder two profiles map to, only files named after this profile count
 test('an unknown profile answers 404', async (t) => {
   const s = await boot(t);
   assert.equal((await s.json('/api/hub/profiles/999/media')).status, 404);
+});
+
+test('the Adshortis library adds a profile\'s 18+ clips, shown only in the 18+ view', async (t) => {
+  const s = await boot(t, { adsLibrary: true });
+  // General view: the folder files as before, the Adshortis clip only counted.
+  const plain = await s.json('/api/hub/profiles/1/media');
+  assert.equal(plain.body.items.length, 3);
+  assert.equal(plain.body.items.some((it) => it.channel === 'adshortis'), false);
+  assert.equal(plain.body.hidden, 1);
+  const id = diskId('adshortis', 'jane_doe', `${ADS_STEM}.web.mp4`);
+  for (const v of ['original', 'web', 'poster']) {
+    const f = await s.get(`/api/hub/media/${id}/file?v=${v}&gen=2`);
+    assert.equal(f.status, 404, v);
+    assert.equal((await f.text()).includes('bytes of'), false);
+  }
+  assert.equal((await s.json(`/api/hub/media/${id}`)).status, 404);
+  // 18+ view: one tile per clip (not the .src original), 18+, with its poster.
+  const adult = await s.json('/api/hub/profiles/1/media?audience=adult');
+  const ads = adult.body.items.filter((it) => it.channel === 'adshortis');
+  assert.deepEqual(ads.map((it) => it.id), [id]);
+  assert.equal(ads[0].audience, 'adult');
+  assert.equal(ads[0].kind, 'video');
+  assert.equal(ads[0].title, 'Beach day');
+  assert.equal(ads[0].creator, 'jane_doe');
+  assert.equal(ads[0].place, 'Adshortis library (18+)');
+  assert.equal(adult.body.items.length, 4);
+  const poster = await s.get(`${ads[0].thumbnail}&audience=adult`);
+  assert.equal(poster.status, 200);
+  assert.equal(await poster.text(), `bytes of jane_doe/${ADS_STEM}.jpg`);
+  const web = await s.get(`/api/hub/media/${id}/file?v=web&gen=2&audience=adult`);
+  assert.equal(await web.text(), `bytes of jane_doe/${ADS_STEM}.web.mp4`);
+  const d = await s.json(`/api/hub/media/${id}?audience=adult`);
+  assert.equal(d.status, 200);
+  assert.equal(d.body.item.audience, 'adult');
+});
+
+test('an Adshortis folder two profiles would claim is left out of both', async (t) => {
+  const s = await boot(t, { adsLibrary: true, extraProfiles: [{ name: 'Jane_Doe', audience: 'adult' }] });
+  for (const pid of [1, 3]) {
+    const r = await s.json(`/api/hub/profiles/${pid}/media?audience=adult`);
+    assert.equal(r.body.items.some((it) => it.channel === 'adshortis'), false, `profile ${pid}`);
+  }
+});
+
+test('a forged Adshortis id is refused, and none is served without the library', async (t) => {
+  const s = await boot(t, { adsLibrary: true });
+  const bad = [
+    diskId('adshortis', '..', `${ADS_STEM}.web.mp4`),
+    diskId('adshortis', '_unsorted', `${ADS_STEM}.web.mp4`),
+    diskId('adshortis', '.hidden', `${ADS_STEM}.web.mp4`),
+    diskId('adshortis', 'jane_doe', `${ADS_STEM}.jpg`),
+    diskId('adshortis', 'jane_doe', `../jane_doe/${ADS_STEM}.web.mp4`),
+  ];
+  for (const id of bad) {
+    assert.equal((await s.get(`/api/hub/media/${encodeURIComponent(id)}/file?v=original&audience=adult`)).status, 404, id);
+  }
+  const off = await boot(t);
+  const id = diskId('adshortis', 'jane_doe', `${ADS_STEM}.web.mp4`);
+  assert.equal((await off.get(`/api/hub/media/${id}/file?v=original&audience=adult`)).status, 404);
 });

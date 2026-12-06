@@ -106,9 +106,14 @@
   // The queue's 18+ view, opened on purpose each visit, is one too: it is
   // closed again as soon as the Queue page is left.
   let queueAdult = false;
+  // A profile page's 18+ view: the id of the profile it was opened on, 0 when
+  // closed. Opened on purpose each visit, closed on leaving that profile.
+  let profileAdult = 0;
+  const onProfileAdult = (r) => profileAdult > 0 && r.id === 'profiles' && Number(r.params.get('id')) === profileAdult;
   const inAdultView = () => {
     const r = route();
     if (r.id === 'queue') return queueAdult;
+    if (r.id === 'profiles') return onProfileAdult(r);
     if (r.id === 'library') return r.params.get('scope') === 'adult' && libUi.adultOk;
     return r.id === 'media' && ADULT_AUDS.includes(r.params.get('aud') || '');
   };
@@ -295,6 +300,15 @@
       setTimeout(connectStream, 5000);
     };
   }
+  // Opens (pid) or closes (0) a profile page's 18+ view. Pictures drawn under
+  // the other view let go of their address and the profile's files are
+  // fetched again for the new view; the caller draws the page again.
+  function setProfileAdult(pid) {
+    if (profileAdult === pid) return;
+    profileAdult = pid;
+    dropHubPictures();
+    state.profileMedia = null;
+  }
   // Opens or closes the queue's 18+ view. Every job row and picture drawn
   // under the other view lets go of its address, the list is fetched again,
   // and the live stream is reopened for the new view.
@@ -441,6 +455,8 @@
     }
     // The queue's 18+ view is closed on leaving the Queue page.
     if (queueAdult && route().id !== 'queue') setQueueAdult(false);
+    // A profile's 18+ view is closed on leaving that profile's page.
+    if (profileAdult && !onProfileAdult(route())) setProfileAdult(0);
     renderedKey = pageKey();
     const r = route();
     const view = $('#view');
@@ -2977,10 +2993,10 @@
 
   // Instagram-style header: avatar (first picture of the profile laid over the
   // same coloured initial badge the list uses; no profile picture is stored), name, audience and the post counts.
-  // The profile's files in the general view, as loaded with its page.
+  // The profile's files in the view on screen, as loaded with its page.
   function profileItems(p) {
     const pm = state.profileMedia;
-    return pm && pm.pid === p.id && !pm.adult ? pm.items : [];
+    return pm && pm.pid === p.id && pm.adult === inAdultView() ? pm.items : [];
   }
 
   function profileHeader(p) {
@@ -3008,6 +3024,7 @@
   function profileGallery(p) {
     const mine = profileItems(p);
     const pm = state.profileMedia || {};
+    const adult = inAdultView();
     let shown = PF_PAGE;
     const tabs = [['image', 'Photos'], ['video', 'Videos']];
     const other = mine.filter((it) => it.kind !== 'image' && it.kind !== 'video');
@@ -3021,6 +3038,8 @@
     const draw = () => {
       const items = mine.filter((it) => it.kind === kind);
       const query = new URLSearchParams({ profile: String(p.id), kind });
+      // The viewer opens in the Media page's 18+ view when this page is in one.
+      if (adult) query.set('aud', 'adult');
       grid.replaceChildren(...(items.length
         ? items.slice(0, shown).map((it) => tile(it, query))
         : [h('p', { class: 'empty' }, pm.error || (mine.length ? `No ${kind === 'image' ? 'photos' : kind === 'video' ? 'videos' : 'audio'} for this profile yet.` : 'No media for this profile in the library folders.'))]));
@@ -3034,9 +3053,15 @@
     };
     draw();
     const notes = [];
+    if (adult) notes.push('Showing 18+ and unclassified files until you leave this profile.');
     if (pm.hidden) notes.push(`${num(pm.hidden)} ${pm.hidden === 1 ? 'file is' : 'files are'} 18+ or not classified and not shown here.`);
     if (pm.capped) notes.push('Only the newest files are listed.');
-    return h('div', { class: 'pf-gallery' }, bar, grid, more,
+    const toggle = adult
+      ? h('button', { class: 'btn small danger', type: 'button', onclick: () => { setProfileAdult(0); render(false); } }, 'Hide 18+')
+      : h('button', { class: 'btn small ghost', type: 'button', title: 'Show this profile\'s 18+ and unclassified files', onclick: () => {
+        if (confirm('Show this profile\'s 18+ and unclassified files? They are hidden again when you leave this profile.')) { setProfileAdult(p.id); render(false); }
+      } }, 'Show 18+');
+    return h('div', { class: 'pf-gallery' }, h('div', { class: 'toolbar' }, toggle), bar, grid, more,
       notes.length ? h('p', { class: 'muted' }, notes.join(' ')) : null);
   }
 

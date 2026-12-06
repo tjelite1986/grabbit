@@ -44,6 +44,7 @@ test('the 18+ view is the Media page with the 18+ or Unclassified filter, the Li
   assert.deepEqual(body[1].split('\n').map((l) => l.trim()), [
     'const r = route();',
     "if (r.id === 'queue') return queueAdult;",
+    "if (r.id === 'profiles') return onProfileAdult(r);",
     "if (r.id === 'library') return r.params.get('scope') === 'adult' && libUi.adultOk;",
     "return r.id === 'media' && ADULT_AUDS.includes(r.params.get('aud') || '');",
   ]);
@@ -52,6 +53,12 @@ test('the 18+ view is the Media page with the 18+ or Unclassified filter, the Li
   assert.match(text, /let queueAdult = false;/);
   assert.match(text, /if \(queueAdult && route\(\)\.id !== 'queue'\) setQueueAdult\(false\);/);
   assert.match(text, /if \(confirm\('Show 18\+ and unclassified jobs in full\?[^']*'\)\) setQueueAdult\(true\);/);
+  // A profile's 18+ view is opened only by a confirmed click, for that one
+  // profile, and closed on leaving its page.
+  assert.match(text, /let profileAdult = 0;/);
+  assert.match(text, /const onProfileAdult = \(r\) => profileAdult > 0 && r\.id === 'profiles' && Number\(r\.params\.get\('id'\)\) === profileAdult;/);
+  assert.match(text, /if \(profileAdult && !onProfileAdult\(route\(\)\)\) setProfileAdult\(0\);/);
+  assert.match(text, /if \(confirm\('Show this profile\\'s 18\+ and unclassified files\?[^)]*\)\) \{ setProfileAdult\(p\.id\); render\(false\); \}/);
   // The classic page never asks for the 18+ view.
   assert.equal(fs.readFileSync(path.join(PUBLIC, 'index.html'), 'utf8').includes('audience=adult'), false);
 });

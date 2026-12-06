@@ -5442,6 +5442,10 @@ app.post('/api/hub/meta/:id', (req, res) => {
 // variant, never a path, and a file is served only when its real path lies
 // inside one of the roots below. Only the admin session gets here: the gate
 // above refuses app passwords on every path but the job API.
+// The 18+ app's own library, for profile pages (see profileDiskMedia). Read
+// only, mounted :ro; everything in it is 18+, whatever any other rule says.
+const ADS_DISK_ROOT = ADSHORTIS_LIBRARY_DIR || process.env.ADSHORTIS_LIBRARY || null;
+const ADS_DISK = ADS_DISK_ROOT ? adshortisLibrary.createLibrary(ADS_DISK_ROOT) : null;
 const MEDIA_ROOTS = [
   CHANNEL_ROOTS.main && path.join(CHANNEL_ROOTS.main, 'main'),
   // Null when the boot check found the 18+ folder overlapping a general one.
@@ -5453,6 +5457,7 @@ const MEDIA_ROOTS = [
   ADULTS_DIR,
   PHOTOS_DIR,
   AUDIO_DIR,
+  ADS_DISK_ROOT,
 ].filter(Boolean);
 // What each channel is called on screen.
 function mediaPlace(channel) {
@@ -5460,6 +5465,7 @@ function mediaPlace(channel) {
   if (ch === 'main') return `${CHANNEL_LIBRARY.main} library`;
   if (ch === '18plus') return `${CHANNEL_LIBRARY['18plus']} (18+)`;
   if (ch === 'platform') return `${CHANNEL_LIBRARY.platform} drop folder`;
+  if (ch === 'adshortis') return 'Adshortis library (18+)';
   if (ch === 'elite/posts') return 'Posts import';
   if (ch.startsWith('server/')) return `Server library: ${ch.slice(7)}`;
   return ch || 'unknown';
@@ -5525,6 +5531,7 @@ function itemRowByName(name) {
   }
 }
 function diskEntry(channel, alias, filename) {
+  if (channel === 'adshortis') return adsDiskEntry(alias, filename);
   const base = CHANNEL_ROOTS[channel] && path.join(CHANNEL_ROOTS[channel], channel);
   if (!base) return null;
   const known = registryNameOf(filename);
@@ -5549,6 +5556,32 @@ function diskEntry(channel, alias, filename) {
     extractor: null,
   };
 }
+// A clip in the Adshortis library. `folder` is the library's own folder name
+// (the id names it, not a profile alias); the app's names carry no reliable
+// creator, so the folder is the creator.
+function adsDiskEntry(folder, filename) {
+  if (!ADS_DISK || !adshortisLibrary.isLibraryFolder(folder) || folder === adshortisLibrary.UNSORTED) return null;
+  const part = adshortisLibrary.partOf(filename);
+  if (!part || part.role === 'poster') return null;
+  const row = itemRowByName(filename);
+  const sourceUrl = row && /^https?:\/\//i.test(row.source_url || '') ? row.source_url : null;
+  return {
+    id: diskMediaId('adshortis', folder, filename),
+    filename,
+    altNames: [],
+    dirs: [path.join(ADS_DISK_ROOT, folder)],
+    channel: 'adshortis',
+    creator: folder,
+    title: (row && row.title) || adshortisLibrary.titleOf(part.stem),
+    sourceUrl,
+    site: (row && row.site) || null,
+    itemKey: row ? row.key : null,
+    audience: 'adult',
+    time: null,
+    thumbnail: null,
+    extractor: null,
+  };
+}
 function diskMediaEntry(id) {
   if (!DISK_MEDIA_RE.test(id)) return null;
   let v;
@@ -5559,7 +5592,7 @@ function diskMediaEntry(id) {
   }
   if (!Array.isArray(v) || v.length !== 3) return null;
   const [channel, alias, filename] = v;
-  if (!DISK_CHANNELS.includes(channel) || typeof alias !== 'string' || !alias.trim() || alias.length > 200) return null;
+  if (!(DISK_CHANNELS.includes(channel) || channel === 'adshortis') || typeof alias !== 'string' || !alias.trim() || alias.length > 200) return null;
   if (!mediaViewer.isPlainName(filename) || filename.startsWith('.')) return null;
   return diskEntry(channel, alias, filename);
 }
@@ -5654,8 +5687,65 @@ function profileDiskMedia(p, store, adultView) {
       }
     }
   }
+  if (ADS_DISK && items.length < DISK_MEDIA_MAX) {
+    const ads = adsProfileMedia(p, store, adultView, DISK_MEDIA_MAX - items.length);
+    items.push(...ads.items);
+    hidden += ads.hidden;
+  }
   items.sort((x, y) => (y.time || 0) - (x.time || 0));
   return { items, hidden, capped: items.length >= DISK_MEDIA_MAX };
+}
+// The Adshortis library's folders a profile owns: one whose name is, ignoring
+// case, the folder slug of one of its aliases or account handles. A folder two
+// profiles would both claim is left out of both: the app's file names cannot
+// tell whose clip is whose.
+function adsFolderNames(pr) {
+  const names = [...(pr.aliases || []).map((a) => a.name), ...(pr.accounts || []).map((a) => a.handle)];
+  const out = new Set();
+  for (const n of names) {
+    if (typeof n !== 'string' || !n.trim()) continue;
+    const slug = profileSlug(safeCreator(n));
+    if (slug !== 'unknown') out.add(slug.toLowerCase());
+  }
+  return out;
+}
+function adsProfileMedia(p, store, adultView, max) {
+  const items = [];
+  let hidden = 0;
+  const own = adsFolderNames(p);
+  if (!own.size) return { items, hidden };
+  const claimed = new Map();
+  for (const pr of (store && store.profiles) || []) {
+    for (const f of adsFolderNames(pr)) if (own.has(f)) claimed.set(f, (claimed.get(f) || new Set()).add(pr.id));
+  }
+  for (const clip of ADS_DISK.list()) {
+    const f = String(clip.folder).toLowerCase();
+    if (!own.has(f) || (claimed.get(f) && claimed.get(f).size > 1)) continue;
+    const e = adsDiskEntry(clip.folder, clip.video);
+    if (!e) continue;
+    // Always 18+; the general view only learns how many it was not shown.
+    if (!passesAudience('adult', adultView)) {
+      hidden++;
+      continue;
+    }
+    items.push({
+      id: e.id,
+      time: clip.mtime,
+      kind: 'video',
+      creator: e.creator,
+      title: e.title,
+      filename: clip.video,
+      channel: 'adshortis',
+      place: mediaPlace('adshortis'),
+      site: e.site || siteOfUrl(e.sourceUrl),
+      sourceUrl: e.sourceUrl,
+      thumbnail: clip.poster ? `/api/hub/media/${e.id}/file?v=poster&gen=2` : null,
+      audience: 'adult',
+      profileId: p.id,
+    });
+    if (items.length >= max) break;
+  }
+  return { items, hidden };
 }
 function siteOfUrl(u) {
   try {
@@ -5694,7 +5784,7 @@ function entryClassification(entry, store, memo = null, items = ITEM_STORE) {
     }
   }
   const ch = String(entry.channel || '');
-  const savedAdult = ch === '18plus' || ch === 'server/adults' || ch.startsWith('server/adults/');
+  const savedAdult = ch === '18plus' || ch === 'adshortis' || ch === 'server/adults' || ch.startsWith('server/adults/');
   // classify() reads the source URL only to see whether it names an 18+ site,
   // so only an 18+ URL is passed on; that keeps the memo key free of per-item
   // URLs.
