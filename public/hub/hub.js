@@ -101,8 +101,12 @@
   // view is opened on purpose each visit; its list is dropped on leaving it.
   const ADULT_AUDS = ['adult', 'unknown'];
   // The Library's 18+ scope, opened on purpose each visit, is an 18+ view too.
+  // The queue's 18+ view, opened on purpose each visit, is one too: it is
+  // closed again as soon as the Queue page is left.
+  let queueAdult = false;
   const inAdultView = () => {
     const r = route();
+    if (r.id === 'queue') return queueAdult;
     if (r.id === 'library') return r.params.get('scope') === 'adult' && libUi.adultOk;
     return r.id === 'media' && ADULT_AUDS.includes(r.params.get('aud') || '');
   };
@@ -182,7 +186,13 @@
         : Promise.resolve(null)),
       review: () => api('/api/hub/review').then((d) => () => { state.review = d; }),
       inbox: () => api('/api/hub/inbox?limit=1').then((d) => () => { state.inbox = d; }),
-      jobs: () => api('/api/jobs').then((d) => () => { state.jobs = new Map((d.jobs || []).map((j) => [j.id, j])); }),
+      jobs: () => {
+        const adult = queueAdult;
+        return api(adultParam('/api/jobs')).then((d) => () => {
+          // An answer for the view that was just closed or opened is dropped.
+          if (adult === queueAdult) state.jobs = new Map((d.jobs || []).map((j) => [j.id, j]));
+        });
+      },
       playlists: () => api('/api/playlists').then((d) => () => { setPlaylists(d, true); }),
     };
     await Promise.all(what.map((k) => tasks[k]()
@@ -213,8 +223,11 @@
   const AUDIENCE_PAGES = ['', 'queue', 'media', 'profiles', 'library'];
   function connectStream() {
     if (stream) return;
-    stream = new EventSource('/api/jobs/stream');
-    stream.onmessage = (ev) => {
+    const es = new EventSource(adultParam('/api/jobs/stream'));
+    stream = es;
+    es.onmessage = (ev) => {
+      // A stream replaced by a switch of the queue's audience says nothing more.
+      if (stream !== es) return;
       let d;
       try { d = JSON.parse(ev.data); } catch { return; }
       // H99: a classification changed. What the hub shows is loaded again and
@@ -242,11 +255,26 @@
       scheduleRender();
     };
     // A closed stream (container restart) never reopens by itself.
-    stream.onerror = () => {
-      if (stream.readyState !== EventSource.CLOSED) return;
+    es.onerror = () => {
+      if (stream !== es || es.readyState !== EventSource.CLOSED) return;
       stream = null;
       setTimeout(connectStream, 5000);
     };
+  }
+  // Opens or closes the queue's 18+ view. Every job row and picture drawn
+  // under the other view lets go of its address, the list is fetched again,
+  // and the live stream is reopened for the new view.
+  function setQueueAdult(on) {
+    if (queueAdult === on) return;
+    queueAdult = on;
+    dropHubPictures();
+    state.jobs = new Map();
+    if (stream) {
+      stream.close();
+      stream = null;
+      connectStream();
+    }
+    load(['jobs']).then(() => { if (route().id === 'queue') render(false); });
   }
   // Job events arrive many times a second during a download; repaint once per frame.
   function scheduleRender() {
@@ -377,6 +405,8 @@
       if (route().id === 'adshortis') adsNative.leave();
       else adsNative.reset();
     }
+    // The queue's 18+ view is closed on leaving the Queue page.
+    if (queueAdult && route().id !== 'queue') setQueueAdult(false);
     renderedKey = pageKey();
     const r = route();
     const view = $('#view');
@@ -1078,8 +1108,14 @@
     const finished = jobs.filter((j) => !ACTIVE.has(j.status));
     return [
       h('h1', null, 'Queue & jobs'),
-      h('p', { class: 'lead' }, `${activeJobs().length} active, ${finished.length} finished in this session. Status is live.`),
+      h('p', { class: 'lead' }, `${activeJobs().length} active, ${finished.length} finished in this session. Status is live.`
+        + (queueAdult ? ' Showing 18+ and unclassified jobs in full until you leave this page.' : '')),
       h('div', { class: 'toolbar' },
+        queueAdult
+          ? h('button', { class: 'btn danger', type: 'button', onclick: () => setQueueAdult(false) }, 'Hide 18+')
+          : h('button', { class: 'btn ghost', type: 'button', title: 'Show the titles and pictures of 18+ and unclassified jobs', onclick: () => {
+            if (confirm('Show 18+ and unclassified jobs in full? They are hidden again when you leave the Queue page.')) setQueueAdult(true);
+          } }, 'Show 18+'),
         h('button', { class: 'btn ghost', disabled: !finished.length, onclick: () => post('/api/jobs/clear').then(() => load(['jobs'])).then(() => render(false)).catch((e) => toast(e.message)) }, 'Clear finished')),
       jobs.length ? h('div', { class: 'jobs' }, jobs.map((j) => jobRow(j, true))) : h('p', { class: 'empty' }, 'No jobs since the server started.'),
     ];
