@@ -2,7 +2,8 @@
 // H4: only the hub's 18+ view asks the server for entries that are not
 // classified general. The request parameter `audience=adult` is built in one
 // place in the hub, and only while the Media page shows its 18+ or
-// Unclassified view; no other page in public/ sends it.
+// Unclassified view, the Library's 18+ scope is open, or the Queue page's 18+
+// view is open; no other page in public/ sends it.
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('fs');
@@ -35,16 +36,22 @@ test('audience=adult is built only by the hub\'s 18+ view helper', () => {
   assert.match(line, /const adultParam = \(url\) => \(inAdultView\(\) \?/);
 });
 
-test('the 18+ view is the Media page with the 18+ or Unclassified filter, or the Library\'s opened 18+ scope', () => {
+test('the 18+ view is the Media page with the 18+ or Unclassified filter, the Library\'s opened 18+ scope, or the Queue\'s opened 18+ view', () => {
   const text = fs.readFileSync(path.join(PUBLIC, 'hub', 'hub.js'), 'utf8');
   assert.match(text, /const ADULT_AUDS = \['adult', 'unknown'\];/);
   const body = /const inAdultView = \(\) => \{\n([\s\S]*?)\n {2}\};/.exec(text);
   assert.ok(body, 'inAdultView is defined');
   assert.deepEqual(body[1].split('\n').map((l) => l.trim()), [
     'const r = route();',
+    "if (r.id === 'queue') return queueAdult;",
     "if (r.id === 'library') return r.params.get('scope') === 'adult' && libUi.adultOk;",
     "return r.id === 'media' && ADULT_AUDS.includes(r.params.get('aud') || '');",
   ]);
+  // The Queue's 18+ view is opened only by a confirmed click and closed on
+  // leaving the page.
+  assert.match(text, /let queueAdult = false;/);
+  assert.match(text, /if \(queueAdult && route\(\)\.id !== 'queue'\) setQueueAdult\(false\);/);
+  assert.match(text, /if \(confirm\('Show 18\+ and unclassified jobs in full\?[^']*'\)\) setQueueAdult\(true\);/);
   // The classic page never asks for the 18+ view.
   assert.equal(fs.readFileSync(path.join(PUBLIC, 'index.html'), 'utf8').includes('audience=adult'), false);
 });
