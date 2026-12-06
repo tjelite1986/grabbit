@@ -43,7 +43,7 @@ const ADA_FILE = 'Ada_-_adult clip 333.mp4';
 const ADS_STEM = 'Beach_day_h_summer_f_Jane_Doe_id_9a8b_';
 const ADS_FILES = [`${ADS_STEM}.web.mp4`, `${ADS_STEM}.src.mp4`, `${ADS_STEM}.jpg`];
 
-async function boot(t, { extraProfiles = [], adsLibrary = false } = {}) {
+async function boot(t, { extraProfiles = [], adsLibrary = false, adflixLibrary = false } = {}) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'grabbit-pf-gallery-'));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const data = path.join(root, 'data');
@@ -62,6 +62,17 @@ async function boot(t, { extraProfiles = [], adsLibrary = false } = {}) {
       fs.mkdirSync(path.join(adsLib, folder), { recursive: true });
       for (const n of ADS_FILES) fs.writeFileSync(path.join(adsLib, folder, n), `bytes of ${folder}/${n}`);
     }
+  }
+  // The Adflix film library: `<section>/<studio>/...`, a loose film and a film
+  // in a folder of its own, under the 18+ profile Ada's name and a stranger's.
+  const flix = path.join(root, 'adflix');
+  if (adflixLibrary) {
+    const ada = path.join(flix, 'adults', 'Ada');
+    fs.mkdirSync(path.join(ada, 'Ada - 2024-01-02 - Film Two'), { recursive: true });
+    fs.writeFileSync(path.join(ada, 'Ada - 2024-01-01 - Film One.mp4'), 'bytes of film one');
+    fs.writeFileSync(path.join(ada, 'Ada - 2024-01-02 - Film Two', 'Ada - 2024-01-02 - Film Two.mp4'), 'bytes of film two');
+    fs.mkdirSync(path.join(flix, 'adults', 'Other Studio'), { recursive: true });
+    fs.writeFileSync(path.join(flix, 'adults', 'Other Studio', 'Other.mp4'), 'bytes of other');
   }
   let store = profiles.emptyStore();
   for (const p of [{ name: 'Jane Doe', audience: 'general' }, { name: 'Ada', audience: 'adult' }, ...extraProfiles]) {
@@ -85,6 +96,7 @@ async function boot(t, { extraProfiles = [], adsLibrary = false } = {}) {
       GRABBIT_PASSWORD: SHARED, STATE_BACKUP_DAYS: '0', YTDLP_BIN: '/bin/false', GALLERY_DL_BIN: '/bin/false',
       FFMPEG_BIN: '/bin/false', FFPROBE_BIN: '/bin/false', DUPES_SCAN: 'off', TIKSHORTIS_ROOT: tik, ELITE_ROOT: ads,
       ...(adsLibrary ? { ADSHORTIS_LIBRARY_DIR: adsLib } : {}),
+      ...(adflixLibrary ? { ADFLIX_LIBRARY: flix } : {}),
     },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
@@ -270,4 +282,38 @@ test('a forged Adshortis id is refused, and none is served without the library',
   const off = await boot(t);
   const id = diskId('adshortis', 'jane_doe', `${ADS_STEM}.web.mp4`);
   assert.equal((await off.get(`/api/hub/media/${id}/file?v=original&audience=adult`)).status, 404);
+});
+
+test('the Adflix library adds the films of a studio named like the profile, in the 18+ view only', async (t) => {
+  const s = await boot(t, { adflixLibrary: true });
+  const plain = await s.json('/api/hub/profiles/2/media');
+  assert.equal(plain.body.items.some((it) => it.channel === 'adflix'), false);
+  const adult = await s.json('/api/hub/profiles/2/media?audience=adult');
+  const films = adult.body.items.filter((it) => it.channel === 'adflix');
+  assert.equal(films.length, 2);
+  assert.ok(films.every((it) => it.audience === 'adult' && it.kind === 'video' && it.creator === 'Ada' && it.place === 'Adflix library (18+)'));
+  const two = films.find((it) => it.filename === 'Ada - 2024-01-02 - Film Two.mp4');
+  assert.ok(two, 'the film in a folder of its own is listed');
+  assert.equal(two.id, diskId('adflix', 'Ada', 'adults/Ada/Ada - 2024-01-02 - Film Two/Ada - 2024-01-02 - Film Two.mp4'));
+  // The general view never gets the bytes; the 18+ view plays the film.
+  assert.equal((await s.get(`/api/hub/media/${two.id}/file?v=original&gen=2`)).status, 404);
+  const f = await s.get(`/api/hub/media/${two.id}/file?v=original&gen=2&audience=adult`);
+  assert.equal(f.status, 200);
+  assert.equal(await f.text(), 'bytes of film two');
+  // The general profile gets nothing from another studio.
+  const jane = await s.json('/api/hub/profiles/1/media?audience=adult');
+  assert.equal(jane.body.items.some((it) => it.channel === 'adflix'), false);
+});
+
+test('a forged Adflix id is refused', async (t) => {
+  const s = await boot(t, { adflixLibrary: true });
+  const bad = [
+    diskId('adflix', 'Other Studio', 'adults/Ada/Ada - 2024-01-01 - Film One.mp4'),
+    diskId('adflix', 'Ada', 'adults/Ada/../Other Studio/Other.mp4'),
+    diskId('adflix', 'Ada', 'adults/Ada/missing.mp4'),
+    diskId('adflix', 'Ada', '/etc/passwd'),
+  ];
+  for (const id of bad) {
+    assert.equal((await s.get(`/api/hub/media/${encodeURIComponent(id)}/file?v=original&audience=adult`)).status, 404, id);
+  }
 });

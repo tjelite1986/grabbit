@@ -286,6 +286,8 @@ function createLibrary(
   return {
     root,
     list: ({ fresh = false } = {}) => load(fresh).items,
+    // One listed film by its id, or null.
+    get: (id) => (typeof id === "string" && load(false).byId.get(id)) || null,
     // A film id from the browser and 'video', 'poster' or 'thumb' -> the real
     // path of that file, or null. Only what the scan listed is ever served.
     resolve(id, want = "video") {
