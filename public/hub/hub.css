@@ -521,3 +521,21 @@ body.embed-page .view { padding: 0; }
 .pl-row .s { white-space: normal; }
 .batch .batch-hint { color: var(--muted); font-size: 13px; }
 .batch .batch-fmt-label { display: inline-flex; align-items: center; gap: 8px; }
+
+/* Adflix: the shared vertical player as a film layer, and the resume row. */
+.flix-viewer { z-index: 7; left: var(--tik-left); background: #000; }
+body.tik-immersive .flix-viewer { inset: 0; z-index: 40; }
+.flix-viewer > .tf { flex: 1; min-height: 0; height: auto; }
+.flix-viewer a.tf-rb { color: inherit; text-decoration: none; }
+.flix-meta { margin: 2px 0 0; font-size: 13px; color: rgba(255, 255, 255, 0.75); }
+.flix-details { margin-top: 8px; max-height: 40vh; overflow-y: auto; }
+.flix-plot { margin: 0 0 8px; font-size: 14px; line-height: 1.45; white-space: pre-wrap; }
+.flix-chips { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 6px; }
+.flix-chip { padding: 3px 10px; border-radius: 999px; background: rgba(255, 255, 255, 0.14); color: #fff; font-size: 12px; text-decoration: none; }
+.flix-chip:hover { background: rgba(255, 255, 255, 0.24); }
+.flix-open .tf-scrim { background: linear-gradient(to top, rgba(0, 0, 0, 0.85), rgba(0, 0, 0, 0) 70%); }
+.flix-resume { display: flex; align-items: center; gap: 10px; padding: 6px 6px 6px 14px; border-radius: 999px; background: rgba(0, 0, 0, 0.6); color: #fff; font-size: 13px; white-space: nowrap; }
+.film-row-h { margin: 8px 0 8px; font-size: 16px; }
+.film-row { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(200px, 240px); gap: 10px; overflow-x: auto; padding-bottom: 6px; margin-bottom: 14px; }
+.film-progress { position: absolute; z-index: 2; left: 0; right: 0; bottom: 0; height: 4px; background: rgba(255, 255, 255, 0.25); }
+.film-progress > span { display: block; height: 100%; background: var(--accent, #e11d48); }

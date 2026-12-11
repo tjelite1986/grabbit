@@ -1941,11 +1941,13 @@
     if (sort === 'year') return list.slice().sort((a, b) => (b.date || String(b.year || '')).localeCompare(a.date || String(a.year || '')) || a.title.localeCompare(b.title));
     return list;
   }
-  function filmTile(it, query) {
+  function filmTile(it, query, progress) {
     const q = new URLSearchParams(query || '');
     q.set('open', it.id);
     const img = filmImage(it);
+    const pct = progress && progress.d ? Math.max(2, Math.min(100, Math.round((progress.t / progress.d) * 100))) : null;
     return h('a', { class: `tile film-tile${img ? '' : ' no-thumb'}`, 'data-kind': 'video', href: `#/adflix?${q}`, title: [it.studio, it.title].filter(Boolean).join(' - ') },
+      pct ? h('span', { class: 'film-progress', 'aria-label': `Watched ${pct}%` }, h('span', { style: `width: ${pct}%` })) : null,
       img ? h('img', { src: img, alt: '', loading: 'lazy', 'data-media-bg': '1', onerror: dropBrokenImg }) : null,
       it.studio ? h('span', { class: 'chip site' }, it.studio) : null,
       h('span', { class: 'chip adult aud' }, '18+'),
@@ -1983,6 +1985,8 @@
       more.hidden = shown >= items.length;
     }
     if (items.length) showMore();
+    // Films left part-way, newest first; only on the unfiltered page.
+    const watching = !q && !studio ? filmContinueList().slice(0, 12) : [];
     return [
       h('h1', null, 'Adflix ', h('span', { class: 'chip adult' }, '18+')),
       h('p', { class: 'lead' },
@@ -2004,113 +2008,284 @@
           ? h('p', { class: 'empty' }, 'Loading ... (the first scan of a large library takes a few seconds)')
           : !items.length
             ? h('p', { class: 'empty' }, 'Nothing matches.')
-            : [h('p', { class: 'muted small' }, `${items.length} films`), grid, h('p', null, more)],
+            : [
+                watching.length
+                  ? [h('h2', { class: 'film-row-h' }, 'Continue watching'),
+                     h('div', { class: 'film-row' }, watching.map((w) => filmTile(w.it, query, w.p)))]
+                  : null,
+                h('p', { class: 'muted small' }, `${items.length} films`), grid, h('p', null, more)],
     ];
   }
 
-  // The film player: one film, its details beside it, previous/next over the
-  // page's current filter and order.
-  const film = { el: null, id: null };
+  // The film player: the shared vertical player (public/hub/shared/feed-player.js)
+  // that TikShortis and Adshortis use, over the page's current filter and
+  // order. Swipe or arrow up/down for the next film, double tap the sides to
+  // seek, autoplay of the next film, and a per-film place to resume from. It
+  // is its own layer, driven by the `open` parameter like the viewer.
+  const FILM_FEED_PAGE = 12;
+  const FILM_SPEEDS = [1, 1.25, 1.5, 2, 0.75];
+  const FILM_KEYS = { sound: 'grabbit.adflix.sound', autoplay: 'grabbit.adflix.autoplay', clean: 'grabbit.adflix.clean', progress: 'grabbit.adflix.progress' };
+  // Per-viewer conveniences only, so localStorage; every access may throw.
+  const filmStore = {
+    get(k) {
+      if (!Object.values(FILM_KEYS).includes(k)) return null;
+      try { return window.localStorage.getItem(k); } catch { return null; }
+    },
+    set(k, v) {
+      if (!Object.values(FILM_KEYS).includes(k)) return;
+      // The core stores autoplay as '1' or nothing; here it is on unless
+      // turned off, so "off" has to be written down.
+      if (k === FILM_KEYS.autoplay) v = v === null ? '0' : '1';
+      try { if (v === null) window.localStorage.removeItem(k); else window.localStorage.setItem(k, v); } catch { /* private mode */ }
+    },
+  };
+  const filmPrefs = {
+    muted: filmStore.get(FILM_KEYS.sound) === 'muted',
+    speed: 1,
+    autoScroll: filmStore.get(FILM_KEYS.autoplay) !== '0',
+    chromeHidden: filmStore.get(FILM_KEYS.clean) === '1',
+  };
+
+  // Where each film was left: { [film id]: { t, d, at } }, seconds and ms.
+  // A film watched to the end drops out; the 100 newest are kept.
+  const FILM_RESUME_MIN = 30;
+  function filmProgress() {
+    try {
+      const o = JSON.parse(filmStore.get(FILM_KEYS.progress) || '{}');
+      return o && typeof o === 'object' && !Array.isArray(o) ? o : {};
+    } catch {
+      return {};
+    }
+  }
+  function filmProgressSet(id, t, d) {
+    const all = filmProgress();
+    if (t === null) delete all[id];
+    else if (Number.isFinite(t) && t >= FILM_RESUME_MIN) all[id] = { t: Math.floor(t), d: Number.isFinite(d) ? Math.round(d) : null, at: Date.now() };
+    else return;
+    for (const k of Object.keys(all).sort((a, b) => (all[b].at || 0) - (all[a].at || 0)).slice(100)) delete all[k];
+    filmStore.set(FILM_KEYS.progress, Object.keys(all).length ? JSON.stringify(all) : null);
+  }
+  function filmContinueList() {
+    const all = filmProgress();
+    const byId = new Map((state.films || []).map((it) => [it.id, it]));
+    return Object.keys(all)
+      .filter((id) => byId.has(id))
+      .sort((a, b) => (all[b].at || 0) - (all[a].at || 0))
+      .map((id) => ({ it: byId.get(id), p: all[id] }));
+  }
+
+  const film = { el: null, id: null, leave: [], P: null };
   function filmClose() {
     if (viewerPushed) return history.back();
     const q = new URLSearchParams(route().params);
     q.delete('open');
     location.replace(`#/adflix${q.toString() ? '?' + q : ''}`);
   }
-  function filmGo(it) {
-    if (!it) return;
-    const q = new URLSearchParams(route().params);
-    q.set('open', it.id);
-    location.replace(`#/adflix?${q}`);
-  }
-  function filmNeighbours() {
-    const list = filmList(route().params);
-    const i = list.findIndex((it) => it.id === film.id);
-    return { prev: i > 0 ? list[i - 1] : null, next: i >= 0 && i < list.length - 1 ? list[i + 1] : null };
+  function filmTeardown() {
+    const fns = film.leave;
+    film.leave = [];
+    for (const fn of fns) {
+      try { fn(); } catch { /* keep tearing down */ }
+    }
+    if (film.el) film.el.remove();
+    film.el = null;
+    film.id = null;
+    film.P = null;
+    document.body.classList.remove('viewer-open');
   }
   function syncFilm() {
     const r = route();
     const id = r.id === 'adflix' ? r.params.get('open') : null;
     if (!id || !state.films) {
       if (film.el && !id) {
-        film.el.querySelectorAll('video').forEach((v) => v.pause());
-        film.el.remove();
-        film.el = null;
-        film.id = null;
-        document.body.classList.remove('viewer-open');
+        filmTeardown();
         viewerPushed = false;
+        // The page under the player shows where each film was left.
+        if (r.id === 'adflix') render(false);
       }
       return;
     }
+    // The player keeps `open` on the film in view; that is no new film.
     if (film.el && film.id === id) return;
+    if (film.el) filmTeardown();
     film.id = id;
-    const it = state.films.find((x) => x.id === id);
-    const nb = filmNeighbours();
-    const btn = (label, iconName, onclick, attrs) =>
-      h('button', { class: 'icon-btn', type: 'button', 'aria-label': label, title: label, onclick, ...(attrs || {}) }, icon(iconName));
-    const stage = h('div', { class: 'v-stage' });
-    if (!it) {
-      stage.append(h('p', { class: 'bad-t' }, 'This film is not in the library any more.'));
-    } else {
-      const video = h('video', { src: filmFileUrl(it.id, 'video'), controls: true, playsinline: true, preload: 'metadata', poster: filmImage(it), 'data-media-bg': '1' });
-      const err = h('p', { class: 'v-err', hidden: true }, 'This browser cannot play the file (its video codec may be unsupported). Download it to watch it in a player.');
-      video.addEventListener('error', () => { if (video.error) err.hidden = false; });
-      stage.append(video, err);
+
+    // The page's list as the player's items: integer ids by position.
+    const list = filmList(r.params);
+    let at = list.findIndex((it) => it.id === id);
+    const missing = at < 0;
+    if (missing) {
+      const it = state.films.find((x) => x.id === id);
+      if (it) { list.unshift(it); at = 0; }
     }
-    const kv = (label, value) => (value ? h('div', { class: 'kv' }, h('dt', null, label), h('dd', null, value)) : null);
-    const filterLink = (key, value) => {
+    const item = (i) => ({ id: i + 1, film: list[i] });
+    const range = (a, b) => { const out = []; for (let i = Math.max(0, a); i < Math.min(list.length, b); i++) out.push(item(i)); return out; };
+    const startAt = Math.max(0, at);
+
+    const shared = window.GrabbitShared;
+    const lu = shared.lucide;
+    const SH = shared.sheets({ h, closeIcon: () => lu('x', 20), onError: (e) => toast((e && e.message) || 'Something went wrong.') });
+    const railBtn = (name, label, onclick, extra = {}) => {
+      const iconBox = h('span', { class: 'tf-rb-ic' }, lu(name, 22));
+      const text = h('span', { class: 'tf-rb-l' }, label);
+      const el = h(extra.href ? 'a' : 'button', { type: extra.href ? null : 'button', href: extra.href || null, class: 'tf-rb', 'aria-label': extra.aria || label, onclick, 'data-sound-toggle': extra.sound ? '1' : null }, iconBox, text);
+      return { el, iconBox, text };
+    };
+    const filterHref = (key, value) => {
       const q = new URLSearchParams();
       q.set(key, value);
-      return h('a', { class: 'chip', href: `#/adflix?${q}` }, value);
+      return `#/adflix?${q}`;
     };
-    const info = it
-      ? h('aside', { class: 'v-info' },
-          it.poster ? h('img', { class: 'film-poster', src: filmFileUrl(it.id, 'poster'), alt: '', loading: 'lazy', 'data-media-bg': '1', onerror: (e) => e.currentTarget.remove() }) : null,
-          it.plot ? h('p', { class: 'film-plot' }, it.plot) : null,
-          h('dl', null,
-            kv('Studio', it.studio ? filterLink('studio', it.studio) : null),
-            kv('Released', it.date || (it.year ? String(it.year) : null)),
-            kv('Runtime', it.runtime ? `${it.runtime} min` : null),
-            kv('Size', bytes(it.bytes)),
-            kv('Cast', it.actors && it.actors.length ? h('div', { class: 'chips' }, it.actors.map((a) => filterLink('q', a))) : null),
-            kv('Genres', it.genres && it.genres.length ? h('div', { class: 'chips' }, it.genres.map((g) => filterLink('q', g))) : null),
-            kv('File', h('span', { class: 'break small' }, it.id))),
-          h('p', null, h('a', { class: 'btn small ghost', href: filmFileUrl(it.id, 'video', true) }, 'Download')))
-      : h('aside', { class: 'v-info' });
-    const el = h('div', { class: 'viewer film', role: 'dialog', 'aria-modal': 'true', 'aria-label': 'Film player' },
-      h('div', { class: 'v-top' },
-        btn('Close', 'close', filmClose),
-        h('div', { class: 'v-title' },
-          h('strong', null, it ? it.title : 'Film'),
-          h('small', null, it ? [it.studio, it.year].filter(Boolean).join(' - ') : '')),
-        btn('Details', 'info', () => el.classList.toggle('info-open'), { class: 'icon-btn info-btn' })),
-      h('div', { class: 'v-body' },
-        h('div', { class: 'v-media' },
-          btn('Previous', 'prev', () => filmGo(nb.prev), { class: 'icon-btn nav-btn prev', disabled: !nb.prev }),
-          stage,
-          btn('Next', 'next', () => filmGo(nb.next), { class: 'icon-btn nav-btn next', disabled: !nb.next })),
-        info));
-    if (film.el) {
-      film.el.querySelectorAll('video').forEach((v) => v.pause());
-      film.el.replaceWith(el);
-    } else {
-      document.body.append(el);
+    const speedLabel = () => `${filmPrefs.speed}x`;
+
+    function cardBody(c) {
+      const it = c.s.film;
+      c.soundBtn = railBtn(filmPrefs.muted ? 'volumeX' : 'volume2', filmPrefs.muted ? 'Muted' : 'Sound', () => P.setMuted(!filmPrefs.muted), { sound: true });
+      c.speedBtn = railBtn('gauge', speedLabel(), () => {
+        const next = FILM_SPEEDS[(FILM_SPEEDS.indexOf(filmPrefs.speed) + 1) % FILM_SPEEDS.length];
+        P.setSpeed(next);
+        for (const x of P.cards) if (x.speedBtn) x.speedBtn.text.textContent = speedLabel();
+      }, { aria: 'Playback speed' });
+      const infoBtn = railBtn('info', 'Details', () => toggleDetails(c));
+      const dl = railBtn('download', 'Save', null, { href: filmFileUrl(it.id, 'video', true), aria: 'Download the film' });
+      const rail = h('div', { class: 'tf-rail' }, infoBtn.el, c.speedBtn.el, c.soundBtn.el, dl.el);
+
+      const chips = (key, values) => (values && values.length ? h('div', { class: 'flix-chips' }, values.map((v) => h('a', { class: 'flix-chip', href: filterHref(key, v) }, v))) : null);
+      const meta = [it.date || (it.year ? String(it.year) : null), it.runtime ? `${it.runtime} min` : null].filter(Boolean).join(' - ');
+      c.details = h('div', { class: 'flix-details', hidden: true },
+        it.plot ? h('p', { class: 'flix-plot' }, it.plot) : null,
+        chips('q', it.actors),
+        chips('q', it.genres));
+      const info = h('div', { class: 'tf-info' },
+        it.studio ? h('a', { class: 'tf-who', href: filterHref('studio', it.studio) }, h('span', { class: 'tf-name' }, it.studio)) : null,
+        h('p', { class: 'tf-title' }, it.title),
+        meta ? h('p', { class: 'flix-meta' }, meta) : null,
+        c.details);
+      return { label: it.title || 'Film', top: [], bottom: [rail, info] };
     }
+    function toggleDetails(c) {
+      c.details.hidden = !c.details.hidden;
+      c.el.classList.toggle('flix-open', !c.details.hidden);
+    }
+    function paintSound(c) {
+      c.soundBtn.iconBox.replaceChildren(lu(filmPrefs.muted ? 'volumeX' : 'volume2', 22));
+      c.soundBtn.text.textContent = filmPrefs.muted ? 'Muted' : 'Sound';
+      c.soundBtn.el.setAttribute('aria-label', filmPrefs.muted ? 'Turn sound on' : 'Mute');
+    }
+    const seek = (c, by) => {
+      const v = c.video;
+      if (!Number.isFinite(v.duration)) return;
+      v.currentTime = Math.max(0, Math.min(v.duration - 0.1, v.currentTime + by));
+    };
+
+    // The place to resume: the last position seen while the film was the
+    // active one. Leaving a film rewinds it, so a position read after that
+    // would be 0; the core reports the leave through onWatched.
+    function hook(c) {
+      if (c.flixHooked) return;
+      c.flixHooked = true;
+      let savedAt = 0;
+      c.video.addEventListener('timeupdate', () => {
+        if (P.activeItem !== c.s || !c.flixReady) return;
+        c.flixPos = c.video.currentTime;
+        if (Date.now() - savedAt > 5000) {
+          savedAt = Date.now();
+          filmProgressSet(c.s.film.id, c.flixPos, c.video.duration);
+        }
+      });
+    }
+    function onActive(c) {
+      const it = c.s.film;
+      film.id = it.id;
+      const q = new URLSearchParams(route().params);
+      q.set('open', it.id);
+      history.replaceState(history.state, '', `#/adflix?${q}`);
+      renderedKey = pageKey();
+      hook(c);
+      const saved = filmProgress()[it.id];
+      c.flixReady = !saved;
+      c.flixPos = 0;
+      if (!saved) return;
+      const go = () => {
+        try { c.video.currentTime = saved.t; } catch { /* not seekable yet */ }
+        c.flixReady = true;
+        c.flixPos = saved.t;
+        P.offer(h('div', { class: 'flix-resume' },
+          h('span', null, `Resumed at ${fmtDuration(saved.t)}`),
+          h('button', { type: 'button', class: 'tf-resume-btn', onclick: () => { c.video.currentTime = 0; c.flixPos = 0; filmProgressSet(it.id, null); P.hideOffer(); } }, 'Start over')));
+      };
+      if (c.video.readyState >= 1) go();
+      else c.video.addEventListener('loadedmetadata', go, { once: true });
+    }
+    function onWatched(c, _ms, completed) {
+      if (!c.s.film) return;
+      if (completed) filmProgressSet(c.s.film.id, null);
+      else if (c.flixReady) filmProgressSet(c.s.film.id, c.flixPos, c.video.duration);
+      c.flixReady = false;
+    }
+
+    const back = h('button', { type: 'button', class: 'tf-pill tf-back', 'aria-label': 'Close the player', onclick: () => filmClose() },
+      lu('chevronLeft', 15), h('span', null, 'Adflix'));
+    const P = shared.feedPlayer({
+      h,
+      icon: lu,
+      sheets: SH,
+      store: filmStore,
+      storeKeys: { soundLast: FILM_KEYS.sound, autoScroll: FILM_KEYS.autoplay, chrome: FILM_KEYS.clean, resume: null },
+      prefs: filmPrefs,
+      side: { toggle: () => toggleSide(), isOpen: () => sideOpen() },
+      closeMenu: () => closeMenu(),
+      onLeave: (fn) => film.leave.push(fn),
+      start: { prev: startAt > 0 ? startAt : null },
+      load: async (p) => {
+        if (p.after !== undefined) {
+          const from = Math.max(0, p.after - FILM_FEED_PAGE);
+          return { items: range(from, p.after), nextCursor: from > 0 ? from : null };
+        }
+        const from = p.cursor === null ? startAt : p.cursor;
+        const to = from + FILM_FEED_PAGE;
+        return { items: range(from, to), nextCursor: to < list.length ? to : null };
+      },
+      back,
+      empty: () => [h('p', null, 'This film is not in the library any more.')],
+      end: () => [h('p', null, 'That was the last film in this list.'), h('button', { type: 'button', class: 'tf-sbtn', onclick: () => filmClose() }, 'Back to Adflix')],
+      card: cardBody,
+      paintSound,
+      videoSrc: (s) => filmFileUrl(s.film.id, 'video'),
+      poster: (s) => filmImage(s.film) || '',
+      onDoubleTap: () => P.toggleFullscreen(),
+      onLongPress: (c) => toggleDetails(c),
+      onActive,
+      onWatched,
+      onTabHidden: () => {
+        const c = P.cards.find((x) => x.s === P.activeItem);
+        if (c && c.flixReady) filmProgressSet(c.s.film.id, c.flixPos, c.video.duration);
+      },
+      onVideoError: () => toast('This browser cannot play the film (its video codec may be unsupported). Use Save to watch it in a player.'),
+      keys: {
+        ArrowRight: (c) => seek(c, 10),
+        ArrowLeft: (c) => seek(c, -10),
+        i: (c) => toggleDetails(c),
+      },
+    });
+    film.P = P;
+    const el = h('div', { class: 'viewer flix-viewer', role: 'dialog', 'aria-modal': 'true', 'aria-label': 'Film player', 'data-feed-player': '' }, P.root);
+    const onKey = (e) => {
+      if (e.key !== 'Escape' || e.defaultPrevented || SH.count() || P.fullscreen) return;
+      if (document.querySelector('[role=dialog][aria-modal=true]:not([data-feed-player])')) return;
+      e.preventDefault();
+      filmClose();
+    };
+    document.addEventListener('keydown', onKey);
+    film.leave.push(() => document.removeEventListener('keydown', onKey));
+    document.body.append(el);
     film.el = el;
     document.body.classList.add('viewer-open');
+    // The tile that opened the player keeps the focus otherwise, and the core
+    // leaves the arrows to a focused link.
+    const scroller = P.root.querySelector('.tf-scroll');
+    if (scroller) scroller.focus({ preventScroll: true });
   }
-  // Bubble phase, so a control inside the player can still keep a key.
-  document.addEventListener('keydown', (e) => {
-    if (!film.el || e.ctrlKey || e.metaKey || e.altKey || e.defaultPrevented) return;
-    const tag = (e.target && e.target.tagName) || '';
-    if (/^(INPUT|SELECT|TEXTAREA)$/.test(tag)) return;
-    if (e.key === 'Escape') { e.preventDefault(); filmClose(); return; }
-    // On a focused video the arrows seek; elsewhere they step through the list.
-    if (tag === 'VIDEO') return;
-    const nb = filmNeighbours();
-    if (e.key === 'ArrowRight') { e.preventDefault(); filmGo(nb.next); }
-    else if (e.key === 'ArrowLeft') { e.preventDefault(); filmGo(nb.prev); }
-  });
 
   // --- Media viewer --------------------------------------------------------
   // A full-screen layer over the Media page, driven by the `open` parameter:
