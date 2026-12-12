@@ -299,7 +299,10 @@ test('3.0.3: @mentions link only to the creators the post names, and a creator h
   assert.match(js, /captionNodes\(c\.body\)/);
   // The creator page: two tabs, the list from posts or mentioned. The mention
   // count is Elitogram's (it may include posts Grabbit hides), so it is no label.
-  assert.match(js, /\['posts', `Published · \$\{num\(posts\)\}`\], \['mentioned', 'Mentioned in'\]/);
+  assert.match(js, /\['all', 'All'\], \['posts', `Published · \$\{num\(posts\)\}`\], \['mentioned', 'Mentioned in'\]/);
+  // All merges the two lists newest first; it opens first when both exist.
+  assert.match(js, /: !mentioned \? 'posts' : !posts \? 'mentioned' : 'all';/);
+  assert.match(js, /const load = tab === 'all' \? creatorAllPages\(handle, lane\)/);
   assert.doesNotMatch(js, /plural\(mentioned,/);
   // A saved edit without a mentions list links no @names.
   assert.match(js, /p\.mentions = d && Array\.isArray\(d\.mentions\) \? d\.mentions : \[\];/);

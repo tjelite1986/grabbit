@@ -1701,6 +1701,39 @@
       ];
     }
 
+    // The All tab of a creator: its own posts and the posts that mention it as
+    // one list, newest first. Elitogram pages the two separately (its mentioned
+    // list leaves out the creator's own posts, so they never overlap); this
+    // merges them by created_at. The cursor carries both lists' cursors and the
+    // tiles read but not shown yet, so Back resumes it from the pager snapshot.
+    function creatorAllPages(handle, lane) {
+      const newer = (a, b) => (Number(a.created_at) || 0) - (Number(b.created_at) || 0) || (Number(a.id) || 0) - (Number(b.id) || 0);
+      return async (cur) => {
+        const lists = {};
+        for (const name of ['posts', 'mentioned']) {
+          const l = cur && cur[name];
+          lists[name] = l ? { next: l.next, done: l.done, buf: l.buf.slice() } : { next: null, done: false, buf: [] };
+        }
+        await Promise.all(Object.entries(lists).filter(([, l]) => !l.buf.length && !l.done).map(async ([name, l]) => {
+          const d = await call(`creators/${enc(handle)}/${name}${l.next != null ? `?cursor=${enc(l.next)}` : ''}`, { lane });
+          l.buf.push(...(d.items || []));
+          l.next = d.next == null ? null : d.next;
+          l.done = d.next == null;
+        }));
+        const all = Object.values(lists);
+        const items = [];
+        // A list that is not done but has nothing buffered may still hold the
+        // newest tile: stop there and read it on the next page.
+        while (items.length < 36 && !all.some((l) => !l.buf.length && !l.done)) {
+          const open = all.filter((l) => l.buf.length);
+          if (!open.length) break;
+          const pick = open.reduce((a, b) => (newer(b.buf[0], a.buf[0]) > 0 ? b : a));
+          items.push(pick.buf.shift());
+        }
+        return { items, next: all.every((l) => l.done && !l.buf.length) ? null : lists };
+      };
+    }
+
     function viewCreator(r) {
       const handle = String(r.sub[1] || '').toLowerCase();
       const lane = r.params.get('lane') === 'review' ? 'review' : null;
@@ -1719,11 +1752,15 @@
         // made for an @name usually has no posts of its own). Elitogram's
         // mention count may include posts Grabbit hides (authors it has as 18+),
         // so it only decides whether the tab exists and is never shown as a number.
-        const tab = asked === 'mentioned' || (asked !== 'posts' && !posts && mentioned) ? 'mentioned' : 'posts';
-        const tabs = mentioned || tab === 'mentioned'
-          ? chips([['posts', `Published · ${num(posts)}`], ['mentioned', 'Mentioned in']], tab, (v) => link(`creator/${enc(handle)}`, { tab: v, lane }))
+        // With both kinds, All (the two lists merged) opens first.
+        const tab = ['all', 'posts', 'mentioned'].includes(asked) ? asked
+          : !mentioned ? 'posts' : !posts ? 'mentioned' : 'all';
+        const tabs = mentioned || tab !== 'posts'
+          ? chips([['all', 'All'], ['posts', `Published · ${num(posts)}`], ['mentioned', 'Mentioned in']], tab, (v) => link(`creator/${enc(handle)}`, { tab: v, lane }))
           : null;
-        fill(body, tabs, pager(tileGrid(), (cur) => call(`creators/${enc(handle)}/${tab}${cur ? `?cursor=${enc(cur)}` : ''}`, { lane }), (t, c) => tile(t, lane, null, c),
+        const load = tab === 'all' ? creatorAllPages(handle, lane)
+          : (cur) => call(`creators/${enc(handle)}/${tab}${cur ? `?cursor=${enc(cur)}` : ''}`, { lane });
+        fill(body, tabs, pager(tileGrid(), load, (t, c) => tile(t, lane, null, c),
           { emptyText: tab === 'mentioned' ? 'No posts mention this creator.' : 'No posts here.' }));
         // A limited profile (a creator only known from @mentions, not classified)
         // is read-only: Elitogram refuses follow on it, so the button is not offered.
