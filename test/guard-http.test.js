@@ -191,16 +191,51 @@ test('cross-site requests to /api/* are refused before the session is used', asy
     }
   });
 
-  // Current behaviour, documented for the owner: `Origin: null` (sandboxed
-  // frames, some redirects) is let through, and Origin is compared by host
-  // only, so the scheme and a default port are not checked. CLAUDE.md says
-  // "any Origin that doesn't match"; these exceptions are narrower than that
-  // wording and are pinned here so a change is deliberate.
-  await t.test('same-origin, same-site and no-header requests pass', async () => {
-    for (const h of [{ 'Sec-Fetch-Site': 'same-origin' }, { 'Sec-Fetch-Site': 'same-site' }, { 'Sec-Fetch-Site': 'none' }, { Origin: `http://${host}` }, { Origin: 'null' }, {}]) {
+  // A sibling subdomain is same-site and the Lax cookie rides along on its
+  // subresource GETs, so same-site is refused like cross-site; an opaque
+  // Origin ('null') never matches our host either. Origin is compared by
+  // host only, so the scheme and a default port are not checked.
+  await t.test('same-site and opaque-Origin requests are refused', async () => {
+    const before = scheduledIds(s);
+    for (const h of [{ 'Sec-Fetch-Site': 'same-site' }, { Origin: 'null' }]) {
+      const r = await s.call(`/api/jobs/start?${startQuery()}`, { headers: { ...s.headers, ...h } });
+      assert.equal(r.status, 403, JSON.stringify(h));
+      assert.deepEqual(r.body, blocked, JSON.stringify(h));
+    }
+    assert.deepEqual(scheduledIds(s), before, 'a refused request must not schedule a job');
+  });
+
+  await t.test('same-origin, direct-navigation and no-header requests pass', async () => {
+    for (const h of [{ 'Sec-Fetch-Site': 'same-origin' }, { 'Sec-Fetch-Site': 'none' }, { Origin: `http://${host}` }, {}]) {
       const r = await s.call('/api/history', { headers: { ...s.headers, ...h } });
       assert.equal(r.status, 200, JSON.stringify(h));
     }
+  });
+
+  await t.test('cross-site and same-site login/logout posts are refused', async () => {
+    for (const h of [{ 'Sec-Fetch-Site': 'cross-site' }, { 'Sec-Fetch-Site': 'same-site' }, { Origin: 'https://attacker.example' }, { Origin: 'null' }]) {
+      const login = await fetch(`${s.base}/login`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded', ...h },
+        body: `password=${encodeURIComponent(PASSWORD)}`,
+        redirect: 'manual',
+      });
+      assert.equal(login.status, 403, `login ${JSON.stringify(h)}`);
+      assert.equal(login.headers.getSetCookie().filter((v) => /^grabbit_auth=[^;]/.test(v)).length, 0);
+      await login.text();
+      const logout = await fetch(`${s.base}/logout`, { method: 'POST', headers: { ...s.headers, ...h }, redirect: 'manual' });
+      assert.equal(logout.status, 403, `logout ${JSON.stringify(h)}`);
+      await logout.text();
+    }
+    // The session survives the refused logouts, and a same-origin logout works.
+    assert.equal((await s.call('/api/history')).status, 200);
+    const out = await fetch(`${s.base}/logout`, {
+      method: 'POST',
+      headers: { ...s.headers, 'Sec-Fetch-Site': 'same-origin' },
+      redirect: 'manual',
+    });
+    assert.equal(out.status, 302);
+    await out.text();
   });
 
   await t.test('behind the proxy the Origin is compared with X-Forwarded-Host', async () => {

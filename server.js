@@ -1386,10 +1386,19 @@ function isAppClientPath(req) {
 // Server-to-server callers send neither header, so the apps on the docker
 // network are unaffected. Sec-Fetch-Site covers every current browser; the
 // Origin comparison catches a request that carries one without the other.
+//
+// Same-site is not enough: a sibling subdomain is same-site, the Lax cookie
+// rides along on its subresource GETs, and an <img> sends no Origin — so a
+// compromised or user-content sibling could queue downloads as the signed-in
+// user. Only same-origin (our own pages) and none (a typed/bookmarked
+// navigation, which carries no attacker page) pass. An opaque Origin
+// ('null': sandboxed frames, some redirects) never matches our host.
 function isCrossSite(req) {
-  if (req.headers['sec-fetch-site'] === 'cross-site') return true;
+  const site = req.headers['sec-fetch-site'];
+  if (site && site !== 'same-origin' && site !== 'none') return true;
   const origin = req.headers.origin;
-  if (!origin || origin === 'null') return false;
+  if (!origin) return false;
+  if (origin === 'null') return true;
   const expected = String(req.headers['x-forwarded-host'] || req.headers.host || '')
     .split(',')[0]
     .trim()
@@ -1553,6 +1562,7 @@ function delayFailedLogin(fails) {
 }
 
 app.post('/login', async (req, res) => {
+  if (isCrossSite(req)) return res.status(403).type('html').send(loginPage('Cross-site request blocked.'));
   if (!GRABBIT_PASSWORD) return res.redirect('/');
   const key = req.ip || 'unknown';
   const win = loginWindow(key);
@@ -1604,6 +1614,9 @@ app.post('/login', async (req, res) => {
 });
 
 app.post('/logout', (req, res) => {
+  // Before the auth gate, so it needs its own cross-site check: a sibling
+  // site's form must not sign the user out or tear down linked sessions.
+  if (isCrossSite(req)) return res.status(403).type('text').send('Cross-site request blocked');
   res.clearCookie(AUTH_COOKIE);
   // Native Adshortis: the login id and its seal record go first (that alone
   // ends the link), then the upstream session, best effort (G2). Only for the
