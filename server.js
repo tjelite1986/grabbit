@@ -4536,11 +4536,13 @@ let shadowSeen = null;
 function shadowInbox(scan, settings, now) {
   if (!shadowSeen) {
     shadowSeen = new Set();
-    try {
-      for (const line of fs.readFileSync(INBOX_SHADOW_LOG, 'utf8').split('\n')) {
-        try { shadowSeen.add(JSON.parse(line).entry); } catch { /* skip */ }
-      }
-    } catch { /* first run */ }
+    for (const file of [`${INBOX_SHADOW_LOG}.1`, INBOX_SHADOW_LOG]) {
+      try {
+        for (const line of fs.readFileSync(file, 'utf8').split('\n')) {
+          try { shadowSeen.add(JSON.parse(line).entry); } catch { /* skip */ }
+        }
+      } catch { /* first run */ }
+    }
   }
   const available = inboxAvailable();
   const lines = [];
@@ -4559,6 +4561,11 @@ function shadowInbox(scan, settings, now) {
   }
   if (lines.length) {
     fs.mkdirSync(path.dirname(INBOX_SHADOW_LOG), { recursive: true });
+    // One rotation at 5 MB like the server and routing logs; the seen-set
+    // above reads the rotated file too, so rotation never re-logs an entry.
+    try {
+      if (fs.statSync(INBOX_SHADOW_LOG).size > 5 * 1024 * 1024) fs.renameSync(INBOX_SHADOW_LOG, `${INBOX_SHADOW_LOG}.1`);
+    } catch { /* no log yet */ }
     fs.appendFileSync(INBOX_SHADOW_LOG, lines.join('\n') + '\n');
   }
   return lines.length;
@@ -10343,6 +10350,10 @@ function stateRows(name, value) {
   return Object.keys(value).length;
 }
 
+// /api/health is polled every minute; parsing every state file (the registry
+// alone is megabytes) on each poll is wasted work. Cache the parse by
+// mtime+size: an unchanged file answers from memory, a changed one re-parses.
+const stateHealthCache = new Map();
 function stateHealth() {
   return STATE_FILES.map((name) => {
     const file = path.join(DATA_DIR, name);
@@ -10351,12 +10362,19 @@ function stateHealth() {
       const st = fs.statSync(file);
       row.bytes = st.size;
       row.updatedAt = st.mtimeMs;
-      try {
-        row.rows = stateRows(name, JSON.parse(fs.readFileSync(file, 'utf8')));
-      } catch {
-        // Readable but not parseable: readJsonState quarantines it on the next
-        // read, and until then this is the only place that says so.
-        row.corrupt = true;
+      const cached = stateHealthCache.get(name);
+      if (cached && cached.mtimeMs === st.mtimeMs && cached.size === st.size) {
+        row.rows = cached.rows;
+        row.corrupt = cached.corrupt;
+      } else {
+        try {
+          row.rows = stateRows(name, JSON.parse(fs.readFileSync(file, 'utf8')));
+        } catch {
+          // Readable but not parseable: readJsonState quarantines it on the next
+          // read, and until then this is the only place that says so.
+          row.corrupt = true;
+        }
+        stateHealthCache.set(name, { mtimeMs: st.mtimeMs, size: st.size, rows: row.rows, corrupt: row.corrupt });
       }
     } catch { /* never written yet */ }
     const snap = newestSnapshot(name);
@@ -11367,7 +11385,7 @@ function videoCodec(src) {
     const out = execFileSync(
       FFPROBE,
       ['-v', 'error', '-select_streams', 'v:0', '-show_entries', 'stream=codec_name', '-of', 'csv=p=0', src],
-      { encoding: 'utf8' }
+      { encoding: 'utf8', timeout: 10_000 }
     );
     return out.trim().toLowerCase();
   } catch {
