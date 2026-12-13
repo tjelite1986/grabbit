@@ -3852,7 +3852,7 @@
     function memberRow(m, groupAdult = false) {
       const who = m.item_id
         ? [m.creator ? h('b', null, m.creator) : null, m.title ? ` ${m.title}` : null, m.site ? h('span', { class: 'muted' }, ` · ${m.site}`) : null, ' ', m.audience ? audienceChip(m.audience) : null]
-        : h('span', { class: 'muted' }, m.link === 'ambiguous' ? 'Not linked: two items share this file name' : 'Not linked to an item');
+        : h('span', { class: 'muted' }, m.link === 'ambiguous' ? 'Not linked: this file name does not identify one item copy' : 'Not linked to an item');
       const ext = ((/\.([a-z0-9]+)$/i.exec(m.rel) || [])[1] || '').toLowerCase();
       const src = `/api/hub/dupes/file/${m.id}${groupAdult || m.audience === 'adult' || m.adultFolder || m.mixedFolder ? '?adult=1' : ''}`;
       const preview = ['mp4', 'm4v', 'mov', 'webm', 'mkv'].includes(ext)

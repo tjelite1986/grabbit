@@ -4,10 +4,12 @@ const assert = require('node:assert/strict');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
-const { planGroup, checkRemoval, DupeTrash, HOLD_MS } = require('../dupe-trash');
+const { planGroup, checkRemoval, credibleLinked, DupeTrash, HOLD_MS } = require('../dupe-trash');
 
 const ROOTS = {
   '/g': { owner: 'grabbit' },
+  '/g18': { owner: 'grabbit', adult: true },
+  '/adapp': { owner: 'app', app: 'Adshortis', adult: true },
   '/tik': { owner: 'app', app: 'TikShortis' },
   '/egram-import': { owner: 'app', app: 'egram', importFor: '/egram-lib' },
   '/egram-lib': { owner: 'app', app: 'egram' },
@@ -36,6 +38,76 @@ test('a linked copy is kept before an older unlinked one, and the only linked co
   assert.equal(q[2].removable, false);
   assert.match(q[2].why, /only copy linked/);
   assert.equal(q[3].suggested, true);
+});
+
+test('a non-credible link does not win the keep choice, and does not release the real copy', () => {
+  // The real file was renamed; a same-named copy in the 18+ library
+  // carries a general item's link from before links were judged. It is
+  // older, and still the renamed copy is the keeper, not suggested.
+  const renamed = m(1, '/g', { rel: 'renamed.mp4', mtime_ms: 5000 });
+  const wrong = m(2, '/g18', { rel: 'clip.mp4', mtime_ms: 1000, link: 'filename', item_id: 7, item_audience: 'general' });
+  assert.equal(credibleLinked(wrong, rootOf), false);
+  const p = byId(planGroup([renamed, wrong], rootOf));
+  assert.equal(p[1].keep, true);
+  assert.equal(p[1].suggested, false);
+  assert.equal(p[2].suggested, false, 'its own link still protects itself');
+  assert.throws(() => checkRemoval(wrong, [renamed, wrong], rootOf), /only copy linked/);
+  // Both carry the item name: the wrong link does not release the real
+  // copy, while the real (credible) link releases the wrong one by hand.
+  const real = m(1, '/g', { rel: 'clip.mp4', mtime_ms: 5000, link: 'filename', item_id: 7, item_audience: 'general' });
+  assert.equal(credibleLinked(real, rootOf), true);
+  const q = byId(planGroup([real, wrong], rootOf));
+  assert.equal(q[1].keep, true);
+  assert.equal(q[1].suggested, false);
+  assert.throws(() => checkRemoval(real, [real, wrong], rootOf), /only copy linked/);
+  checkRemoval(wrong, [real, wrong], rootOf);
+  // A cache copy carrying the link is no surviving linked copy either,
+  // and bytes the item hash rules out are not credible anywhere.
+  const cache = m(2, '/g', { rel: 'cache/clip.mp4', link: 'filename', item_id: 7, item_audience: 'general' });
+  assert.equal(credibleLinked(cache, rootOf), false);
+  const plain = m(3, '/g', { rel: 'plain.mp4' });
+  assert.throws(() => checkRemoval(real, [real, cache, plain], rootOf), /only copy linked/);
+  const hashed = m(1, '/g', { rel: 'clip.mp4', link: 'filename', item_id: 7, sha256: 'a'.repeat(64), item_sha256: 'a'.repeat(64) });
+  const otherBytes = m(2, '/g', { rel: 'clip.mp4', link: 'filename', item_id: 7, sha256: 'b'.repeat(64), item_sha256: 'a'.repeat(64) });
+  assert.equal(credibleLinked(hashed, rootOf), true);
+  assert.equal(credibleLinked(otherBytes, rootOf), false);
+  assert.throws(() => checkRemoval(hashed, [hashed, otherBytes], rootOf), /only copy linked/);
+  // The wrong copy fixed in an app's 18+ library is no anchor either:
+  // the renamed Grabbit copy is kept and is the keeper.
+  const appWrong = m(2, '/adapp', { rel: 'clip.mp4', mtime_ms: 1000, link: 'filename', item_id: 7, item_audience: 'general' });
+  const a = byId(planGroup([renamed, appWrong], rootOf));
+  assert.equal(a[1].keep, true);
+  assert.equal(a[1].suggested, false);
+  // An adult item in a general folder stays credible.
+  const adultItem = m(3, '/g', { rel: 'adult.mp4', link: 'filename', item_id: 8, item_audience: 'adult' });
+  assert.equal(credibleLinked(adultItem, rootOf), true);
+});
+
+test('a copy is not suggested for the trash when only the other audience would remain', () => {
+  // General copy, only an 18+ copy would remain.
+  const adultKeep = m(1, '/g18', { rel: 'clip.mp4', mtime_ms: 1000 });
+  const general = m(2, '/g', { rel: 'clip.mp4', mtime_ms: 2000, copy_audience: 'general' });
+  const p = byId(planGroup([adultKeep, general], rootOf));
+  assert.equal(p[1].keep, true);
+  assert.equal(p[2].removable, true, 'the owner may still choose it by hand');
+  assert.equal(p[2].suggested, false);
+  assert.match(p[2].why, /only 18\+ copies would remain/);
+  // And the other way: an 18+ copy, only a general copy would remain.
+  const generalKeep = m(1, '/g', { rel: 'clip.mp4', mtime_ms: 1000, copy_audience: 'general' });
+  const adult = m(2, '/g18', { rel: 'clip.mp4', mtime_ms: 2000 });
+  const q = byId(planGroup([generalKeep, adult], rootOf));
+  assert.equal(q[1].keep, true);
+  assert.equal(q[2].suggested, false);
+  assert.match(q[2].why, /only general copies would remain/);
+  // With two general copies, one stays and the other may still go.
+  const general2 = m(3, '/g', { rel: 'clip-2.mp4', mtime_ms: 3000, copy_audience: 'general' });
+  const r = byId(planGroup([adultKeep, general, general2], rootOf));
+  assert.equal([r[2].suggested, r[3].suggested].filter(Boolean).length, 1);
+  // Unknown is not a mismatch: an unknown copy is still suggested
+  // against an 18+ keeper, as before.
+  const unknown = m(2, '/g', { rel: 'clip.mp4', mtime_ms: 2000 });
+  const u = byId(planGroup([adultKeep, unknown], rootOf));
+  assert.equal(u[2].suggested, true);
 });
 
 test('purge deletes only trashed files past the hold time, and only while another copy remains', async () => {

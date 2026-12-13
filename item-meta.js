@@ -86,13 +86,15 @@ function attach(db) {
     fileTodo: db.prepare(`SELECT * FROM file_hashes WHERE gone_at IS NULL AND sha256 IS NULL AND error IS NULL
       ORDER BY id LIMIT ?`),
     // A file belongs to an item only when exactly one item was saved or
-    // delivered under that exact file name. Two candidates is "ambiguous", and
-    // the file then belongs to none.
+    // delivered under that exact file name and the file is a credible copy
+    // of that item (see fileLink). The item's audience, hash and size ride
+    // along so a same-named file that cannot be that item is filtered out
+    // before the count, not linked on the name alone.
     linkCandidates: db.prepare(`
-      SELECT id FROM items WHERE filename = @name
+      SELECT id, audience, sha256, bytes FROM items WHERE filename = @name
       UNION
-      SELECT item_id AS id FROM deliveries WHERE filename = @name
-      LIMIT 2`),
+      SELECT i.id, i.audience, i.sha256, i.bytes
+        FROM deliveries d JOIN items i ON i.id = d.item_id WHERE d.filename = @name`),
     scanCounts: db.prepare(`
       SELECT root,
         COUNT(*) AS files,
@@ -105,8 +107,9 @@ function attach(db) {
         SUM(CASE WHEN link = 'ambiguous' THEN 1 ELSE 0 END) AS ambiguous
       FROM file_hashes WHERE gone_at IS NULL GROUP BY root ORDER BY root`),
     groupMembers: db.prepare(`
-      SELECT f.id, f.root, f.rel, f.bytes, f.mtime_ms, f.link, f.item_id,
-        i.site, i.audience, i.source_url, i.kind,
+      SELECT f.id, f.root, f.rel, f.bytes, f.mtime_ms, f.sha256, f.link, f.item_id,
+        i.site, i.audience, i.audience AS item_audience, i.sha256 AS item_sha256,
+        i.source_url, i.kind,
         COALESCE(i.creator_edit, i.creator) AS creator, COALESCE(i.title_edit, i.title) AS title
       FROM file_hashes f LEFT JOIN items i ON i.id = f.item_id
       WHERE f.sha256 = ? AND f.gone_at IS NULL ORDER BY f.mtime_ms, f.id`),
@@ -399,10 +402,35 @@ function attach(db) {
       return st.fileGone.run(now, root, walkStartedAt).changes;
     },
     filesToHash: (limit = 100) => st.fileTodo.all(limit),
-    fileLink(name) {
+    // Which item, if any, a file with this name belongs to. The name alone
+    // is not proof: every file carrying the basename of a unique item used
+    // to link to it, so a cache copy, a copy in the 18+ library of a
+    // general item, or a different file that happens to share the name
+    // could stand as the item's copy while the real (renamed) file was
+    // offered for removal. Callers pass what they know about the file:
+    //   ctx.sha256 / ctx.bytes: its content, when hashed
+    //   ctx.derivative / ctx.webOptimized: a generated copy or rendition
+    //   ctx.adultRoot: it sits in an 18+ folder
+    // A candidate is dropped when the file cannot be that item: a known
+    // hash differs (or, with no hash to compare, a known size differs), a
+    // generated copy is never the item's file, and a general item's file
+    // does not sit in the 18+ library (an adult item in a general folder
+    // is ordinary, so that direction stays credible). Exactly one
+    // candidate left links; a name that matched items but no credible
+    // copy is 'ambiguous', as before, and belongs to none.
+    fileLink(name, ctx = {}) {
       const c = st.linkCandidates.all({ name: String(name) });
-      if (c.length === 1) return { link: 'filename', itemId: c[0].id };
-      return { link: c.length ? 'ambiguous' : 'none', itemId: null };
+      if (!c.length) return { link: 'none', itemId: null };
+      const generated = Boolean(ctx && (ctx.derivative || ctx.webOptimized));
+      const left = c.filter((i) => {
+        if (generated) return false;
+        if (ctx && ctx.adultRoot && i.audience === 'general') return false;
+        if (ctx && ctx.sha256 && i.sha256) return ctx.sha256 === i.sha256;
+        if (ctx && ctx.bytes != null && i.bytes != null) return Number(ctx.bytes) === Number(i.bytes);
+        return true;
+      });
+      if (left.length === 1) return { link: 'filename', itemId: left[0].id };
+      return { link: 'ambiguous', itemId: null };
     },
     fileHashed(id, { sha256 = null, link = 'none', itemId = null, error = null } = {}, now = Date.now()) {
       st.fileHashed.run({ id, sha256, link, item_id: itemId, error: error ? String(error).slice(0, 300) : null, at: now });

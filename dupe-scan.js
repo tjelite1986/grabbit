@@ -19,6 +19,7 @@
 
 const fs = require('fs');
 const path = require('path');
+const { classify } = require('./dupe-classify');
 
 const VIDEO_EXT = ['mp4', 'm4v', 'mov', 'mkv', 'webm', 'avi', 'wmv', 'flv', 'mpg', 'mpeg', 'ts', 'vob', '3gp'];
 const AUDIO_EXT = ['mp3', 'm4a', 'aac', 'flac', 'ogg', 'opus', 'wav', 'm4b', 'wma', 'alac', 'aiff'];
@@ -355,7 +356,19 @@ class DupeScanner {
       }
       this.passFiles++;
       this.passBytes += row.bytes;
-      const link = this.store.fileLink(path.basename(row.rel));
+      // The link is judged with the file in hand: its hash and size, what
+      // its folder makes it (a cache copy is not the item's file), and
+      // whether its root is the 18+ library. A same-named copy that
+      // cannot be the item does not link to it on the name alone.
+      const rootInfo = this.roots.find((r) => r.path === row.root) || {};
+      const cls = classify(rootInfo, row.rel);
+      const link = this.store.fileLink(path.basename(row.rel), {
+        sha256: sha,
+        bytes: row.bytes,
+        derivative: cls.cls !== 'media',
+        webOptimized: cls.webOptimized,
+        adultRoot: Boolean(rootInfo.adult),
+      });
       return this.store.fileHashed(row.id, { sha256: sha, link: link.link, itemId: link.itemId }, this.now());
     } catch (e) {
       if (e.code === 'ENOENT') return null; // gone; the next walk records it

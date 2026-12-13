@@ -2644,3 +2644,68 @@ test('a trashed copy of an adult item in general folders is hidden as 18+, even 
   assert.equal(list.items[0].audience, 'unknown');
   assert.equal(list.items[0].preview, true);
 });
+
+// A stored filename link from before links were judged with the file in
+// hand: the real file was renamed, and a same-named copy in the 18+
+// library (or in cache) carries a general item's link. The wrong copy
+// must not become the keeper or count as referenced/original, and the
+// renamed real copy must not be suggested for the trash.
+test('a wrong copy carrying the item name does not take the keep choice from the renamed real copy', async (t) => {
+  const { own, adult, svc, scan, s, trash } = setup(t);
+  const cases = [
+    { body: 'renamed versus adult', real: path.join(own, 'renamed-a.mp4'), wrong: path.join(adult, 'clip-a.mp4'), name: 'clip-a.mp4' },
+    { body: 'renamed versus cache', real: path.join(own, 'renamed-b.mp4'), wrong: path.join(own, 'cache', 'clip-b.mp4'), name: 'clip-b.mp4' },
+  ];
+  for (const c of cases) {
+    c.item = s.upsert({ key: `id:x:${c.name}`, filename: c.name, creator: 'ann', audience: 'general' });
+    write(c.real, c.body, 5000);
+    write(c.wrong, c.body, 1000);
+  }
+  await scan();
+  // The scanner no longer links the wrong copies; put the legacy link
+  // back, as an unchanged file scanned before would still carry it.
+  for (const c of cases) {
+    const row = s.dupeMembers(sha(c.body)).find((m) => path.join(m.root, m.rel) === c.wrong);
+    assert.equal(row.link, 'ambiguous', c.name);
+    s.raw.prepare("UPDATE file_hashes SET link = 'filename', item_id = ? WHERE id = ?").run(c.item.id, row.id);
+  }
+  svc.invalidate();
+  for (const c of cases) {
+    const g = svc.build().groups.find((x) => x.key === `exact:${sha(c.body)}`);
+    const real = g.members.find((m) => path.join(m.root, m.rel) === c.real);
+    const wrong = g.members.find((m) => path.join(m.root, m.rel) === c.wrong);
+    assert.equal(g.keepId, real.id, c.name);
+    assert.equal(real.recommended, true, c.name);
+    assert.ok(!real.suggested, c.name);
+    assert.equal(wrong.referenced, false, c.name);
+    assert.equal(wrong.original, false, c.name);
+    assert.equal(wrong.item, null, c.name);
+    assert.ok(!wrong.suggested, c.name);
+    assert.ok(!(wrong.reasons || []).some((r) => /In use|original download/.test(r)), c.name);
+    const pub = exactGroup(svc, c.body);
+    assert.equal(pub.keepId, real.id, c.name);
+    assert.ok(!pub.members.find((m) => m.id === real.id).suggested, c.name);
+  }
+  // Both copies carry the item name: the wrong link does not release
+  // the real copy for removal.
+  const body = 'both carry the name';
+  const item = s.upsert({ key: 'id:x:clip-c', filename: 'clip-c.mp4', creator: 'ann', audience: 'general' });
+  write(path.join(own, 'clip-c.mp4'), body, 5000);
+  write(path.join(adult, 'clip-c.mp4'), body, 1000);
+  await scan();
+  const rows = s.dupeMembers(sha(body));
+  const realRow = rows.find((m) => m.root === own);
+  const wrongRow = rows.find((m) => m.root === adult);
+  assert.equal(realRow.link, 'filename');
+  assert.equal(realRow.item_id, item.id);
+  s.raw.prepare("UPDATE file_hashes SET link = 'filename', item_id = ? WHERE id = ?").run(item.id, wrongRow.id);
+  svc.invalidate();
+  const g = exactGroup(svc, body);
+  assert.equal(g.keepId, realRow.id);
+  assert.ok(!g.members.find((m) => m.id === realRow.id).suggested);
+  await assert.rejects(
+    trash.remove(realRow.id, { by: 'owner', plannedKeep: wrongRow.id, reason: 'Identical copy' }),
+    /only copy linked/,
+  );
+  assert.ok(fs.existsSync(path.join(own, 'clip-c.mp4')));
+});

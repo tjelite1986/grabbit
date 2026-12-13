@@ -242,6 +242,39 @@ test('a file links to an item only on a unique exact file name', (t) => {
   assert.deepEqual(s.fileLink('ONE.mp4'), { link: 'none', itemId: null });
 });
 
+test('a same-named file links only when it can credibly be the item', (t) => {
+  const s = store(t);
+  const general = s.upsert({ key: 'g', filename: 'clip.mp4', audience: 'general' });
+  s.recordHash(general.id, 'a'.repeat(64), 10);
+  // The matching copy links; the same name on other bytes, on a generated
+  // copy, or in the 18+ library does not, however unique the name is.
+  assert.deepEqual(s.fileLink('clip.mp4', { sha256: 'a'.repeat(64), bytes: 10 }), { link: 'filename', itemId: general.id });
+  assert.deepEqual(s.fileLink('clip.mp4', { sha256: 'b'.repeat(64), bytes: 10 }), { link: 'ambiguous', itemId: null });
+  assert.deepEqual(s.fileLink('clip.mp4', { sha256: 'a'.repeat(64), bytes: 10, derivative: true }), { link: 'ambiguous', itemId: null });
+  assert.deepEqual(s.fileLink('clip.mp4', { sha256: 'a'.repeat(64), bytes: 10, webOptimized: true }), { link: 'ambiguous', itemId: null });
+  assert.deepEqual(s.fileLink('clip.mp4', { sha256: 'a'.repeat(64), bytes: 10, adultRoot: true }), { link: 'ambiguous', itemId: null });
+  // With no hash to compare, a known size that differs rules the copy out.
+  assert.deepEqual(s.fileLink('clip.mp4', { bytes: 11 }), { link: 'ambiguous', itemId: null });
+  assert.deepEqual(s.fileLink('clip.mp4', { bytes: 10 }), { link: 'filename', itemId: general.id });
+  // An adult item is credible in the 18+ library and in a general folder.
+  const adult = s.upsert({ key: 'a', filename: 'adult.mp4', audience: 'adult' });
+  assert.deepEqual(s.fileLink('adult.mp4', { adultRoot: true }), { link: 'filename', itemId: adult.id });
+  assert.deepEqual(s.fileLink('adult.mp4', {}), { link: 'filename', itemId: adult.id });
+  // Two items share a name: the hash picks the one this file can be.
+  const x = s.upsert({ key: 'x', filename: 'dup.mp4' });
+  const y = s.upsert({ key: 'y', filename: 'dup.mp4' });
+  s.recordHash(x.id, 'c'.repeat(64), 10);
+  s.recordHash(y.id, 'd'.repeat(64), 10);
+  assert.deepEqual(s.fileLink('dup.mp4', { sha256: 'd'.repeat(64), bytes: 10 }), { link: 'filename', itemId: y.id });
+  assert.deepEqual(s.fileLink('dup.mp4', {}), { link: 'ambiguous', itemId: null });
+  // A delivery name is judged the same way as the item's own name.
+  s.recordDelivery(general.id, '18plus', 'refused', { filename: 'delivered.mp4' });
+  assert.deepEqual(s.fileLink('delivered.mp4', { adultRoot: true }), { link: 'ambiguous', itemId: null });
+  assert.deepEqual(s.fileLink('delivered.mp4', {}), { link: 'filename', itemId: general.id });
+  // No item carries the name at all.
+  assert.deepEqual(s.fileLink('missing.mp4', { derivative: true }), { link: 'none', itemId: null });
+});
+
 test('acknowledging a group holds until its members change', (t) => {
   const s = store(t);
   const add = (rel, sha) => s.fileHashed(s.fileSeen('/r', rel, stat(100, 1)).row.id, { sha256: sha });

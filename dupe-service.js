@@ -22,7 +22,7 @@ const fs = require('fs');
 const crypto = require('crypto');
 const { classify, audienceOf, stricterAudience, relatedRenditions } = require('./dupe-classify');
 const quality = require('./dupe-quality');
-const { TrashError, replaceWith, isLocalNearTrash } = require('./dupe-trash');
+const { TrashError, replaceWith, isLocalNearTrash, credibleLinked } = require('./dupe-trash');
 const { AdapterError, noAdapterReason } = require('./dupe-adapters');
 const { signatureOf } = require('./dupe-store');
 const { hashFrame, hamming } = require('./dupe-phash');
@@ -692,7 +692,7 @@ class DupeService {
   // view of it, in one query.
   exactRows() {
     return this.db.prepare(`SELECT f.id, f.root, f.rel, f.dev, f.ino, f.bytes, f.mtime_ms, f.sha256, f.link, f.item_id,
-        i.site, i.audience AS item_audience, i.source_url, COALESCE(i.creator_edit, i.creator) AS creator,
+        i.site, i.audience AS item_audience, i.sha256 AS item_sha256, i.source_url, COALESCE(i.creator_edit, i.creator) AS creator,
         COALESCE(i.title_edit, i.title) AS title, i.created_at AS item_created
       FROM file_hashes f LEFT JOIN items i ON i.id = f.item_id
       WHERE f.gone_at IS NULL AND f.sha256 IN (
@@ -706,7 +706,7 @@ class DupeService {
     for (let i = 0; i < shas.length; i += 500) {
       const part = shas.slice(i, i + 500);
       out.push(...this.db.prepare(`SELECT f.id, f.root, f.rel, f.dev, f.ino, f.bytes, f.mtime_ms, f.sha256, f.link, f.item_id,
-          i.site, i.audience AS item_audience, i.source_url, COALESCE(i.creator_edit, i.creator) AS creator,
+          i.site, i.audience AS item_audience, i.sha256 AS item_sha256, i.source_url, COALESCE(i.creator_edit, i.creator) AS creator,
           COALESCE(i.title_edit, i.title) AS title
         FROM file_hashes f LEFT JOIN items i ON i.id = f.item_id
         WHERE f.gone_at IS NULL AND f.sha256 IN (${part.map(() => '?').join(',')})
@@ -720,6 +720,24 @@ class DupeService {
     const c = classify(r, row.rel);
     const f = row.sha256 ? this.dx.feature(row.sha256) : null;
     const feat = f && !f.error ? f : null;
+    // A stored filename link the copy does not deserve (a cache copy, a
+    // copy in the 18+ library of a general item, bytes the item's hash
+    // rules out) earns it nothing here: not referenced, not the original,
+    // no item shown, and no general audience inherited through it. The
+    // raw link and item id stay on the member, so the trash plan can
+    // still let the copy's own link protect itself while withdrawing
+    // its word for the others. An adult audience is never softened by
+    // this: unless the item's hash proves these are other bytes, an
+    // adult item's name on the copy keeps it adult, and the preview and
+    // trash gates (copyAudience, trashAudience) are untouched.
+    const credible = credibleLinked(
+      { ...row, derivative: c.cls !== 'media', webOptimized: c.webOptimized },
+      (root) => this.rootInfo(root),
+    );
+    const shaMismatch = Boolean(row.item_sha256 && row.sha256 && row.item_sha256 !== row.sha256);
+    const itemAudience = credible ? row.item_audience
+      : row.item_audience === 'adult' && !shaMismatch ? 'adult' : null;
+    const audience = this.audienceFor(r, { ...row, item_audience: itemAudience });
     return {
       id: row.id,
       sha256: row.sha256,
@@ -738,7 +756,10 @@ class DupeService {
       what: c.what,
       webOptimized: c.webOptimized,
       derivative: c.cls !== 'media',
-      audience: this.audienceFor(r, row),
+      audience,
+      // The same derived class, named for the trash plan, whose bare
+      // scan rows carry the item's audience in `audience` instead.
+      copy_audience: audience,
       audienceUnverified: this.audienceUnverified(r, row),
       // The app reported every post using this copy soft-deleted: the file
       // is still there, but no live post stands behind it.
@@ -746,9 +767,11 @@ class DupeService {
       adultFolder: Boolean(r.adult),
       link: row.link,
       item_id: row.item_id,
-      item: row.item_id ? { creator: row.creator, title: row.title, site: row.site, audience: row.item_audience } : null,
-      referenced: row.link === 'filename' && row.item_id != null,
-      original: Boolean(row.item_id && row.link === 'filename'),
+      item_audience: row.item_audience != null ? row.item_audience : null,
+      item_sha256: row.item_sha256 != null ? row.item_sha256 : null,
+      item: credible ? { creator: row.creator, title: row.title, site: row.site, audience: row.item_audience } : null,
+      referenced: credible,
+      original: credible,
       width: feat ? feat.width : null,
       height: feat ? feat.height : null,
       duration: feat ? feat.duration : null,
@@ -973,7 +996,10 @@ class DupeService {
       if (m.owner === 'grabbit' && keep.owner === 'grabbit' && m.dev === keep.dev) {
         m.action = 'merge';
         m.state = 'merge';
-        m.suggested = true;
+        // A merge keeps the name, so a credibly linked copy may be
+        // suggested for it; a copy whose link is not credible is not
+        // suggested for anything on the strength of that link.
+        m.suggested = !(m.link === 'filename' && m.item_id != null && !m.referenced);
         m.why = p && p.why ? `${p.why}. Merge stores it once and keeps every library entry working` : 'Can be merged with the kept copy';
         continue;
       }
@@ -1256,7 +1282,10 @@ class DupeService {
         }
         continue;
       }
-      if (m.referenced) {
+      // A copy's own link protects itself here even when the link is not
+      // credible enough to count as referenced: removeSimilar refuses
+      // any linked copy, so the plan offers nothing it would refuse.
+      if (m.link === 'filename' && m.item_id != null) {
         m.why = 'A library item uses this file';
         m.fix = 'Keep it, or remove the item in Library first.';
         continue;
@@ -2545,7 +2574,6 @@ class DupeService {
   preventionSafeAnchors(members, where) {
     return members.filter((m) => this.isSafePreventionAnchor(m, where)).sort((a, b) =>
       (Number(!(a.original || a.referenced)) - Number(!(b.original || b.referenced)))
-      || (Number(a.link !== 'filename') - Number(b.link !== 'filename'))
       || (a.mtime_ms - b.mtime_ms)
       || (a.rel.length - b.rel.length)
       || (a.name < b.name ? -1 : a.name > b.name ? 1 : 0)
@@ -2564,7 +2592,6 @@ class DupeService {
       || (Number(this.isImportMember(a)) - Number(this.isImportMember(b)))
       || (Number(a.owner !== 'grabbit') - Number(b.owner !== 'grabbit'))
       || (Number(!(a.original || a.referenced)) - Number(!(b.original || b.referenced)))
-      || (Number(a.link !== 'filename') - Number(b.link !== 'filename'))
       || (a.mtime_ms - b.mtime_ms)
       || (a.rel.length - b.rel.length)
       || (a.name < b.name ? -1 : a.name > b.name ? 1 : 0)
@@ -2697,7 +2724,17 @@ class DupeService {
               // existing one. The scan has not seen the new file yet: record it.
               this.store.fileSeen(where.root.path, where.rel, st, this.now());
               const row = this.db.prepare('SELECT * FROM file_hashes WHERE root = ? AND rel = ?').get(where.root.path, where.rel);
-              this.store.fileHashed(row.id, { sha256: sha, ...this.store.fileLink(path.basename(where.rel)) }, this.now());
+              const cls = classify(where.root, where.rel);
+              this.store.fileHashed(row.id, {
+                sha256: sha,
+                ...this.store.fileLink(path.basename(where.rel), {
+                  sha256: sha,
+                  bytes: st.size,
+                  derivative: cls.cls !== 'media',
+                  webOptimized: cls.webOptimized,
+                  adultRoot: Boolean(where.root.adult),
+                }),
+              }, this.now());
               const fresh = this.store.dupeFile(row.id);
               await this.trash.remove(fresh.id, { by: 'prevention', plannedKeep: o.id, reason: 'Duplicate prevention: already in the library' });
               detail = `Moved to the trash: identical to ${oInfo.label}/${o.rel}`;

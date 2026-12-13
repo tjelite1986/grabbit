@@ -8,7 +8,8 @@
 //   the same bytes already sit in that app's library (the import is spent);
 // - never the last copy of a group;
 // - never the only copy linked to a Grabbit item (its library entry would
-//   point at nothing).
+//   point at nothing), and a link the copy does not credibly deserve
+//   never stands as the surviving linked copy for another.
 // Before a copy moves, its bytes and the bytes of a copy that stays are read
 // again: the copy goes only if both still hash to the group's sha256.
 // A near duplicate held here (the copy kept in its place has other bytes)
@@ -65,14 +66,60 @@ function generatedOf(member, rootOf) {
   return c.cls !== 'media' || c.webOptimized;
 }
 
+// A stored filename link that can still be believed for this copy. Rows
+// written before the scanner judged the link with the file in hand (and
+// unchanged files, which are never rehashed) can carry a link the copy
+// does not deserve: a cache copy, a copy in the 18+ library of a general
+// item, or bytes the item's own hash rules out, all under the item's
+// name while the real file was renamed. Such a copy must not stand as
+// the item's surviving copy for the others, and must not win the keep
+// choice on the link. Its own link still protects itself (checkRemoval,
+// removeSimilar): only its word for the others is withdrawn. An adult
+// item in a general folder is ordinary and stays credible; a general
+// item in the 18+ library does not. A member with no item audience or
+// hash recorded is judged on what is known, as before.
+function credibleLinked(member, rootOf) {
+  if (!member || member.link !== 'filename' || member.item_id == null) return false;
+  if (generatedOf(member, rootOf)) return false;
+  const r = (rootOf && rootOf(member.root)) || {};
+  const itemAudience = member.item_audience != null ? member.item_audience
+    : member.item && member.item.audience != null ? member.item.audience : null;
+  if (r.adult && itemAudience === 'general') return false;
+  if (member.item_sha256 && member.sha256 && member.item_sha256 !== member.sha256) return false;
+  return true;
+}
+
+// The audience class a plan may rely on for one copy. A member built by
+// the service carries its derived class (copy_audience: folder, item and
+// the app's answer for a mixed library). A bare scan row is judged here:
+// an 18+ folder, or an adult item whose hash does not rule this copy
+// out, is adult (never softened); a general answer is inherited only
+// through a credible link; a mixed library with no app answer counts as
+// 18+, as it does for previews. Anything else is unknown.
+function audienceClassOf(member, rootOf) {
+  if (member && ['adult', 'general', 'unknown'].includes(member.copy_audience)) return member.copy_audience;
+  const r = (rootOf && rootOf(member.root)) || {};
+  if (r.adult) return 'adult';
+  const itemAudience = member.item_audience != null ? member.item_audience
+    : member.item && member.item.audience != null ? member.item.audience : null;
+  const shaMismatch = Boolean(member.item_sha256 && member.sha256 && member.item_sha256 !== member.sha256);
+  if (itemAudience === 'adult' && !shaMismatch) return 'adult';
+  if (r.mixedAudience) return 'adult';
+  if (itemAudience === 'general' && credibleLinked(member, rootOf)) return 'general';
+  return 'unknown';
+}
+
 // Best copy to keep among removable copies: an original before a generated
-// copy, linked to an item, then the oldest, then the shortest path.
+// copy, credibly linked to an item, then the oldest, then the shortest
+// path. A copy whose link is not credible ranks below a plain unlinked
+// copy: its name claims an item its place or bytes contradict, so the
+// renamed real file is kept before it whatever the dates say.
 function rank(a, b) {
   const ga = a.generated ? 1 : 0;
   const gb = b.generated ? 1 : 0;
   if (ga !== gb) return ga - gb;
-  const la = a.link === 'filename' ? 0 : 1;
-  const lb = b.link === 'filename' ? 0 : 1;
+  const la = a.credibleLinked ? 0 : a.link === 'filename' && a.item_id != null ? 2 : 1;
+  const lb = b.credibleLinked ? 0 : b.link === 'filename' && b.item_id != null ? 2 : 1;
   if (la !== lb) return la - lb;
   if (a.mtime_ms !== b.mtime_ms) return a.mtime_ms - b.mtime_ms;
   if (a.rel.length !== b.rel.length) return a.rel.length - b.rel.length;
@@ -86,7 +133,13 @@ function rank(a, b) {
 // reach stays anyway, so with one of those present every removable copy can
 // go, except a copy that is the only one linked to its item.
 function planGroup(members, rootOf) {
-  const view = members.map((m) => ({ ...m, generated: generatedOf(m, rootOf), ...canRemoveFrom(m, members, rootOf) }));
+  const view = members.map((m) => ({
+    ...m,
+    generated: generatedOf(m, rootOf),
+    credibleLinked: credibleLinked(m, rootOf),
+    audienceClass: audienceClassOf(m, rootOf),
+    ...canRemoveFrom(m, members, rootOf),
+  }));
   const fixed = view.filter((m) => !m.ok);
   const removable = view.filter((m) => m.ok).sort(rank);
   const keep = new Set(fixed.map((m) => m.id));
@@ -94,32 +147,69 @@ function planGroup(members, rootOf) {
   // move, reject or delete it. One copy Grabbit controls stays as well.
   const anchors = fixed.filter((m) => !isImport(rootOf(m.root))).sort(rank);
   if (!anchors.length && removable.length) keep.add(removable[0].id);
-  // Generated anchors do not stand in for an original: while every anchor
-  // is generated, the best removable original stays too.
-  if (anchors.length && anchors.every((m) => m.generated)) {
+  // Generated anchors do not stand in for an original, and neither does
+  // an anchor whose filename link is not credible (a same-named copy in
+  // an app's 18+ library carrying a general item's link): while every
+  // anchor is one of those, the best removable original stays too, and
+  // it, not the anchor, is the copy to keep.
+  const soundAnchors = anchors.filter((m) => !m.generated
+    && !(m.link === 'filename' && m.item_id != null && !m.credibleLinked));
+  if (anchors.length && !soundAnchors.length) {
     const original = removable.find((m) => !m.generated);
     if (original) keep.add(original.id);
   }
-  // An item keeps at least one linked copy.
+  // An item keeps at least one credibly linked copy. A copy's own link,
+  // credible or not, still holds it here; what a non-credible link cannot
+  // do is satisfy this for another copy.
   for (const m of removable) {
     if (keep.has(m.id) || m.link !== 'filename' || m.item_id == null) continue;
-    const linkedKept = view.some((o) => keep.has(o.id) && o.link === 'filename' && o.item_id === m.item_id);
+    const linkedKept = view.some((o) => keep.has(o.id) && o.credibleLinked && o.item_id === m.item_id);
     if (!linkedKept) keep.add(m.id);
   }
-  const keepId = (anchors.find((m) => !m.generated) || removable.find((m) => !m.generated) || anchors[0] || removable[0] || fixed[0] || {}).id ?? null;
+  const keepId = (soundAnchors[0] || removable.find((m) => !m.generated) || anchors[0] || removable[0] || fixed[0] || {}).id ?? null;
+  const blockedOf = new Map();
+  for (const m of view) {
+    let blocked = m.ok ? null : m.why;
+    if (!blocked) {
+      try { checkRemoval(m, members, rootOf); } catch (e) { blocked = e.message; }
+    }
+    blockedOf.set(m.id, blocked);
+  }
+  // Audience guard, as in the similar plan: a general copy is not
+  // suggested for the trash when only 18+ copies would remain, nor an
+  // 18+ copy when only general ones would. Unknown is not a mismatch.
+  // Only lasting originals count as remaining (not generated, import or
+  // deleted copies), and a generated copy itself is never held by this:
+  // cleaning a cache copy loses no original. The owner may still choose
+  // the removal by hand; it is simply never suggested.
+  const knownMismatch = (a, b) => (a === 'adult' || a === 'general') && (b === 'adult' || b === 'general') && a !== b;
+  const suggested = new Set(view.filter((m) => !blockedOf.get(m.id) && !keep.has(m.id)).map((m) => m.id));
+  const audienceKept = new Set();
+  for (const m of removable) {
+    if (!suggested.has(m.id) || m.generated) continue;
+    if (m.audienceClass !== 'adult' && m.audienceClass !== 'general') continue;
+    const remaining = view.filter((o) => o.id !== m.id && !suggested.has(o.id)
+      && !o.generated && !o.deleted && !isImport(rootOf(o.root)));
+    if (remaining.length && remaining.every((o) => knownMismatch(m.audienceClass, o.audienceClass))) {
+      suggested.delete(m.id);
+      audienceKept.add(m.id);
+    }
+  }
   return {
     keepId,
     members: view.map((m) => {
-      let blocked = m.ok ? null : m.why;
-      if (!blocked) {
-        try { checkRemoval(m, members, rootOf); } catch (e) { blocked = e.message; }
-      }
+      const blocked = blockedOf.get(m.id);
       return {
         id: m.id,
         removable: !blocked,
-        suggested: !blocked && !keep.has(m.id),
+        suggested: suggested.has(m.id),
         keep: m.id === keepId,
-        why: blocked || (m.id === keepId ? 'Best copy to keep' : keep.has(m.id) ? 'Kept: the only copy linked to its item' : null),
+        why: blocked || (m.id === keepId ? 'Best copy to keep'
+          : audienceKept.has(m.id)
+            ? (m.audienceClass === 'general'
+              ? 'Kept: only 18+ copies would remain'
+              : 'Kept: only general copies would remain')
+            : keep.has(m.id) ? 'Kept: the only copy linked to its item' : null),
       };
     }),
   };
@@ -137,7 +227,9 @@ function checkRemoval(member, members, rootOf) {
     throw new TrashError('Kept: the other copies are generated files (thumbnail, poster or cache), not an original');
   }
   if (member.link === 'filename' && member.item_id != null) {
-    const other = members.some((o) => o.id !== member.id && o.link === 'filename' && o.item_id === member.item_id);
+    // The copy that stays must credibly be the item's copy: a same-named
+    // cache or 18+ copy carrying the link does not release this one.
+    const other = members.some((o) => o.id !== member.id && o.item_id === member.item_id && credibleLinked(o, rootOf));
     if (!other) throw new TrashError('Kept: the only copy linked to its item');
   }
 }
@@ -1356,4 +1448,4 @@ class DupeTrash {
   }
 }
 
-module.exports = { DupeTrash, TrashError, planGroup, checkRemoval, HOLD_MS, realFileOf, sha256Of, placeCopy, moveFile, fsyncDir, removeIfSame, replaceWith, isLocalNearTrash };
+module.exports = { DupeTrash, TrashError, planGroup, checkRemoval, credibleLinked, HOLD_MS, realFileOf, sha256Of, placeCopy, moveFile, fsyncDir, removeIfSame, replaceWith, isLocalNearTrash };
