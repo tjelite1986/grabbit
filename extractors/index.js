@@ -128,6 +128,9 @@ async function resolveProfile(url) {
 async function enrichJob(job) {
   try {
     if (!job || !job.pageUrl) return job;
+    // pageUrl comes from a resolved job, not the submitted URL, so it has not
+    // passed the guard yet; enrich fetches it.
+    await assertPublicUrl(job.pageUrl);
     const ex = pick(job.pageUrl);
     if (ex && typeof ex.enrich === 'function') return await ex.enrich(job);
   } catch {

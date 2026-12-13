@@ -7,6 +7,9 @@
 //      `action_name`, `keywords`, `poster_url`. download_url is time-limited, so
 //      it is always resolved fresh at download time.
 
+const { safeFetch } = require('../url-guard');
+const { capResponse } = require('../bounded');
+
 const UA =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 ' +
   '(KHTML, like Gecko) Chrome/120.0 Safari/537.36';
@@ -15,7 +18,9 @@ const REFERER = 'https://tik.porn/';
 function fetchT(url, opts = {}, ms = 20000) {
   const ctrl = new AbortController();
   const t = setTimeout(() => ctrl.abort(), ms);
-  return fetch(url, { ...opts, signal: ctrl.signal }).finally(() => clearTimeout(t));
+  return safeFetch(url, { ...opts, signal: ctrl.signal })
+    .then((res) => capResponse(res))
+    .finally(() => clearTimeout(t));
 }
 
 function match(url) {

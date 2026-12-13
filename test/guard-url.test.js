@@ -147,7 +147,7 @@ test('safeFetch: re-checks every redirect hop and never lets fetch follow redire
   const calls = [];
   const respond = (routes) => {
     globalThis.fetch = async (url, opts) => {
-      calls.push({ url: String(url), redirect: opts && opts.redirect });
+      calls.push({ url: String(url), redirect: opts && opts.redirect, headers: (opts && opts.headers) || {} });
       const to = routes[String(url)];
       if (to) return new Response(null, { status: 302, headers: { location: to } });
       return new Response('ok', { status: 200 });
@@ -183,6 +183,20 @@ test('safeFetch: re-checks every redirect hop and never lets fetch follow redire
     respond({ 'https://192.0.2.1/a': 'https://192.0.2.1/b', 'https://192.0.2.1/b': 'https://192.0.2.1/a' });
     await assert.rejects(guard.safeFetch('https://192.0.2.1/a', {}, 3), /Too many redirects/);
     assert.equal(calls.length, 4);
+  });
+
+  await t.test('credentials are dropped on a cross-origin hop, kept same-origin', async () => {
+    calls.length = 0;
+    respond({ 'https://192.0.2.1/a': 'https://192.0.2.2/b' });
+    await guard.safeFetch('https://192.0.2.1/a', { headers: { Authorization: 'Bearer x', Cookie: 'a=b', 'User-Agent': 'ua' } });
+    assert.equal(calls[0].headers.Authorization, 'Bearer x');
+    assert.equal(calls[1].headers.Authorization, undefined);
+    assert.equal(calls[1].headers.Cookie, undefined);
+    assert.equal(calls[1].headers['User-Agent'], 'ua');
+    calls.length = 0;
+    respond({ 'https://192.0.2.1/a': '/b' });
+    await guard.safeFetch('https://192.0.2.1/a', { headers: { Authorization: 'Bearer x' } });
+    assert.equal(calls[1].headers.Authorization, 'Bearer x');
   });
 
   await t.test('a private first URL is refused before any fetch', async () => {
@@ -280,13 +294,9 @@ test('yt-dlp and gallery-dl argv in extractors put `--` before the URL', () => {
   assert.ok(checked >= 3, `expected at least the generic and imagefap argv lists, found ${checked}`);
 });
 
-// D2 (open owner decision): eight extractors call plain fetch() rather than
-// safeFetch(). This pins the list so a NEW plain fetch cannot slip in
-// unreviewed; migrating a file off the list is fine and does not fail here.
-// The desired end state is in test/known-gaps.test.js. Both use the same text
-// scan (test/helpers/fetch-scan.js).
-const D2_PLAIN_FETCH = ['erome.js', 'imagefap.js', 'nuditok.js', 'onlytik.js', 'reddclips.js', 'redgifs.js', 'tikporn.js', 'xxxfollow.js'];
-
+// D2 is closed: every extractor fetches through safeFetch(). This pins the
+// empty list so a NEW plain fetch cannot slip in unreviewed. Both this and
+// the matcher test use the same text scan (test/helpers/fetch-scan.js).
 test('fetch scan: the matcher sees the call shapes it claims to see', () => {
   const hits = [
     'const r = await fetch(u);',
@@ -332,12 +342,20 @@ test('fetch scan: the matcher sees the call shapes it claims to see', () => {
   assert.equal(usesPlainFetch("const a = 'https://example.com/x'; await fetch(a);"), true);
 });
 
-test('D2: no extractor beyond the documented eight calls plain fetch()', () => {
-  const plain = plainFetchFiles(path.join(REPO, 'extractors'));
-  const unexpected = plain.filter((f) => !D2_PLAIN_FETCH.includes(f));
-  assert.deepEqual(unexpected, [], 'a new extractor fetches without safeFetch(); see D2 in documentation/open-decisions.md');
-  // Not vacuous: the scan still finds the documented files.
-  assert.ok(plain.length >= 1, 'the fetch scan found nothing at all; check test/helpers/fetch-scan.js');
+test('no extractor calls plain fetch() instead of safeFetch()', () => {
+  assert.deepEqual(plainFetchFiles(path.join(REPO, 'extractors')), [], 'an extractor fetches without safeFetch()');
 });
 
-module.exports = { D2_PLAIN_FETCH };
+test('enrichJob refuses a private pageUrl before enriching', async (t) => {
+  // pageUrl comes from a resolved job, not the submitted URL. Stub the
+  // matching extractor's enrich so a call would be visible.
+  const ex = extractors.pick('https://www.xxxfollow.com/u/abc');
+  const saved = ex.enrich;
+  let called = 0;
+  ex.enrich = async (job) => { called++; return { ...job, enriched: true }; };
+  t.after(() => { if (saved) ex.enrich = saved; else delete ex.enrich; });
+  const job = { pageUrl: 'http://127.0.0.1/admin' };
+  assert.equal(await extractors.enrichJob(job), job, 'the job is returned unchanged');
+  assert.equal(called, 0, 'enrich must not run for a private pageUrl');
+});
+

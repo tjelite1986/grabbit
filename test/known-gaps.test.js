@@ -1,6 +1,6 @@
 'use strict';
 // KNOWN GAPS. Each test states the protection we would want for an open owner
-// decision (documentation/open-decisions.md, D1-D4) and runs it against the
+// decision (documentation/open-decisions.md, D1, D3, D4; D2 is closed) and runs it against the
 // current code. Current behaviour is pinned separately by the ordinary tests
 // (guard-storage, guard-url, guard-http, guard-jobs).
 //
@@ -20,7 +20,6 @@ const assert = require('node:assert/strict');
 const fs = require('fs');
 const path = require('path');
 const { boot, FUTURE } = require('./helpers/guard-server');
-const { plainFetchFiles } = require('./helpers/fetch-scan');
 
 // gap(name, decision, fn): fn(t, pre) runs the desired-behaviour assertions.
 // pre(condition, message) checks a precondition; when it does not hold the
@@ -94,12 +93,6 @@ gap('with no usable snapshot the registry is not replaced by a history floor', '
     assert.ok(!parsed || !('example.com/h/1' in parsed), `a history floor was written as downloaded.json: ${raw}`);
   }
   assert.match(s.logs(), /no usable snapshot/, 'the damage is not reported');
-});
-
-gap('no extractor fetches with plain fetch() instead of safeFetch()', 'D2', async (_t, pre) => {
-  const dir = path.join(__dirname, '..', 'extractors');
-  pre(fs.readdirSync(dir).filter((f) => f.endsWith('.js')).length > 1, `no extractors found in ${dir}`);
-  assert.deepEqual(plainFetchFiles(dir), [], 'these extractors still call plain fetch() (text scan, test/helpers/fetch-scan.js)');
 });
 
 gap('route=smart is refused for the internal principal (owner web UI only)', 'D3', async (t, pre) => {

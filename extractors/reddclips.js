@@ -17,6 +17,8 @@
 // There is no /u/<name> page — the author is stated per post, not browsable.
 
 const generic = require('./generic');
+const { safeFetch } = require('../url-guard');
+const { capResponse } = require('../bounded');
 
 const UA =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 ' +
@@ -35,7 +37,9 @@ const MAX_ITEMS = 2000;
 function fetchT(url, opts = {}, ms = 20000) {
   const ctrl = new AbortController();
   const t = setTimeout(() => ctrl.abort(), ms);
-  return fetch(url, { ...opts, signal: ctrl.signal }).finally(() => clearTimeout(t));
+  return safeFetch(url, { ...opts, signal: ctrl.signal })
+    .then((res) => capResponse(res))
+    .finally(() => clearTimeout(t));
 }
 
 function match(url) {

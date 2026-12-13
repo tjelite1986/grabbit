@@ -8,6 +8,9 @@
 // and paginate with ?page=N, so the whole profile is reachable from SSR.
 // Single video pages (/​<creator>/<postid>-slug) carry og:title + the mp4s.
 
+const { safeFetch } = require('../url-guard');
+const { capResponse } = require('../bounded');
+
 const UA =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 ' +
   '(KHTML, like Gecko) Chrome/124.0 Safari/537.36';
@@ -16,7 +19,9 @@ const BASE = 'https://www.xxxfollow.com';
 function fetchT(url, opts = {}, ms = 20000) {
   const ctrl = new AbortController();
   const t = setTimeout(() => ctrl.abort(), ms);
-  return fetch(url, { ...opts, signal: ctrl.signal }).finally(() => clearTimeout(t));
+  return safeFetch(url, { ...opts, signal: ctrl.signal })
+    .then((res) => capResponse(res))
+    .finally(() => clearTimeout(t));
 }
 
 function match(url) {

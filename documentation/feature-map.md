@@ -8,7 +8,7 @@ not by line number. "Test" names are files in `test/`.
 | Feature | Files | Tests |
 |---------|-------|-------|
 | HTTP server, auth, cross-site checks, job engine, history, watcher | `server.js` | `contract.test.js`, `social-static.test.js`, `guard-http.test.js`, `guard-jobs.test.js`, `guard-storage.test.js` |
-| Site extractors (resolve, profile listing) | `extractors/index.js`, `extractors/<site>.js`, `extractors/util.js`. URL rules: `CLAUDE.md` "Security" section; plain `fetch` in eight extractors is open decision D2 in `documentation/open-decisions.md` | `facebook-title-id.test.js`, `source-tags-generic.test.js` |
+| Site extractors (resolve, profile listing) | `extractors/index.js`, `extractors/<site>.js`, `extractors/util.js`. URL rules: `CLAUDE.md` "Security" section; direct fetches use `safeFetch()` | `facebook-title-id.test.js`, `source-tags-generic.test.js` |
 | URL safety (public-address guard, safe fetch) | `url-guard.js` | `guard-url.test.js`, `guard-http.test.js` |
 | Cookies for yt-dlp | `cookies.js` | |
 | Retry queue (retryable upstream failures) | `retry-queue.js`, `DATA_DIR/retry-queue.json` | `retry-queue.test.js` |

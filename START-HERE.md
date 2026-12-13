@@ -98,8 +98,8 @@ See `documentation/feature-map.md` for the full table. Short version:
     `node -e "console.log(require('./audience').isAdultSite('https://www.example.com/x'))"`
     (replace the URL with one from the new site; `isAdultSite()` also accepts a
     site slug).
-  - New direct fetches use `safeFetch()` from `url-guard.js`. Eight existing
-    extractors use plain `fetch` (open decision D2).
+  - Direct fetches use `safeFetch()` from `url-guard.js`, never plain
+    `fetch` (a guard test pins the empty list).
   - Add a test `test/<site>-<topic>.test.js`. Use
     `test/facebook-title-id.test.js` or `test/source-tags-generic.test.js` as
     the template: they replace yt-dlp with a fake binary (`YTDLP_BIN`) in a

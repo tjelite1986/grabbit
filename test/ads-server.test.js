@@ -187,16 +187,18 @@ test('S1 NL over HTTP: grabbit_auth without a login id -> 409, zero upstream cal
   // POST /logout sits before the auth gate. A sibling site's form (same-site,
   // foreign Origin) and a browser with only the two Adshortis cookies must not
   // touch the link: no upstream call, record kept, Adshortis cookies kept.
-  const form = (cookies, extra) => ({ Cookie: cookies.join('; '), 'X-Forwarded-Proto': 'https', 'Content-Type': 'application/x-www-form-urlencoded', ...extra });
-  for (const [why, headers] of [
-    ['sibling site', form([s.headers.Cookie, login, seal], { Origin: 'https://other.example.com', 'Sec-Fetch-Site': 'same-site' })],
-    ['no grabbit_auth', form([login, seal], { Origin: OWN, 'Sec-Fetch-Site': 'same-origin' })],
-    ['no Origin', form([s.headers.Cookie, login, seal], {})],
-    ['plain http', { ...form([s.headers.Cookie, login, seal], { Origin: OWN, 'Sec-Fetch-Site': 'same-origin' }), 'X-Forwarded-Proto': 'http' }],
+  const form = (cookies, extra) => ({ Cookie: cookies.join('; '), 'X-Forwarded-Proto': 'https', 'X-Forwarded-Host': 'grabbit.example.com', 'Content-Type': 'application/x-www-form-urlencoded', ...extra });
+  for (const [why, headers, status] of [
+    // A sibling site is refused outright now (same-site CSRF check on
+    // /logout); the others reach the handler but must not touch the link.
+    ['sibling site', form([s.headers.Cookie, login, seal], { Origin: 'https://other.example.com', 'Sec-Fetch-Site': 'same-site' }), 403],
+    ['no grabbit_auth', form([login, seal], { Origin: OWN, 'Sec-Fetch-Site': 'same-origin' }), 302],
+    ['no Origin', form([s.headers.Cookie, login, seal], {}), 302],
+    ['plain http', { ...form([s.headers.Cookie, login, seal], { Origin: OWN, 'Sec-Fetch-Site': 'same-origin' }), 'X-Forwarded-Proto': 'http' }, 302],
   ]) {
     const m0 = seen.length;
     const r = await fetch(`${s.base}/logout`, { method: 'POST', headers, redirect: 'manual' });
-    assert.equal(r.status, 302, why);
+    assert.equal(r.status, status, why);
     assert.equal(r.headers.getSetCookie().some((c) => c.startsWith(`${LOGIN}=`) || c.startsWith(`${LINK}=`)), false, `${why}: Adshortis cookies kept`);
     await new Promise((res) => setTimeout(res, 50));
     assert.equal(seen.slice(m0).some((x) => x.url === '/api/logout'), false, `${why}: no upstream logout`);

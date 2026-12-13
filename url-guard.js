@@ -128,9 +128,10 @@ async function assertPublicUrl(url) {
 // straightforward path.
 async function safeFetch(url, options = {}, maxHops = 5) {
   let current = String(url);
+  let opts = options;
   for (let hop = 0; ; hop++) {
     await assertPublicUrl(current);
-    const res = await fetch(current, { ...options, redirect: 'manual' });
+    const res = await fetch(current, { ...opts, redirect: 'manual' });
     const location = res.status >= 300 && res.status < 400 ? res.headers.get('location') : null;
     if (!location) return res;
     if (hop >= maxHops) {
@@ -138,7 +139,17 @@ async function safeFetch(url, options = {}, maxHops = 5) {
       throw new Error('Too many redirects');
     }
     if (res.body) res.body.cancel().catch(() => {});
-    current = new URL(location, current).toString();
+    const next = new URL(location, current);
+    // Credentials belong to the origin they were meant for (the redgifs
+    // Bearer token, say): a redirect to another origin must not carry them.
+    if (next.origin !== new URL(current).origin && opts.headers) {
+      const headers = { ...opts.headers };
+      for (const k of Object.keys(headers)) {
+        if (/^(authorization|cookie)$/i.test(k)) delete headers[k];
+      }
+      opts = { ...opts, headers };
+    }
+    current = next.toString();
   }
 }
 

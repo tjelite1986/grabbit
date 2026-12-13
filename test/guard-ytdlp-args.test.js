@@ -209,7 +209,7 @@ test('extra yt-dlp args reach yt-dlp before the `--` separator; the synchronous 
   });
 });
 
-// Static net for spawn sites the runtime tests above do not reach (search,
+// Static net for spawn/runBounded sites the runtime tests above do not reach (search,
 // playlist and premium-fallback lookups): every yt-dlp or gallery-dl argv in
 // application code ends with '--' and then exactly one operand.
 test('every yt-dlp and gallery-dl spawn in application code ends with `--` and one operand', () => {
@@ -220,7 +220,7 @@ test('every yt-dlp and gallery-dl spawn in application code ends with `--` and o
   let checked = 0;
   for (const f of files) {
     const src = fs.readFileSync(path.join(repo, f), 'utf8');
-    for (const m of src.matchAll(/spawn\((YTDLP|GALLERY_DL),\s*(\[[^\n]*?\]|args)\s*[,)]/g)) {
+    for (const m of src.matchAll(/(?:spawn|runBounded)\((YTDLP|GALLERY_DL),\s*(\[[\s\S]*?\]|args)\s*[,)]/g)) {
       const at = src.slice(0, m.index).split('\n').length;
       if (m[2].startsWith('[') && /'--list-extractors'/.test(m[2])) continue; // no operand at all
       let list = m[2];
