@@ -391,3 +391,21 @@ test('a group list counts only the answers of the fresh audience run it waited f
   await down.get('/groups?tab=identical');
   assert.deepEqual(down.service.calls.find((c) => c.name === 'list').args[1], { audRun: 0 });
 });
+
+test('trash delete forwards confirmNear only as the explicit boolean true, and empty never carries it', async (t) => {
+  const s = await mount(t);
+  await s.post('/trash/delete', { ids: ['g1'], confirmNear: true });
+  await s.post('/trash/delete', { ids: ['g1'], confirmNear: 'true' });
+  await s.post('/trash/delete', { ids: ['g1'], confirmNear: 1 });
+  await s.post('/trash/delete', { ids: ['g1'] });
+  const flags = s.service.calls.filter((c) => c.name === 'trashDelete').map((c) => c.args[2]);
+  assert.deepEqual(flags, [
+    { confirmNear: true },
+    { confirmNear: false },
+    { confirmNear: false },
+    { confirmNear: false },
+  ]);
+  await s.post('/trash/empty', { expect: { files: 1, bytes: 2, fingerprint: 'abc' }, confirmNear: true });
+  const empty = s.service.calls.find((c) => c.name === 'trashEmpty');
+  assert.equal(empty.args.length, 2, 'emptying the trash never carries a near confirmation');
+});

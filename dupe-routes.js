@@ -100,7 +100,12 @@ function createRouter({ service, scanner, analyzer, models, trash, actorOf, kind
     const ids = b.all === true ? service.trashEntries().map((t) => t.id) : idList(b.ids, TRASH_ID_RE);
     return service.trashRestore(ids, who(req));
   }));
-  r.post('/trash/delete', wrap(async (req) => service.trashDelete(idList((req.body || {}).ids, TRASH_ID_RE), who(req))));
+  // confirmNear is forwarded only as the explicit boolean true the delete
+  // dialog sends for near-duplicate copies; anything else is no
+  // confirmation. Emptying the trash never carries it.
+  r.post('/trash/delete', wrap(async (req) => service.trashDelete(
+    idList((req.body || {}).ids, TRASH_ID_RE), who(req), { confirmNear: (req.body || {}).confirmNear === true },
+  )));
   r.post('/trash/empty', wrap(async (req) => {
     const e = (req.body || {}).expect;
     if (!e || typeof e !== 'object') throw new DupeError('Confirm how many files and bytes you are deleting');

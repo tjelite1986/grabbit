@@ -11,6 +11,9 @@
 //   point at nothing).
 // Before a copy moves, its bytes and the bytes of a copy that stays are read
 // again: the copy goes only if both still hash to the group's sha256.
+// A near duplicate held here (the copy kept in its place has other bytes)
+// is never purged by the retention clock: only the owner deletes it for
+// good, after confirming it, with the named keeper verified again.
 
 const crypto = require('crypto');
 const fs = require('fs');
@@ -25,6 +28,19 @@ class TrashError extends Error {}
 // marked `import` (and names its library in `importFor` when that is
 // mounted); either marks it, so an unset destination still counts.
 const isImport = (r) => Boolean(r && (r.import || r.importFor));
+
+// A local near-duplicate trash entry: the copy kept in its place has other
+// bytes (the recorded keep_sha256 differs from the held sha256), so the
+// held file may be the last exact copy of its bytes. Entries from before
+// the keeper was recorded carry only the 'Similar photo/video ...' reason:
+// they count as near for expiry and the retention purge, but a manual
+// permanent delete still needs the recorded keeper sha256 to verify.
+const SIMILAR_REASON = /^Similar (photo|video)\b/;
+function isLocalNearTrash(t, meta) {
+  if (!t || !meta) return false;
+  if (meta.keep_sha256) return meta.keep_sha256 !== t.sha256;
+  return SIMILAR_REASON.test(meta.reason || '');
+}
 
 // rootOf(path) -> the scan root candidate ({ owner, importFor, ... }) or null.
 function canRemoveFrom(member, members, rootOf) {
@@ -973,14 +989,22 @@ class DupeTrash {
     return { abs, stat: st };
   }
 
+  // The recorded metadata of a held entry (reason and the copy kept in its
+  // place), or null when there is none.
+  metaOf(t) {
+    return this.keepOf ? this.keepOf(t.id) : null;
+  }
+
   // Deletes one held entry for good. Only a file inside the trash folder,
   // recorded in the trash table, not restored and not purged, can go. A file
   // whose bytes are back in service under its original path is refused: the
   // restore did not get recorded, and deleting it could take a live copy.
-  async deletePermanently(trashId) {
+  // confirmNear is the owner's explicit confirmation for a near duplicate
+  // with no exact copy left; only the boolean true counts.
+  async deletePermanently(trashId, { confirmNear = false } = {}) {
     const t = this.store.trashGet(trashId);
     if (!t || t.restored_at || t.purged_at) throw new TrashError('Not in the trash');
-    return this.deleteRow(t);
+    return this.deleteRow(t, { confirmNear: confirmNear === true });
   }
 
   // Another copy that is known to remain: a file outside import folders
@@ -1032,28 +1056,89 @@ class DupeTrash {
     }
   }
 
+  // The named keeper of a near-duplicate entry, verified for a manual
+  // permanent delete the owner confirmed: a recorded keeper with other
+  // bytes than the held file, in a known folder outside the import folders,
+  // not a generated file standing in for an original, a real file (no
+  // symlink on the way), still hashing to the recorded keep_sha256 with its
+  // stat unchanged after the hash, and another inode than the held file.
+  // Anything else refuses and the entry stays. Returns { abs, stat }; the
+  // caller looks at the stat once more right before the removal.
+  async nearKeeper(t, meta, held) {
+    const refuse = (why) => new TrashError(`This was a near duplicate, and the copy kept in its place could not be verified (${why}), so it stays in the trash; restore it if you still need it`);
+    if (!meta || !meta.keep_sha256 || meta.keep_sha256 === t.sha256 || !meta.keep_root || !meta.keep_rel) {
+      throw refuse('no kept copy was recorded for it');
+    }
+    const r = this.rootOf(meta.keep_root);
+    if (!r) throw refuse('its folder is no longer scanned');
+    if (isImport(r)) throw refuse('it is only waiting in an import folder');
+    if (!generatedOf(t, this.rootOf) && generatedOf({ root: meta.keep_root, rel: meta.keep_rel }, this.rootOf)) {
+      throw refuse('it is a generated file, not an original');
+    }
+    let rf;
+    try {
+      rf = realFileOf({ root: meta.keep_root, rel: meta.keep_rel });
+    } catch {
+      throw refuse('it is missing, or not a regular file in its folder');
+    }
+    if (held && sameNode(rf.stat, held)) throw refuse('it is the same file as the held copy');
+    let h;
+    try {
+      h = await sha256Of(rf.abs);
+    } catch {
+      throw refuse('it could not be read');
+    }
+    let after = null;
+    try { after = fs.lstatSync(rf.abs); } catch {}
+    if (!after || !after.isFile() || !sameStat(after, rf.stat)) throw refuse('it changed while it was being checked');
+    if (h !== meta.keep_sha256) throw refuse('its bytes no longer match the copy that was kept');
+    if (held && sameNode(after, held)) throw refuse('it is the same file as the held copy');
+    return { abs: rf.abs, stat: after };
+  }
+
   // A held copy goes only while it is still the bytes that were trashed and
   // another verified copy of exactly those bytes remains: the owner's
-  // confirmation alone never deletes what may be the last copy. `still(row)`
-  // is asked again after the slow hashing (a purge passes the current
-  // retention), so a setting changed meanwhile stops the delete.
-  async deleteRow(t, { still = null } = {}) {
+  // confirmation alone never deletes what may be the last copy. The one
+  // exception is a near duplicate the owner confirmed explicitly
+  // (confirmNear): then the named keeper, a different file, is verified
+  // instead, and the last exact copy goes with the owner's word. `auto`
+  // marks the retention purge, which never touches a near entry, not even
+  // when an exact copy has turned up since. `still(row)` is asked again
+  // after the slow hashing (a purge passes the current retention), so a
+  // setting changed meanwhile stops the delete.
+  async deleteRow(t, { still = null, auto = false, confirmNear = false } = {}) {
+    const meta = this.metaOf(t);
+    const near = isLocalNearTrash(t, meta);
+    if (auto && near) {
+      throw new TrashError('This was a near duplicate: the retention purge never deletes it, only the owner can, after confirming it');
+    }
     const f = this.trashedFile(t);
+    // Set when the confirmed near path is taken: the recorded keeper it
+    // verified must still be the recorded keeper after the hashing.
+    let nearConfirmed = false;
+    const metaKey = (m) => (m ? [m.keep_root, m.keep_rel, m.keep_sha256, m.reason].join('\0') : '');
     const current = () => {
       const cur = this.store.trashGet(t.id);
       if (!cur || cur.restored_at || cur.purged_at || cur.trash_name !== t.trash_name) throw new TrashError('Not in the trash');
       if (still && !still(cur)) throw new TrashError('No longer due for deletion');
+      if (nearConfirmed && metaKey(this.metaOf(t)) !== metaKey(meta)) throw new TrashError('The copy kept in its place changed meanwhile; nothing was deleted, try again');
     };
+    // The refusal for a near entry deleted without the owner's explicit
+    // near confirmation (emptying the trash never carries one).
+    const unconfirmedNear = () => new TrashError('This was a near duplicate: the copy kept in its place has other bytes, so no exact copy remains. It stays in the trash unless the near-duplicate delete is confirmed; restore it if you still need it');
     if (f) {
       if (!t.sha256) throw new TrashError('No hash was recorded for this file, so it stays in the trash; restore it if you still need it');
       const [s, held] = await Promise.all([this.survivorOf(t), this.heldIntact(t, f)]);
       if (!held) throw new TrashError('The trashed file no longer matches what was moved to the trash; nothing was deleted, check the trash folder by hand');
-      if (!s) {
-        const keep = this.keepOf ? this.keepOf(t.id) : null;
-        const near = !!(keep && keep.keep_sha256 && keep.keep_sha256 !== t.sha256);
-        throw new TrashError(near
-          ? 'This was a near duplicate: the copy kept in its place has other bytes, so no exact copy remains. It stays in the trash; restore it if you still need it'
-          : 'No other copy of this file could be verified, so it stays in the trash; restore it if you still need it');
+      // An exact copy that remains is enough, as before, near or not. With
+      // none, a near entry goes only on the owner's explicit confirmation,
+      // with the named keeper verified in its place.
+      let stays = s;
+      if (!stays) {
+        if (!near) throw new TrashError('No other copy of this file could be verified, so it stays in the trash; restore it if you still need it');
+        if (confirmNear !== true) throw unconfirmedNear();
+        nearConfirmed = true;
+        stays = await this.nearKeeper(t, meta, held);
       }
       // The row and the retention may have changed while hashing (a restore,
       // a switch to manual cleanup). Read before the last looks, which are
@@ -1068,11 +1153,22 @@ class DupeTrash {
         }
       }
       let now = null;
-      try { now = fs.lstatSync(s.abs); } catch {}
-      if (!now || !sameStat(now, s.stat)) throw new TrashError('The copy that stays changed meanwhile; nothing was deleted, try again');
+      try { now = fs.lstatSync(stays.abs); } catch {}
+      if (!now || !sameStat(now, stays.stat)) throw new TrashError('The copy that stays changed meanwhile; nothing was deleted, try again');
       if (!removeIfSame(f.abs, (x) => x.isFile() && sameStat(x, held))) {
         throw new TrashError('The trashed file changed meanwhile; nothing was deleted');
       }
+    } else if (near) {
+      // The held file is already gone, but a near entry is still only
+      // closed on the owner's explicit confirmation, with the keeper
+      // verified: emptying the trash leaves it listed and refused.
+      if (confirmNear !== true) throw unconfirmedNear();
+      nearConfirmed = true;
+      const keeper = await this.nearKeeper(t, meta, null);
+      current();
+      let now = null;
+      try { now = fs.lstatSync(keeper.abs); } catch {}
+      if (!now || !sameStat(now, keeper.stat)) throw new TrashError('The copy that stays changed meanwhile; nothing was deleted, try again');
     } else {
       current();
     }
@@ -1081,7 +1177,9 @@ class DupeTrash {
   }
 
   // Empties the whole trash. `expect` ({ files, bytes }) is what the owner
-  // confirmed; if the trash changed since, nothing is deleted.
+  // confirmed; if the trash changed since, nothing is deleted. Emptying
+  // never carries a near confirmation, so a near entry with no exact copy
+  // left is refused and counted in `failed`, never deleted here.
   async emptyAll(expect) {
     const held = this.store.trashHeld();
     const bytes = held.reduce((n, t) => n + t.bytes, 0);
@@ -1243,7 +1341,12 @@ class DupeTrash {
     for (const t of this.store.trashDue(this.now() - hold)) {
       if (!still(t)) continue;
       try {
-        await this.deleteRow(t, { still });
+        // A near entry is never purged by the retention clock, not even
+        // when an exact copy has turned up since: only the owner deletes
+        // it, after confirming it. Skipped before any hashing, so a due
+        // near entry is not re-read every hour either.
+        if (isLocalNearTrash(t, this.metaOf(t))) continue;
+        await this.deleteRow(t, { still, auto: true });
         n++;
       } catch {
         // Left for the owner to look at.
@@ -1253,4 +1356,4 @@ class DupeTrash {
   }
 }
 
-module.exports = { DupeTrash, TrashError, planGroup, checkRemoval, HOLD_MS, realFileOf, sha256Of, placeCopy, moveFile, fsyncDir, removeIfSame, replaceWith };
+module.exports = { DupeTrash, TrashError, planGroup, checkRemoval, HOLD_MS, realFileOf, sha256Of, placeCopy, moveFile, fsyncDir, removeIfSame, replaceWith, isLocalNearTrash };

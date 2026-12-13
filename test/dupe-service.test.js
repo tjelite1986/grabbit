@@ -2519,3 +2519,67 @@ test('partial matches and related renditions never offer a near delete', async (
   assert.match(byName(rendition)['movie.web.mp4'].why, /related versions, both stay/);
   assert.deepEqual(changes(ad), []);
 });
+
+// A near duplicate in Grabbit's own trash mirrors the app-held model: no
+// retention expiry, the retention purge and emptying leave it, and only a
+// confirmed delete with the named keeper verified removes it. A legacy
+// entry with only the Similar reason counts as near, but has no recorded
+// keeper to verify, so even a confirmed delete refuses it.
+test('a local near trash entry has no expiry and deletes only with near confirmation', async (t) => {
+  const { own, svc, scan, s, dx, trash, trashDir } = setup(t);
+  write(path.join(own, 'keep.jpg'), 'local keeper', 1000);
+  write(path.join(own, 'extra.jpg'), 'local near copy', 2000);
+  await scan();
+  const extraId = s.dupeMembers(sha('local near copy'))[0].id;
+  const keepId = s.dupeMembers(sha('local keeper'))[0].id;
+  const tid = await trash.removeSimilar(extraId, keepId, { by: 'owner', reason: 'Similar photo (near)' });
+  const nearEntryId = `g${tid}`;
+  // A legacy entry from before the keeper was recorded.
+  write(path.join(trashDir, 'held-legacy'), 'legacy near copy');
+  const legacyId = s.trashAdd({
+    file_id: null, root: own, rel: 'legacy.jpg', sha256: sha('legacy near copy'),
+    bytes: Buffer.byteLength('legacy near copy'), trash_name: 'held-legacy', by: 'owner',
+  }, 0);
+  dx.putTrashMeta(legacyId, {
+    reason: 'Similar video (similar)', app: 'Grabbit', kind: 'video', audience: 'unknown',
+    keep_root: null, keep_rel: null, keep_sha256: null,
+  });
+  // Both long past any hold time.
+  s.raw.prepare('UPDATE dupe_trash SET at = 0 WHERE id = ?').run(tid);
+
+  const entries = svc.trashEntries();
+  assert.equal(entries.length, 2);
+  for (const e of entries) {
+    assert.equal(e.source, 'grabbit');
+    assert.equal(e.near, true, `${e.name} is a near entry`);
+    assert.equal(e.expiresAt, null, 'a near entry has no retention expiry');
+  }
+  assert.equal(svc.trashSummary().nearFiles, 2);
+  // Retention leaves both, and a shorter hold time counts neither as due.
+  assert.equal(await svc.purgeGrabbitTrash(), 0, 'retention never purges a local near entry');
+  assert.equal(svc.trashEntries().length, 2);
+  assert.throws(() => svc.setCfg({ trashRetentionDays: 7 }), /deletes 0 held copies/);
+  // A plain delete, and a confirmation that is not the boolean true, refuse.
+  const refused = await svc.trashDelete([nearEntryId], 'owner');
+  assert.equal(refused.done, 0);
+  assert.match(refused.refused[0].error, /near duplicate.*no exact copy remains/);
+  const refused2 = await svc.trashDelete([nearEntryId], 'owner', { confirmNear: 'yes' });
+  assert.equal(refused2.done, 0);
+  // Emptying never carries the confirmation: both stay, counted refused.
+  const summary = svc.trashSummary();
+  const emptied = await svc.trashEmpty({ files: summary.files, bytes: summary.bytes, fingerprint: summary.fingerprint }, 'owner');
+  assert.equal(emptied.done, 0);
+  assert.equal(emptied.refused.length, 2);
+  assert.equal(svc.trashEntries().length, 2);
+  // Confirmed: the entry with a recorded, intact keeper goes; the legacy
+  // entry has no keeper to verify and stays.
+  const del = await svc.trashDelete([nearEntryId, `g${legacyId}`], 'owner', { confirmNear: true });
+  assert.equal(del.done, 1);
+  assert.equal(del.refused.length, 1);
+  assert.match(del.refused[0].error, /no kept copy was recorded/);
+  assert.equal(fs.readFileSync(path.join(own, 'keep.jpg'), 'utf8'), 'local keeper');
+  const left = svc.trashEntries();
+  assert.equal(left.length, 1);
+  assert.equal(left[0].id, `g${legacyId}`);
+  assert.equal(svc.trashSummary().nearFiles, 1);
+});

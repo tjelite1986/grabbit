@@ -931,20 +931,34 @@
       async function doDelete(ids) {
         const list = d.items.filter((t) => ids.includes(t.id));
         const sum = list.reduce((n, t) => n + t.bytes, 0);
-        const ok = await dialog('Delete permanently?', [h('p', null, `${plural(ids.length, 'file', 'files')} (${bytes(sum)}) will be deleted for good. This cannot be undone.`)], [{ label: 'Delete permanently', value: true, danger: true }]);
+        // A near duplicate rests on a different kept file: deleting it
+        // removes the last exact copy. That needs its own explicit
+        // confirmation here, and only this dialog sends confirmNear.
+        const near = list.filter((t) => t.near).length;
+        const lines = [h('p', null, `${plural(ids.length, 'file', 'files')} (${bytes(sum)}) will be deleted for good. This cannot be undone.`)];
+        if (near) {
+          lines.push(h('p', { class: 'dm-warn' }, `${plural(near, 'near-duplicate copy is', 'near-duplicate copies are')} included: the copy kept in its place is a different file, not the same bytes. Deleting ${near === 1 ? 'it' : 'them'} removes the last exact copy, and only the different kept file remains.`));
+        }
+        const ok = await dialog('Delete permanently?', lines, [{ label: 'Delete permanently', value: true, danger: true }]);
         if (!ok) return;
         try {
-          const out = await post('trash/delete', { ids });
+          const out = await post('trash/delete', near ? { ids, confirmNear: true } : { ids });
           toast(`${num(out.done)} deleted, ${bytes(out.bytes)} freed${out.refused.length ? `; ${num(out.refused.length)} refused: ${out.refused[0].error}` : ''}.`);
           viewTrash(body, generation, r);
         } catch (e) { toast(e.message); }
       }
       async function doEmpty() {
         const s = (await get('trash?limit=1')).summary;
-        const ok = await dialog('Empty the trash?', [
+        const lines = [
           h('p', null, h('b', null, plural(s.files, 'file', 'files')), ' - ', h('b', null, bytes(s.bytes)), ' will be deleted permanently.'),
           h('p', { class: 'muted small' }, 'This includes 18+ entries hidden in the list. App-held copies are deleted by their app. This cannot be undone.'),
-        ], [{ label: `Delete ${num(s.files)} files`, value: true, danger: true }]);
+        ];
+        // Emptying never deletes Grabbit's own near duplicates: those go
+        // only through a confirmed delete of their own.
+        if (s.nearFiles) {
+          lines.push(h('p', { class: 'dm-warn' }, `${plural(s.nearFiles, 'near-duplicate copy', 'near-duplicate copies')} in Grabbit's trash will not be deleted by emptying: the copy kept in its place is a different file, so a near duplicate is deleted only on its own, after its own confirmation.`));
+        }
+        const ok = await dialog('Empty the trash?', lines, [{ label: `Delete ${num(s.files)} files`, value: true, danger: true }]);
         if (!ok) return;
         try {
           const out = await post('trash/empty', { expect: { files: s.files, bytes: s.bytes, fingerprint: s.fingerprint } });
@@ -978,7 +992,7 @@
           h('div', { class: 'dm-minfo' },
             h('b', { class: 'dm-break' }, t.name),
             h('div', { class: 'muted small dm-break' }, `${t.app} - ${t.rootLabel}/${t.rel}`),
-            h('div', { class: 'small' }, `${bytes(t.bytes)} - removed ${date(t.at)}`, t.expiresAt ? ` - deleted ${date(t.expiresAt)}` : ' - kept until you empty it', ` - ${t.reason}`)),
+            h('div', { class: 'small' }, `${bytes(t.bytes)} - removed ${date(t.at)}`, t.expiresAt ? ` - deleted ${date(t.expiresAt)}` : t.near ? ' - never deleted automatically' : ' - kept until you empty it', ` - ${t.reason}`)),
           h('div', { class: 'dm-tact' },
             h('button', { class: 'btn small ghost', type: 'button', onclick: () => doRestore([t.id]) }, ic('restore', 14), ' Restore'),
             h('button', { class: 'btn small ghost danger', type: 'button', onclick: () => doDelete([t.id]) }, 'Delete')))));

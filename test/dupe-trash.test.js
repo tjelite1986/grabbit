@@ -1314,3 +1314,131 @@ test('checkRemoval refuses the original when only generated copies would remain'
   const extra = m(3, '/g', { rel: 'extra.jpg' });
   assert.doesNotThrow(() => checkRemoval(extra, [original, thumb, extra], rootOf));
 });
+
+// --- local near-duplicate trash entries --------------------------------------
+// The copy kept in its place has other bytes, so the held file may be the
+// last exact copy: retention never purges it, emptying never deletes it,
+// and a manual permanent delete needs the owner's explicit near
+// confirmation plus the named keeper verified again.
+
+function nearFixture(t) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'grabbit-near-trash-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const lib = path.join(dir, 'lib');
+  const imp = path.join(dir, 'import');
+  const trashDir = path.join(dir, 'trash');
+  for (const d of [lib, imp, trashDir]) fs.mkdirSync(d, { recursive: true });
+  const sha = (b) => require('crypto').createHash('sha256').update(b).digest('hex');
+  fs.writeFileSync(path.join(trashDir, 'held'), 'near original');
+  fs.writeFileSync(path.join(lib, 'keep.jpg'), 'keeper bytes');
+  const row = { id: 1, trash_name: 'held', at: 1, sha256: sha('near original'), root: lib, rel: 'gone.jpg', bytes: 13 };
+  const purged = [];
+  let meta = { keep_root: lib, keep_rel: 'keep.jpg', keep_sha256: sha('keeper bytes'), reason: 'Similar photo (near)' };
+  let members = [];
+  const store = {
+    trashGet: (id) => (purged.includes(id) ? { ...row, purged_at: 2 } : row),
+    trashPurged: (id) => (purged.push(id), 1),
+    trashHeld: () => (purged.length ? [] : [row]),
+    dupeMembers: () => members,
+  };
+  const roots = { [lib]: { owner: 'grabbit' }, [imp]: { owner: 'app', app: 'egram', import: true } };
+  const trash = new DupeTrash({ store, trashDir, rootOf: (p) => roots[p] || null, keepOf: () => meta });
+  return {
+    dir, lib, imp, trashDir, row, purged, trash, sha,
+    heldFile: path.join(trashDir, 'held'),
+    setMeta: (m) => { meta = m; },
+    setMembers: (m) => { members = m; },
+  };
+}
+
+test('a local near entry deletes for good only with explicit near confirmation and an intact keeper', async (t) => {
+  const fx = nearFixture(t);
+  // Without the confirmation, and with anything but the boolean true, the
+  // last exact copy stays.
+  await assert.rejects(() => fx.trash.deletePermanently(1), /near duplicate.*no exact copy remains/);
+  await assert.rejects(() => fx.trash.deletePermanently(1, { confirmNear: 'yes' }), /near duplicate.*no exact copy remains/);
+  // Emptying the trash never carries the confirmation: refused and counted.
+  const emptied = await fx.trash.emptyAll({ files: 1, bytes: 13 });
+  assert.equal(emptied.files, 0);
+  assert.equal(emptied.failed.length, 1);
+  assert.match(emptied.failed[0].error, /near duplicate/);
+  assert.ok(fs.existsSync(fx.heldFile));
+  assert.deepEqual(fx.purged, []);
+  // Confirmed, with the keeper still the recorded different file: it goes,
+  // and the keeper stays untouched.
+  const r = await fx.trash.deletePermanently(1, { confirmNear: true });
+  assert.equal(r.bytes, 13);
+  assert.ok(!fs.existsSync(fx.heldFile));
+  assert.equal(fs.readFileSync(path.join(fx.lib, 'keep.jpg'), 'utf8'), 'keeper bytes');
+  assert.deepEqual(fx.purged, [1]);
+});
+
+test('a confirmed near delete refuses when the keeper cannot be verified', async (t) => {
+  const scenarios = [
+    ['keeper changed', (fx) => fs.writeFileSync(path.join(fx.lib, 'keep.jpg'), 'tampered keeper'), /could not be verified.*bytes no longer match/],
+    ['keeper gone', (fx) => fs.unlinkSync(path.join(fx.lib, 'keep.jpg')), /could not be verified.*missing/],
+    ['keeper in an import folder', (fx) => {
+      fs.writeFileSync(path.join(fx.imp, 'keep.jpg'), 'keeper bytes');
+      fx.setMeta({ keep_root: fx.imp, keep_rel: 'keep.jpg', keep_sha256: fx.sha('keeper bytes'), reason: 'Similar photo (near)' });
+    }, /could not be verified.*import folder/],
+    ['keeper is a generated file', (fx) => {
+      fs.mkdirSync(path.join(fx.lib, 'thumbs'));
+      fs.writeFileSync(path.join(fx.lib, 'thumbs', 'keep.jpg'), 'keeper bytes');
+      fx.setMeta({ keep_root: fx.lib, keep_rel: 'thumbs/keep.jpg', keep_sha256: fx.sha('keeper bytes'), reason: 'Similar photo (near)' });
+    }, /could not be verified.*generated file/],
+    ['keeper folder no longer scanned', (fx) => {
+      fx.setMeta({ keep_root: path.join(fx.dir, 'nowhere'), keep_rel: 'keep.jpg', keep_sha256: fx.sha('keeper bytes'), reason: 'Similar photo (near)' });
+    }, /could not be verified.*no longer scanned/],
+    ['legacy entry without a recorded keeper', (fx) => {
+      fx.setMeta({ reason: 'Similar video (similar)' });
+    }, /could not be verified.*no kept copy was recorded/],
+    ['metadata missing entirely', (fx) => fx.setMeta(null), /No other copy of this file could be verified/],
+  ];
+  for (const [name, setup, error] of scenarios) {
+    const fx = nearFixture(t);
+    setup(fx);
+    await assert.rejects(() => fx.trash.deletePermanently(1, { confirmNear: true }), error, name);
+    assert.ok(fs.existsSync(fx.heldFile), `${name}: the entry stays`);
+    assert.deepEqual(fx.purged, [], name);
+  }
+});
+
+test('retention purge never touches a due near entry and does not hash it', async (t) => {
+  const fx = nearFixture(t);
+  // An exact copy has turned up since, and a legacy near entry (reason
+  // only, no recorded keeper) is due as well: neither is retention's to take.
+  fs.writeFileSync(path.join(fx.lib, 'exact.jpg'), 'near original');
+  fs.writeFileSync(path.join(fx.trashDir, 'held-legacy'), 'legacy original');
+  fx.setMembers([{ root: fx.lib, rel: 'exact.jpg' }]);
+  const legacy = { id: 2, trash_name: 'held-legacy', at: 1, sha256: fx.sha('legacy original'), root: fx.lib, rel: 'legacy-gone.jpg', bytes: 15 };
+  const metas = new Map([
+    [1, { keep_root: fx.lib, keep_rel: 'keep.jpg', keep_sha256: fx.sha('keeper bytes'), reason: 'Similar photo (near)' }],
+    [2, { reason: 'Similar photo (similar)' }],
+  ]);
+  const rows = [fx.row, legacy];
+  fx.trash.store.trashDue = () => rows.filter((r) => !fx.purged.includes(r.id));
+  fx.trash.store.trashGet = (id) => rows.find((r) => r.id === id && !fx.purged.includes(r.id)) || null;
+  fx.trash.keepOf = (id) => metas.get(id) || null;
+  fx.trash.holdFn = () => 1000;
+  fx.trash.now = () => 100000;
+  const read = fs.createReadStream;
+  let streams = 0;
+  fs.createReadStream = (...args) => { streams++; return read(...args); };
+  try {
+    assert.equal(await fx.trash.purge(), 0, 'retention purges no near entry');
+    // The auto guard in deleteRow itself refuses before any hashing too.
+    await assert.rejects(() => fx.trash.deleteRow(fx.row, { auto: true }), /retention purge never deletes it/);
+    assert.equal(streams, 0, 'a due near entry is not hashed at all');
+  } finally {
+    fs.createReadStream = read;
+  }
+  assert.ok(fs.existsSync(fx.heldFile));
+  assert.ok(fs.existsSync(path.join(fx.trashDir, 'held-legacy')));
+  assert.deepEqual(fx.purged, []);
+  // Manually, the exact copy that remains is enough, with no near
+  // confirmation needed: the exact-survivor path comes first.
+  const r = await fx.trash.deletePermanently(1);
+  assert.equal(r.bytes, 13);
+  assert.ok(!fs.existsSync(fx.heldFile));
+  assert.deepEqual(fx.purged, [1]);
+});

@@ -22,7 +22,7 @@ const fs = require('fs');
 const crypto = require('crypto');
 const { classify, audienceOf, relatedRenditions } = require('./dupe-classify');
 const quality = require('./dupe-quality');
-const { TrashError, replaceWith } = require('./dupe-trash');
+const { TrashError, replaceWith, isLocalNearTrash } = require('./dupe-trash');
 const { AdapterError, noAdapterReason } = require('./dupe-adapters');
 const { signatureOf } = require('./dupe-store');
 const { hashFrame, hamming } = require('./dupe-phash');
@@ -125,7 +125,9 @@ class DupeService {
     const shorter = next.trashRetentionDays && (!before.trashRetentionDays || next.trashRetentionDays < before.trashRetentionDays);
     if (shorter && !confirmRetention) {
       const cut = this.now() - next.trashRetentionDays * 86400000;
-      const due = this.trashEntries().filter((t) => t.at < cut);
+      // Near entries are never deleted by the retention clock, so they are
+      // not part of what a shorter hold time would delete.
+      const due = this.trashEntries().filter((t) => !t.near && t.at < cut);
       const size = sizeText(due.reduce((n, t) => n + t.bytes, 0));
       throw new DupeError(`Keeping removed copies for ${next.trashRetentionDays} days deletes ${due.length} held ${due.length === 1 ? 'copy' : 'copies'} (${size}) within the hour. Confirm the shorter time to save it.`, 409);
     }
@@ -1924,10 +1926,14 @@ class DupeService {
       const m = meta.get(t.id) || {};
       const r = this.rootInfo(t.root);
       const c = classify(r, t.rel);
+      // A local near entry rests on a different kept file: the retention
+      // clock never purges it (see DupeTrash.purge), so it shows no expiry
+      // date, like an app-held near entry.
+      const near = isLocalNearTrash(t, m);
       return {
         id: `g${t.id}`, source: 'grabbit', app: m.app || r.app || 'Grabbit', name: path.basename(t.rel), rel: t.rel, rootLabel: r.label || t.root,
-        bytes: t.bytes, at: t.at, by: t.by, expiresAt: t.purgeAt, reason: m.reason || 'Identical copy (before 3.0.4)', kind: m.kind || c.kind,
-        audience: m.audience || audienceOf(r, null), merged: m.reason === 'merged', preview: true,
+        bytes: t.bytes, at: t.at, by: t.by, expiresAt: near ? null : t.purgeAt, reason: m.reason || 'Identical copy (before 3.0.4)', kind: m.kind || c.kind,
+        audience: m.audience || audienceOf(r, null), merged: m.reason === 'merged', near, preview: true,
       };
     }) : [];
     const days = this.cfg().trashRetentionDays;
@@ -1953,7 +1959,11 @@ class DupeService {
     // The exact set of entries, so "empty" deletes only what the owner saw:
     // another set with the same count and size gives another fingerprint.
     const fingerprint = crypto.createHash('sha256').update(all.map((t) => t.id).sort().join(',')).digest('hex').slice(0, 32);
-    return { files: all.length, bytes: all.reduce((n, t) => n + t.bytes, 0), fingerprint, retentionDays: this.cfg().trashRetentionDays };
+    // nearFiles counts Grabbit's own near entries: emptying the trash
+    // never deletes those (only a confirmed delete of their own does), so
+    // the empty dialog can say how many will stay.
+    const nearFiles = all.filter((t) => t.near && t.source === 'grabbit').length;
+    return { files: all.length, bytes: all.reduce((n, t) => n + t.bytes, 0), fingerprint, retentionDays: this.cfg().trashRetentionDays, nearFiles };
   }
 
   trashList(q = {}) {
@@ -2022,12 +2032,17 @@ class DupeService {
     });
   }
 
-  async trashDelete(ids, by) {
+  // confirmNear is the owner's explicit confirmation, from the delete
+  // dialog, that near-duplicate copies in Grabbit's own trash may go even
+  // though the copy kept in their place is a different file. Only the
+  // boolean true counts; app-held entries ignore it (their keeper check
+  // already rests on the named kept copy).
+  async trashDelete(ids, by, { confirmNear = false } = {}) {
     return this.exclusive('delete', async () => {
       const out = { done: 0, bytes: 0, refused: [] };
       for (const raw of ids) {
         try {
-          const r = await this.deleteOne(raw, by);
+          const r = await this.deleteOne(raw, by, { confirmNear: confirmNear === true });
           out.done++;
           out.bytes += r.bytes;
         } catch (e) {
@@ -2039,9 +2054,9 @@ class DupeService {
     });
   }
 
-  async deleteOne(raw, by) {
+  async deleteOne(raw, by, { confirmNear = false } = {}) {
     const t = this.parseTrashId(raw);
-    if (t.source === 'grabbit') return this.trash.deletePermanently(t.id);
+    if (t.source === 'grabbit') return this.trash.deletePermanently(t.id, { confirmNear: confirmNear === true });
     const e = this.dx.appTrashGet(t.id);
     if (!e || e.restored_at || e.purged_at) throw new DupeError('Not in the trash');
     const ad = [...this.adapters.values()].find((a) => a.id === e.adapter);
@@ -2135,6 +2150,9 @@ class DupeService {
       throw new DupeError('The trash changed since you opened it; check it again', 409);
     }
     const ids = this.trashEntries().map((t) => t.id);
+    // Emptying never carries a near confirmation: Grabbit's own near
+    // entries with no exact copy left are refused and counted, and stay
+    // for a confirmed delete of their own.
     const r = await this.trashDelete(ids, by);
     this.log(`trash emptied by ${by || 'owner'}: ${r.done} files, ${r.bytes} bytes`);
     return r;
