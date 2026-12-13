@@ -43,6 +43,9 @@ function rank(a, b) {
   if (la !== lb) return la - lb;
   if (a.mtime_ms !== b.mtime_ms) return a.mtime_ms - b.mtime_ms;
   if (a.rel.length !== b.rel.length) return a.rel.length - b.rel.length;
+  // Name before id: ids follow scan order, which follows the filesystem's
+  // directory order, so an id tie-break flips between machines.
+  if (a.rel !== b.rel) return a.rel < b.rel ? -1 : 1;
   return a.id - b.id;
 }
 
