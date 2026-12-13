@@ -163,7 +163,12 @@ test('tokens: stored hashed, revocable one by one', () => {
   const t2 = r.issueToken('tok-app');
   assert.match(t1.token, /^gda_tok-app_[A-Za-z0-9_-]{32}$/);
   const onDisk = fs.readFileSync(path.join(tmp, 'tok.json'), 'utf8');
-  assert.ok(!onDisk.includes(t1.token) && !onDisk.includes(t1.token.split('_').pop()), 'token stored in clear');
+  // The secret is everything after the gda_<client>_ prefix. split('_').pop()
+  // is wrong here: the base64url secret may itself contain '_', leaving a
+  // short suffix that can occur in the file by chance (the old flake).
+  const secret = t1.token.slice(`gda_tok-app_`.length);
+  assert.equal(secret.length, 32);
+  assert.ok(!onDisk.includes(t1.token) && !onDisk.includes(secret), 'token stored in clear');
   assert.equal(r.clientForToken(t1.token).client.client_id, 'tok-app');
   r.revokeToken('tok-app', t1.id);
   assert.deepEqual(r.clientForToken(t1.token), { revoked: true });
