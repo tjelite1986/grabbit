@@ -51,6 +51,25 @@ const MAX_BATCH_GROUPS = 2000;
 const APP_HOLD_REASON = 'Held in the app (no post used it)';
 // The trash reason for a post the app soft-deleted at Grabbit's request.
 const APP_DELETE_REASON = 'Deleted post in the app (duplicate copy)';
+// A near duplicate is a different file, so its post delete is recorded
+// apart: the kept copy is named (keep_sha256) and verified again before a
+// permanent delete, and the retention purge never takes it on its own.
+const APP_NEAR_DELETE_REASON = 'Deleted post in the app (near duplicate, different file kept)';
+// A copy the app already processed, held by the app from its import
+// folder's .processed/ area against a named surviving library copy.
+const APP_IMPORT_HOLD_REASON = 'Held processed import copy in the app (identical library copy kept)';
+const APP_IMPORT_NEAR_HOLD_REASON = 'Held processed import copy in the app (near duplicate, different library file kept)';
+const KEEPER_VERIFIED_REASONS = new Set([APP_NEAR_DELETE_REASON, APP_IMPORT_HOLD_REASON, APP_IMPORT_NEAR_HOLD_REASON]);
+// An app-held entry kept against a different file: permanent deletion
+// rests on that one kept copy, so only the owner purges it, never the
+// retention clock.
+const isNearAppEntry = (e) => Boolean(e) && (e.reason === APP_NEAR_DELETE_REASON || e.reason === APP_IMPORT_NEAR_HOLD_REASON
+  || (e.keep_sha256 && e.keep_sha256 !== e.sha256));
+// How many similar-group copies one refs refresh asks the apps about.
+// Exact groups are asked in full, as before; similar groups can be many,
+// so their refs are fetched in bounded batches (a copy without a current
+// answer is simply never offered for a post delete: fail closed).
+const MAX_SIMILAR_REFS = 200;
 // How long an app's audience answer for one of its copies holds.
 const AUD_TTL_MS = 60 * 1000;
 // How long an app's answer about which posts use a copy is trusted for the
@@ -180,13 +199,15 @@ class DupeService {
       const app = apps.get(o.adapter) || o.adapter;
       const what = o.op === 'link' ? `Share ${p.drop} with ${p.keep}`
         : o.op === 'hold' ? `Hold ${p.drop} (no post used it)`
-        : o.op === 'delete-post' ? `Delete the post using ${p.drop}`
+        : o.op === 'delete-post' ? `Delete the post using ${p.drop}${p.near ? ' (near duplicate)' : ''}`
+        : o.op === 'hold-import' ? `Hold the processed import copy ${p.drop}`
         : o.op === 'restore' ? `Restore held copy ${p.ref}`
           : o.op === 'purge' ? `Delete held copy ${p.ref} for good`
             : `${o.op.replace('cache-', 'Cache ')}`;
       const check = o.op === 'link' ? `Open ${p.drop} in ${app}: if it now shows the kept file, the share went through and the copy is in ${app}'s trash.`
         : o.op === 'hold' ? `Check whether ${p.drop} is still in ${app}'s library folder; if it is gone, it is in ${app}'s dedupe trash.`
         : o.op === 'delete-post' ? `Check whether the post using ${p.drop} is deleted in ${app}; if it is, restore or purge it in ${app} itself, because Grabbit has no trash record for it.`
+        : o.op === 'hold-import' ? `Check whether ${p.drop} is still in ${app}'s import folder; if it is gone, ${app} holds it, and it is restored or purged in ${app} itself, because Grabbit has no trash record for it.`
         : o.op === 'restore' ? `Check whether the item is back in ${app}; if not, restore it again.`
           : o.op === 'purge' ? `Check whether the copy is still in ${app}'s trash; if so, delete it again.`
             : `Check ${app}'s cache page.`;
@@ -388,7 +409,42 @@ class DupeService {
   // live post on the copy that goes and a live copy that stays.
   refsAdapter(root) {
     const ad = this.adapters.get(root);
-    return ad && ad.caps.has('lookup') && (ad.caps.has('link') || ad.caps.has('delete')) ? ad : null;
+    return ad && ad.caps.has('lookup') && (ad.caps.has('link') || ad.caps.has('delete') || ad.caps.has('hold-import')) ? ad : null;
+  }
+
+  // A copy waiting in (or already processed into) an app's import folder.
+  // The adapter for it is the library's adapter: the app owns both folders,
+  // and Grabbit itself never writes in either.
+  isImportMember(m) {
+    const r = this.rootOf(m.root) || {};
+    return Boolean(r.import || r.importFor);
+  }
+
+  // Already processed by its app and left under .processed/ in the import
+  // folder, with the library it was imported into named. A copy anywhere
+  // else in the import folder is still waiting and is never touched.
+  isProcessedImport(m) {
+    const r = this.rootOf(m.root) || {};
+    if (!r.importFor) return false;
+    const segs = String(m.rel).split(/[\\/]/);
+    return segs[0] === '.processed' && segs.length > 1;
+  }
+
+  importAdapter(m) {
+    const r = this.rootOf(m.root) || {};
+    if (!r.importFor) return null;
+    const ad = this.adapters.get(r.importFor);
+    return ad && ad.caps.has('lookup') && ad.caps.has('hold-import') ? ad : null;
+  }
+
+  // The audience class a plan may rely on for an app copy: what the app
+  // itself reported for its live posts when that is known, else the
+  // member's audience (a mixed-audience copy counts as 18+ until the app
+  // reports it general, so an unverified copy never reads as general).
+  audienceClass(m) {
+    const a = this.appRefsFor(m);
+    if (a && (a.aud === 'general' || a.aud === 'adult')) return a.aud;
+    return m.audience;
   }
 
   // The app's answer for this copy, when it is still current (same inode and
@@ -417,27 +473,53 @@ class DupeService {
         continue;
       }
       const isDeleted = (x) => x && (x.deleted === true || x.deleted === 1 || x.deleted === '1');
-      const live = it.refs.filter((x) => x && !isDeleted(x)).length;
+      const liveRefs = it.refs.filter((x) => x && !isDeleted(x));
+      const live = liveRefs.length;
       // Deleted means no live post uses the copy and the app says the post
       // (or every post) that used it is soft-deleted. A live post always
       // wins over a deleted flag on another post sharing the file.
       const deleted = live === 0 && (isDeleted(it) || it.refs.length > 0);
-      const next = { used: live, refs: it.refs.length, deleted, ino: String(m.ino), mtime: m.mtime_ms, at };
-      if (!was || was.used !== next.used || was.refs !== next.refs || was.deleted !== next.deleted || was.ino !== next.ino || was.mtime !== next.mtime) changed = true;
+      // The audience class of the live posts, when the app reports one:
+      // general only when every live post is general.
+      const aud = live && liveRefs.every((x) => x.audience === 'general') ? 'general'
+        : liveRefs.some((x) => x.audience === 'adult') ? 'adult' : 'unknown';
+      const next = { used: live, refs: it.refs.length, deleted, aud, ino: String(m.ino), mtime: m.mtime_ms, at };
+      if (!was || was.used !== next.used || was.refs !== next.refs || was.deleted !== next.deleted || was.aud !== next.aud || was.ino !== next.ino || was.mtime !== next.mtime) changed = true;
       this.appRefs.set(k, next);
     }
     return changed;
   }
 
-  // Asks the apps that can merge or delete which posts use their copies in identical
-  // groups. Best effort: a copy without a current answer is never merged.
+  // Asks the apps that can merge or delete which posts use their copies.
+  // Best effort: a copy without a current answer is never merged, and a
+  // near duplicate without one is never offered for a post delete.
   // members: only these copies, asked again even when an answer is current
-  // (used right before a group action); otherwise every copy without one.
+  // (used right before a group action); otherwise every identical-group
+  // copy without one, plus a bounded batch of similar-group copies (the
+  // next refresh takes the next batch, as answered copies drop out).
   async refreshAppRefs({ members = null } = {}) {
     if (!members && this.refsBusy) return this.refsBusy;
     const run = (async () => {
-      const list = members || this.build().groups.filter((g) => g.match === 'exact').flatMap((g) => g.members)
-        .filter((m) => !this.appRefsFor(m));
+      let list = members;
+      if (!list) {
+        const groups = this.build().groups;
+        const exact = groups.filter((g) => g.match === 'exact').flatMap((g) => g.members)
+          .filter((m) => !this.appRefsFor(m));
+        const seen = new Set(exact.map((m) => `${m.root}\0${m.rel}`));
+        const similar = [];
+        for (const g of groups) {
+          if (g.match === 'exact' || g.match === 'partial') continue;
+          for (const m of g.members) {
+            if (similar.length >= MAX_SIMILAR_REFS) break;
+            const k = `${m.root}\0${m.rel}`;
+            if (seen.has(k) || !this.refsAdapter(m.root) || this.appRefsFor(m)) continue;
+            seen.add(k);
+            similar.push(m);
+          }
+          if (similar.length >= MAX_SIMILAR_REFS) break;
+        }
+        list = exact.concat(similar);
+      }
       const byRoot = new Map();
       for (const m of list) {
         const ad = this.refsAdapter(m.root);
@@ -620,6 +702,53 @@ class DupeService {
           : `Delete the ${ad.app} post: the same bytes stay in ${where}; the post can be restored from the trash until it is purged`;
       return { survivor, why, fix: `${ad.app} refuses a post with several media files; remove such a post in ${ad.app} itself.` };
     };
+    // Whether a copy in an app's import folder may go, and why not when it
+    // may not. Only a copy the app already processed (under .processed/)
+    // may go, held by the app against a surviving library copy a live post
+    // uses; a copy still waiting to be imported is never touched. Never
+    // suggested, and only ever through Keep selected.
+    const importPlan = (m) => {
+      const r = this.rootOf(m.root) || {};
+      if (!r.importFor) return null;
+      const app = r.app || 'The app';
+      if (!this.isProcessedImport(m)) {
+        return { why: `Waiting in ${app}'s import folder`, fix: `${app} has not imported it yet; leave it there.` };
+      }
+      const ad = this.importAdapter(m);
+      if (!ad) {
+        return {
+          why: `Already processed by ${app}: this copy is left in its import folder`,
+          fix: `${app} cannot hold a processed import copy from Grabbit yet; remove it in ${app} itself, or mark the group known/OK.`,
+        };
+      }
+      if (m.derivative || m.webOptimized) {
+        return { why: `A generated ${m.what} copy: it is never the copy to keep and never counts as the surviving copy`, fix: 'Clean it up from Cache & Thumbnails, or keep it; the original stays.' };
+      }
+      const ready = ad.ready();
+      if (!ready.ok) return { why: ready.why, fix: ready.fix };
+      const cands = members.filter((x) => x.root === r.importFor && x.id !== m.id && !x.deleted && !x.derivative && !x.webOptimized
+        && !(x.dev === m.dev && x.ino === m.ino));
+      if (!cands.length) {
+        return {
+          why: `Already processed by ${app}, but no live ${app} library copy could stand as the surviving copy`,
+          fix: 'Keep it, or keep a live library original first.',
+        };
+      }
+      const survivor = cands.filter((x) => used(x) === true)
+        .sort((a, b) => (Number(b.id === keep.id) - Number(a.id === keep.id))
+          || (rec.scores.get(b.id).score - rec.scores.get(a.id).score) || (a.mtime_ms - b.mtime_ms))[0] || null;
+      if (!survivor) {
+        const unknown = cands.some((x) => used(x) == null);
+        return unknown
+          ? { why: `${ad.app} has not said yet which posts use the library copy`, fix: 'Open the list again in a moment. Nothing is removed until it has.' }
+          : { why: `Already processed by ${app}, but no live ${app} post uses the library copy`, fix: 'Keep it; the library copy may be left over too.' };
+      }
+      return {
+        survivor,
+        why: `Already processed by ${app}: this import copy can be removed here; the same bytes stay in the ${app} library copy (${survivor.name}), and ${app} holds this copy restorable until it is purged`,
+        fix: `Keep the library copy selected. Grabbit never writes in ${app}'s import folder itself; ${app} moves the copy.`,
+      };
+    };
     for (const m of members) {
       const sharing = units.get(`${m.dev}:${m.ino}`);
       m.recommended = m.id === keep.id;
@@ -645,6 +774,16 @@ class DupeService {
             m.deleteTo = plan.survivor.id;
             m.suggested = false;
           }
+        } else if (!m.deleted && !generated(m)) {
+          // The owner may keep the library copy instead and let the app
+          // hold this processed import copy; applying re-checks it.
+          const plan = importPlan(m);
+          if (plan && plan.survivor) {
+            m.action = 'hold-import';
+            m.state = 'hold-import';
+            m.holdImportTo = plan.survivor.id;
+            m.suggested = false;
+          }
         }
         continue;
       }
@@ -666,6 +805,18 @@ class DupeService {
           ? `The app's own ${m.what} file, not a post copy: it is never the copy to keep`
           : `A generated ${m.what} copy: it is never the copy to keep and never counts as the surviving copy`;
         m.fix = m.cls === 'app' ? 'Keep it; the original stays.' : 'Clean it up from Cache & Thumbnails, or keep it; the original stays.';
+        continue;
+      }
+      const impPlan = importPlan(m);
+      if (impPlan) {
+        m.why = impPlan.why;
+        m.fix = impPlan.fix;
+        if (impPlan.survivor) {
+          m.action = 'hold-import';
+          m.state = 'hold-import';
+          m.holdImportTo = impPlan.survivor.id;
+          m.suggested = false;
+        }
         continue;
       }
       if (m.audience === 'adult' && keep.audience !== 'adult' && keep.owner === 'app'
@@ -758,7 +909,7 @@ class DupeService {
         m.why = `${ad.app} keeps both posts and stores the file once`;
         continue;
       }
-      const na = noAdapterReason(this.rootOf(m.root)) || { why: (p && p.why) || 'Kept', fix: null };
+      const na = noAdapterReason(this.rootOf(m.root), m.rel) || { why: (p && p.why) || 'Kept', fix: null };
       m.why = (p && p.why) || na.why;
       m.fix = na.fix;
     }
@@ -778,25 +929,194 @@ class DupeService {
     // One picture or video per content; several files of one content are
     // identical copies (the Identical tab handles those).
     const rec = quality.choose(members, this.cfg().defaultRule === 'manual' ? 'recommended' : this.cfg().defaultRule);
-    const keep = members.find((m) => m.id === rec.keepId) || members[0];
+    let keep = members.find((m) => m.id === rec.keepId) || members[0];
+    // For an app copy or its survivor, a web-optimised rendition counts
+    // as generated outright: neither side of a near delete or an import
+    // hold may be a rendition the app can rebuild or drop as cache.
+    const generated = (m) => m.derivative || m.webOptimized;
+    // A copy in an import folder is never the recommended keeper while a
+    // lasting copy is there: the app may still move or delete it, and a
+    // processed one is a leftover, not the copy to stand behind.
+    if (this.isImportMember(keep)) {
+      const alt = members.filter((x) => !this.isImportMember(x) && !x.deleted && !generated(x))
+        .sort((a, b) => (rec.scores.get(b.id).score - rec.scores.get(a.id).score) || (a.mtime_ms - b.mtime_ms))[0];
+      if (alt) keep = alt;
+    }
+    const related = (a, b) => relatedRenditions(
+      { ...a, rootInfo: this.rootOf(a.root) }, { ...b, rootInfo: this.rootOf(b.root) });
+    const liveUsed = (x) => {
+      const a = this.appRefsFor(x);
+      return a ? a.used : null;
+    };
+    const knownMismatch = (a, b) => (a === 'adult' || a === 'general') && (b === 'adult' || b === 'general') && a !== b;
+    // Copies in `root` that could stand as the surviving copy for m: live,
+    // originals, not in an import folder, another file (another inode, and
+    // for a near match another content), and not a rendition of m.
+    const survivorCandidates = (m, root, sameSha) => members
+      .filter((x) => x.root === root && x.id !== m.id && !x.deleted && !generated(x) && !this.isImportMember(x)
+        && !(x.dev === m.dev && x.ino === m.ino) && (sameSha ? x.sha256 === m.sha256 : x.sha256 !== m.sha256)
+        && !related(m, x))
+      .sort((a, b) => (Number(b.id === keep.id) - Number(a.id === keep.id))
+        || (rec.scores.get(b.id).score - rec.scores.get(a.id).score) || (a.mtime_ms - b.mtime_ms));
+    // What may happen to an app copy in a similar group. A near match is
+    // never suggested and only ever goes through Keep selected, one such
+    // copy per call, with the surviving copy explicitly kept: either the
+    // app deletes the post using this copy (the kept copy is a different
+    // file), or it holds a processed import copy against a library copy.
+    // Without the app's word on which posts use these copies, nothing is
+    // offered (fail closed).
+    const appPlan = (m) => {
+      const r = this.rootOf(m.root) || {};
+      const app = r.app || 'An app';
+      if (this.isImportMember(m)) {
+        if (!r.importFor || !this.isProcessedImport(m)) {
+          return { why: `Waiting in ${app}'s import folder`, fix: `${app} has not imported it yet; leave it there.` };
+        }
+        if (generated(m)) {
+          return { why: `A generated ${m.what} copy: it is never the copy to keep and never counts as the surviving copy`, fix: 'Clean it up from Cache & Thumbnails, or keep it; the original stays.' };
+        }
+        const ad = this.importAdapter(m);
+        if (!ad) {
+          return {
+            why: `Already processed by ${app}: this copy is left in its import folder`,
+            fix: `${app} cannot hold a processed import copy from Grabbit yet; remove it in ${app} itself, or mark the group known/OK.`,
+          };
+        }
+        const ready = ad.ready();
+        if (!ready.ok) return { why: ready.why, fix: ready.fix };
+        const exact = survivorCandidates(m, r.importFor, true);
+        const near = survivorCandidates(m, r.importFor, false);
+        if (!exact.length && !near.length) {
+          return {
+            why: `Already processed by ${app}, but no live ${app} library copy could stand as the surviving copy`,
+            fix: 'Keep it, or keep a live library original first.',
+          };
+        }
+        // An identical library copy first; a near one only in the same
+        // audience class (an import copy's class is often unknown, which
+        // is not a mismatch, but a known 18+/general crossing is).
+        const exactLive = exact.filter((x) => (liveUsed(x) || 0) >= 1);
+        const nearOk = near.filter((x) => !knownMismatch(m.audience, this.audienceClass(x)));
+        const nearLive = nearOk.filter((x) => (liveUsed(x) || 0) >= 1);
+        const survivor = exactLive[0] || nearLive[0] || null;
+        if (!survivor) {
+          if (near.some((x) => (liveUsed(x) || 0) >= 1) && !nearOk.some((x) => (liveUsed(x) || 0) >= 1) && !exactLive.length) {
+            return { why: 'Kept: never matched across 18+ and general', fix: 'Keep both, or remove it in the app.' };
+          }
+          const unknown = exact.concat(nearOk).some((x) => liveUsed(x) == null);
+          return unknown
+            ? { why: `${ad.app} has not said yet which posts use the library copy`, fix: 'Open the list again in a moment. Nothing is removed until it has.' }
+            : { why: `Already processed by ${app}, but no live ${app} post uses the library copy`, fix: 'Keep it; the library copy may be left over too.' };
+        }
+        const sameSha = survivor.sha256 === m.sha256;
+        return {
+          survivor,
+          action: 'hold-import',
+          why: sameSha
+            ? `Already processed by ${app}: this import copy can be removed here; the same bytes stay in the ${app} library copy (${survivor.name}), and ${app} holds this copy restorable until it is purged`
+            : `Already processed by ${app}: this import copy can be removed here, but these files are not identical; the kept ${app} library copy (${survivor.name}) is a different file, and ${app} holds this copy restorable until it is purged`,
+          fix: `Keep the library copy selected. Grabbit never writes in ${app}'s import folder itself; ${app} moves the copy.`,
+        };
+      }
+      const ad = this.refsAdapter(m.root);
+      if (!ad || !ad.caps.has('delete') || ad.caps.has('link')) {
+        return { why: `${app} owns this file`, fix: `Delete the post in ${app} if it is not wanted.` };
+      }
+      if (m.deleted) {
+        return {
+          state: 'deleted',
+          why: `Already deleted in ${app}: the post is gone, but the file stays until ${app} purges it`,
+          fix: app === 'egram' ? 'Purge it in egram (Admin > Cleaning) to free the space. Nothing to do here.' : `Purge it in ${app} to free the space. Nothing to do here.`,
+        };
+      }
+      if (generated(m)) {
+        return {
+          why: m.cls === 'app'
+            ? `The app's own ${m.what} file, not a post copy: it is never the copy to keep`
+            : `A generated ${m.what} copy: it is never the copy to keep and never counts as the surviving copy`,
+          fix: m.cls === 'app' ? 'Keep it; the original stays.' : 'Clean it up from Cache & Thumbnails, or keep it; the original stays.',
+        };
+      }
+      const ready = ad.ready();
+      if (!ready.ok) return { why: ready.why, fix: ready.fix };
+      const a = this.appRefsFor(m);
+      if (!a) return { why: `${ad.app} has not said yet which posts use this copy`, fix: 'Open the list again in a moment. Nothing is deleted until it has.' };
+      if (a.used === 0) {
+        return { state: 'orphan', why: `No ${ad.app} post uses this copy, so there is no post to delete`, fix: `Check it in ${ad.app}: it may be left over from an earlier import. Grabbit never removes an app's files.` };
+      }
+      if (a.used > 1) {
+        return { why: `${ad.app} has ${a.used} posts using this copy; Grabbit deletes only a copy one post uses`, fix: `Remove the extra posts in ${ad.app} itself.` };
+      }
+      const cands = survivorCandidates(m, m.root, false);
+      if (!cands.length) {
+        return {
+          why: `Kept: no other live ${ad.app} copy could stand as the surviving copy`,
+          fix: `Keep both, or delete the post in ${ad.app} itself if it is not wanted.`,
+        };
+      }
+      const sameClass = cands.filter((x) => this.audienceClass(x) === this.audienceClass(m));
+      if (!sameClass.length) {
+        return { why: 'Kept: never matched across 18+ and general', fix: 'Keep both, or remove it in the app.' };
+      }
+      const survivor = sameClass.find((x) => (liveUsed(x) || 0) >= 1) || null;
+      if (!survivor) {
+        const unknown = sameClass.some((x) => liveUsed(x) == null);
+        return unknown
+          ? { why: `${ad.app} has not said yet which posts use the copy that would stay`, fix: 'Open the list again in a moment. Nothing is deleted until it has.' }
+          : { why: `Kept: no live ${ad.app} post uses the copy that would stay`, fix: 'Keep both copies, or keep a live original first.' };
+      }
+      return {
+        survivor,
+        action: 'delete',
+        why: `Delete the ${ad.app} post: these files are not identical; the kept copy (${survivor.name}) is a different file that stays, and the post can be restored from the trash until it is purged`,
+        fix: `${ad.app} refuses a post with several media files; remove such a post in ${ad.app} itself.`,
+      };
+    };
     for (const m of members) {
       m.recommended = m.id === keep.id;
       m.score = rec.scores.get(m.id).score;
       m.reasons = rec.scores.get(m.id).reasons;
       m.action = null;
-      if (m.id === keep.id) { m.why = 'Recommended to keep'; continue; }
-      if (m.sha256 === keep.sha256) { m.why = 'Identical to the kept copy (see the Identical tab)'; continue; }
-      if (match === 'partial') { m.why = 'A clip and its source are different videos: nothing to remove'; continue; }
-      if (relatedRenditions({ ...m, rootInfo: this.rootOf(m.root) }, { ...keep, rootInfo: this.rootOf(keep.root) })) {
+      m.state = 'protected';
+      if (match === 'partial') {
+        m.why = m.recommended ? 'Recommended to keep' : 'A clip and its source are different videos: nothing to remove';
+        continue;
+      }
+      if (m.id === keep.id) {
+        m.why = 'Recommended to keep';
+        if (m.owner !== 'grabbit') {
+          // The owner may still keep another copy and let this one go;
+          // applying re-checks the surviving copy in the keep selection.
+          const plan = appPlan(m);
+          if (plan.survivor) {
+            m.action = plan.action;
+            m.state = plan.action;
+            if (plan.action === 'delete') m.deleteTo = plan.survivor.id;
+            else m.holdImportTo = plan.survivor.id;
+            m.suggested = false;
+          }
+        }
+        continue;
+      }
+      if (m.sha256 === keep.sha256 && !this.isProcessedImport(m)) { m.why = 'Identical to the kept copy (see the Identical tab)'; continue; }
+      if (related(m, keep)) {
         m.why = 'An original and its web-optimised rendition: related versions, both stay';
         m.related = true;
         continue;
       }
       if (m.audience === 'adult' && keep.audience !== 'adult') { m.why = 'Kept: never matched across 18+ and general'; continue; }
       if (m.owner !== 'grabbit') {
-        const r = this.rootOf(m.root) || {};
-        m.why = `${r.app || 'An app'} owns this file`;
-        m.fix = `Delete the post in ${r.app || 'the app'} if it is not wanted.`;
+        const plan = appPlan(m);
+        m.why = plan.why;
+        m.fix = plan.fix;
+        if (plan.state) m.state = plan.state;
+        if (plan.survivor) {
+          m.action = plan.action;
+          m.state = plan.action;
+          if (plan.action === 'delete') m.deleteTo = plan.survivor.id;
+          else m.holdImportTo = plan.survivor.id;
+          m.suggested = false; // never chosen for the owner: a near match is not proof
+        }
         continue;
       }
       if (m.referenced) {
@@ -805,6 +1125,7 @@ class DupeService {
         continue;
       }
       m.action = 'trash';
+      m.state = 'trash';
       m.suggested = false; // never chosen for the owner: a near match is not proof
       m.why = 'Can go to the trash if you decide it is not needed';
     }
@@ -879,7 +1200,11 @@ class DupeService {
           if (!fs2.length) continue;
           // A live copy stands for the content; content whose copies are
           // all soft-deleted in their app has no live copy to compare.
-          fs2.sort((a, b) => (a.deleted ? 1 : 0) - (b.deleted ? 1 : 0) || (a.owner === 'grabbit' ? 0 : 1) - (b.owner === 'grabbit' ? 0 : 1) || a.id - b.id);
+          // Grabbit's own first, then an app library copy, then an import
+          // copy: a library copy can stand as the surviving copy for a
+          // near duplicate, an import copy cannot.
+          const place = (m) => (m.owner === 'grabbit' ? 0 : this.isImportMember(m) ? 2 : 1);
+          fs2.sort((a, b) => (a.deleted ? 1 : 0) - (b.deleted ? 1 : 0) || place(a) - place(b) || a.id - b.id);
           if (fs2[0].deleted) continue;
           const m = fs2[0];
           m.similarity = sm.score;
@@ -1010,7 +1335,7 @@ class DupeService {
         bitrate: m.bitrate, container: m.container,
         recommended: m.recommended, score: m.score, reasons: m.reasons, action: m.action, suggested: Boolean(m.suggested),
         state: m.state || (m.action === 'trash' ? 'trash' : m.action ? 'merge' : 'protected'),
-        linkTo: m.linkTo || null, holdTo: m.holdTo || null, deleteTo: m.deleteTo || null, why: m.why || null, fix: m.fix || null, related: Boolean(m.related),
+        linkTo: m.linkTo || null, holdTo: m.holdTo || null, deleteTo: m.deleteTo || null, holdImportTo: m.holdImportTo || null, why: m.why || null, fix: m.fix || null, related: Boolean(m.related),
         similarity: m.similarity, distance: m.distance, cosine: m.cosine, rotated: m.rotated, role: m.role, offset: m.offset,
         matchWhy: m.matchWhy || null, copies: m.copies || 1,
       })),
@@ -1161,15 +1486,30 @@ class DupeService {
       ? (g.members.find((m) => keepSet.has(m.id) && m.recommended) || g.members.find((m) => keepSet.has(m.id))).id
       : g.keepId;
     const out = { done: [], refused: [], bytes: 0 };
+    // A near duplicate goes one at a time: these files are not identical,
+    // so one Keep selected call removes at most one app post or processed
+    // import copy from a similar group. More than one refuses the whole
+    // call before anything changes.
+    const nearGoers = action === 'keep_selected' && g.match !== 'exact'
+      ? go.filter((m) => m.action === 'delete' || m.action === 'hold-import') : [];
+    if (nearGoers.length > 1) {
+      const error = 'Only one near-duplicate app copy can go at a time: these files are not identical, so keep the others selected and remove them one by one; nothing changed';
+      for (const m of go) {
+        out.refused.push({ id: m.id, name: m.name, error: m.action ? error : m.why || 'Kept', fix: m.action ? 'Keep all but one of the near-duplicate app copies selected.' : m.fix || null });
+      }
+      for (const r of out.refused) this.log(`${action} refused for ${r.name}: ${r.error}`);
+      this.log(`${action} on ${g.key} by ${by || 'owner'}: 0 done, ${out.refused.length} refused`);
+      return out;
+    }
     for (const m of go) {
       if (!m.action) {
         out.refused.push({ id: m.id, name: m.name, error: m.why || 'Kept', fix: m.fix || null });
         continue;
       }
       try {
-        const r = await this.applyMember(g, m, keepId, by, staying);
+        const r = await this.applyMember(g, m, keepId, by, staying, { action, keepSet: action === 'keep_selected' ? keepSet : null });
         out.done.push({ id: m.id, name: m.name, ...r });
-        out.bytes += m.bytes;
+        out.bytes += Number.isSafeInteger(r.bytes) ? r.bytes : m.bytes;
       } catch (e) {
         out.refused.push({ id: m.id, name: m.name, error: e.message, fix: e.fix || null });
       }
@@ -1180,7 +1520,7 @@ class DupeService {
     return out;
   }
 
-  async applyMember(g, m, keepId, by, staying = []) {
+  async applyMember(g, m, keepId, by, staying = [], ctx = {}) {
     const reason = g.match === 'exact' ? 'Identical copy' : g.tab === 'photos' ? `Similar photo (${g.match})` : `Similar video (${g.match})`;
     if (m.action === 'trash') {
       if (g.match === 'exact') {
@@ -1265,30 +1605,54 @@ class DupeService {
       if (!ad || !ad.caps.has('delete') || typeof ad.deletePost !== 'function') {
         throw new DupeError('This app cannot delete a post from Grabbit', 409);
       }
-      if (g.match !== 'exact' || m.deleted || m.derivative) {
-        throw new DupeError('Only an exact, live, original copy can have its post deleted', 409);
+      const near = g.match !== 'exact';
+      if (m.deleted || m.derivative || (near && m.webOptimized) || this.isImportMember(m)) {
+        throw new DupeError('Only a live, original copy can have its post deleted', 409);
+      }
+      if (near && g.match === 'partial') {
+        throw new DupeError('A clip and its source are different videos: nothing to remove', 409);
       }
       // The surviving copy must be one that stays in this operation: live,
       // an original, not waiting in an import folder, not the same file.
+      // For a near duplicate it must also be explicitly kept, in the same
+      // library, a different file, and in the same audience class: the
+      // kept copy is a different file, so it is the only thing standing
+      // in this copy's place.
+      const generatedOf = (x) => x.derivative || x.webOptimized;
       const survivor = staying
         .filter((x) => x.id !== m.id && !x.deleted && !x.derivative
           && !(x.dev === m.dev && x.ino === m.ino)
-          && !((this.rootOf(x.root) || {}).import || (this.rootOf(x.root) || {}).importFor))
+          && !this.isImportMember(x)
+          && (!near || (ctx.keepSet && ctx.keepSet.has(x.id) && x.root === m.root && x.sha256 !== m.sha256
+            && !generatedOf(x) && this.audienceClass(x) === this.audienceClass(m)
+            && !relatedRenditions({ ...m, rootInfo: this.rootOf(m.root) }, { ...x, rootInfo: this.rootOf(x.root) }))))
         .sort((a, b) => Number(b.id === keepId) - Number(a.id === keepId) || Number(b.id === m.deleteTo) - Number(a.id === m.deleteTo))[0];
-      if (!survivor) throw new DupeError('Kept: no other live copy stays, so this may be the last copy; nothing changed', 409);
-      await this.confirmDelete(ad, survivor, m);
-      // The survivor is verified by its bytes right before the ask, so a
-      // post is never deleted against a copy that is no longer there.
-      if (!await this.verifyCopyFile(survivor.root, survivor.rel, m.sha256, survivor)) {
+      if (!survivor) {
+        throw new DupeError(near
+          ? `Kept: no surviving ${ad.app} copy is explicitly kept, so this may be the last copy; nothing changed`
+          : 'Kept: no other live copy stays, so this may be the last copy; nothing changed', 409,
+        near ? 'Keep the surviving library copy selected as well.' : null);
+      }
+      await this.confirmDelete(ad, survivor, m, { near });
+      // Both files are verified by their bytes (and pinned to their
+      // inodes) right before the ask, so a post is never deleted against
+      // a copy that is no longer there, or for a file that changed.
+      if (near && !await this.verifyCopyFile(m.root, m.rel, m.sha256, m)) {
+        throw new DupeError(`Kept: this copy (${m.name}) could not be verified; nothing changed`, 409);
+      }
+      if (!await this.verifyCopyFile(survivor.root, survivor.rel, near ? survivor.sha256 : m.sha256, survivor)) {
         throw new DupeError(`Kept: the copy that stays (${survivor.name}) could not be verified; nothing changed`, 409);
       }
       const opKey = crypto.randomBytes(16).toString('hex');
       const opId = this.dx.opBegin(ad.id, 'delete-post', {
         drop: m.rel, keep: survivor.rel, sha256: m.sha256, opKey,
         root: m.root, bytes: m.bytes, keep_root: survivor.root, kind: m.kind, audience: m.audience,
+        ...(near ? { near: true, match: g.match, keep_sha256: survivor.sha256 } : {}),
       }, by, this.now());
       try {
-        const r = await ad.deletePost(m.rel, m.sha256, opKey);
+        const r = near
+          ? await ad.deletePost(m.rel, m.sha256, opKey, { rel: survivor.rel, sha256: survivor.sha256 })
+          : await ad.deletePost(m.rel, m.sha256, opKey);
         const badUid = r && r.uid != null && !/^[A-Za-z0-9_-]{1,64}$/.test(String(r.uid));
         if (!r || !Number.isSafeInteger(r.id) || r.id < 1 || badUid || !Number.isSafeInteger(r.bytes) || r.bytes < 0 || r.postId == null) {
           throw new AdapterError(`${ad.app} answered the post delete without a valid entry id`, { status: 424, stalled: true, fix: `Check the post in ${ad.app}; it may have been deleted.` });
@@ -1296,9 +1660,91 @@ class DupeService {
         const ref = r.uid ? `${r.id}:${r.uid}` : String(r.id);
         const tid = this.recordAppDone(opId, ad, { ref, result: r }, () => this.dx.appTrashAdd({
           adapter: ad.id, ref, root: m.root, rel: m.rel, sha256: m.sha256, bytes: r.bytes,
-          keep_root: survivor.root, keep_rel: survivor.rel, reason: APP_DELETE_REASON, kind: m.kind, audience: m.audience, app: ad.app, by,
+          keep_root: survivor.root, keep_rel: survivor.rel, keep_sha256: near ? survivor.sha256 : null,
+          reason: near ? APP_NEAR_DELETE_REASON : APP_DELETE_REASON, kind: m.kind, audience: m.audience, app: ad.app, by,
         }, this.now()));
-        return { trash: `a${tid}`, deletedPost: true, postId: r.postId };
+        return { trash: `a${tid}`, deletedPost: true, postId: r.postId, ...(near ? { near: true } : {}) };
+      } catch (e) {
+        this.opFailed(opId, e);
+        throw e;
+      }
+    }
+    if (m.action === 'hold-import') {
+      // Only Keep selected, with the surviving library copy explicitly
+      // kept: never a batch, never a side effect of another action.
+      const rootInfo = this.rootOf(m.root) || {};
+      const ad = this.importAdapter(m);
+      if (!ad || typeof ad.holdImport !== 'function') {
+        throw new DupeError('This app cannot hold a processed import copy from Grabbit', 409);
+      }
+      if (!this.isProcessedImport(m) || m.deleted || m.derivative || m.webOptimized || g.match === 'partial') {
+        throw new DupeError('Only a processed import copy can be held by the app; a copy still waiting to be imported stays', 409);
+      }
+      const survivor = staying
+        .filter((x) => x.id !== m.id && x.root === rootInfo.importFor && !x.deleted && !x.derivative && !x.webOptimized
+          && !this.isImportMember(x) && !(x.dev === m.dev && x.ino === m.ino)
+          && ctx.keepSet && ctx.keepSet.has(x.id)
+          && (g.match === 'exact' ? x.sha256 === m.sha256 : true)
+          && !relatedRenditions({ ...m, rootInfo }, { ...x, rootInfo: this.rootOf(x.root) }))
+        .sort((a, b) => Number(b.id === keepId) - Number(a.id === keepId) || Number(b.id === m.holdImportTo) - Number(a.id === m.holdImportTo)
+          || Number(b.sha256 === m.sha256) - Number(a.sha256 === m.sha256))[0];
+      if (!survivor) {
+        throw new DupeError(`Kept: no surviving ${ad.app} library copy is explicitly kept, so this may be the last copy; nothing changed`, 409,
+          'Keep the surviving library copy selected as well.');
+      }
+      const differentFile = survivor.sha256 !== m.sha256;
+      if (differentFile && g.match === 'exact') {
+        throw new DupeError('Kept: the surviving library copy does not have the same bytes; nothing changed', 409);
+      }
+      await this.confirmImportSurvivor(ad, survivor, m, { near: differentFile });
+      // The survivor is verified by its bytes and pinned to its inode
+      // right before the ask. The import copy is verified the same way
+      // when it is still there; when it is already gone, the app is still
+      // asked, so it can verify the survivor itself and answer
+      // alreadyGone. Grabbit never writes in the import folder.
+      if (!await this.verifyCopyFile(survivor.root, survivor.rel, survivor.sha256, survivor)) {
+        throw new DupeError(`Kept: the copy that stays (${survivor.name}) could not be verified; nothing changed`, 409);
+      }
+      let offerGone = false;
+      try {
+        fs.lstatSync(path.join(m.root, m.rel));
+      } catch (e) {
+        if (e && e.code === 'ENOENT') offerGone = true;
+        else throw new DupeError(`Kept: this import copy (${m.name}) could not be verified; nothing changed`, 409);
+      }
+      if (!offerGone && !await this.verifyCopyFile(m.root, m.rel, m.sha256, m)) {
+        throw new DupeError(`Kept: this import copy (${m.name}) could not be verified; nothing changed`, 409);
+      }
+      const opKey = crypto.randomBytes(16).toString('hex');
+      const opId = this.dx.opBegin(ad.id, 'hold-import', {
+        drop: m.rel, keep: survivor.rel, sha256: m.sha256, keep_sha256: survivor.sha256, opKey,
+        root: m.root, bytes: m.bytes, keep_root: survivor.root, kind: m.kind, audience: m.audience,
+        near: differentFile, match: g.match,
+      }, by, this.now());
+      try {
+        const r = await ad.holdImport(m.rel, m.sha256, { rel: survivor.rel, sha256: survivor.sha256 }, opKey);
+        const badUid = !r || typeof r.uid !== 'string' || !/^[A-Za-z0-9_-]{1,64}$/.test(r.uid);
+        const gone = r && r.alreadyGone === true && r.id == null;
+        const held = r && r.alreadyGone === false && Number.isSafeInteger(r.id) && r.id > 0 && !badUid
+          && Number.isSafeInteger(r.bytes) && r.bytes >= 0 && r.postId == null
+          && (r.state == null || r.state === 'held') && (r.kind == null || r.kind === 'import');
+        if (!gone && !held) {
+          throw new AdapterError(`${ad.app} answered the processed import hold without a valid entry id`, { status: 424, stalled: true, fix: `Check the import copy in ${ad.app}; it may have been held.` });
+        }
+        if (gone) {
+          // Nothing is held, so there is no trash record: the survivor
+          // was verified here and again by the app.
+          this.recordAppDone(opId, ad, { result: r }, () => null);
+          return { heldImport: true, alreadyGone: true, bytes: 0 };
+        }
+        const ref = r.uid ? `${r.id}:${r.uid}` : String(r.id);
+        const tid = this.recordAppDone(opId, ad, { ref, result: r }, () => this.dx.appTrashAdd({
+          adapter: ad.id, ref, root: m.root, rel: m.rel, sha256: m.sha256, bytes: r.bytes,
+          keep_root: survivor.root, keep_rel: survivor.rel, keep_sha256: survivor.sha256,
+          reason: differentFile ? APP_IMPORT_NEAR_HOLD_REASON : APP_IMPORT_HOLD_REASON,
+          kind: m.kind, audience: m.audience, app: ad.app, by,
+        }, this.now()));
+        return { trash: `a${tid}`, heldImport: true, ...(differentFile ? { near: true } : {}) };
       } catch (e) {
         this.opFailed(opId, e);
         throw e;
@@ -1333,7 +1779,7 @@ class DupeService {
   // still be used by exactly one live post, and a survivor in the same
   // app must still have a live post. A refusal from the app itself (a
   // multi-media post) is logged by the caller and shown to the owner.
-  async confirmDelete(ad, survivor, m) {
+  async confirmDelete(ad, survivor, m, { near = false } = {}) {
     if (!ad.caps.has('lookup')) throw new DupeError(`${ad.app} cannot say which posts use these copies, so Grabbit does not delete a post`, 409);
     const askedAt = this.now();
     const sameApp = survivor.root === m.root;
@@ -1348,8 +1794,10 @@ class DupeService {
       const it = r.get(x.rel);
       if (!it || !Array.isArray(it.refs)) return null;
       const isDeleted = (ref) => ref && (ref.deleted === true || ref.deleted === 1 || ref.deleted === '1');
-      const n = it.refs.filter((ref) => ref && !isDeleted(ref)).length;
-      return { n, deleted: n === 0 && (isDeleted(it) || it.refs.length > 0) };
+      const liveRefs = it.refs.filter((ref) => ref && !isDeleted(ref));
+      const aud = liveRefs.length && liveRefs.every((ref) => ref.audience === 'general') ? 'general'
+        : liveRefs.some((ref) => ref.audience === 'adult') ? 'adult' : 'unknown';
+      return { n: liveRefs.length, aud, deleted: liveRefs.length === 0 && (isDeleted(it) || it.refs.length > 0) };
     };
     const mine = live(m);
     if (!mine) throw new DupeError(`${ad.app} did not report on this copy; nothing changed`, 409);
@@ -1359,6 +1807,41 @@ class DupeService {
     if (sameApp) {
       const kept = live(survivor);
       if (!kept || kept.n === 0) throw new DupeError(`No live ${ad.app} post uses ${survivor.name} any more, so ${m.name} may be the last copy; nothing changed`, 409);
+      // A near duplicate is a different file: it is never deleted across
+      // the 18+/general line, whichever way the posts now read.
+      if (near && mine.aud !== kept.aud) {
+        throw new DupeError(`Kept: ${m.name} and the copy that stays are not in the same audience class in ${ad.app}; a near duplicate is never matched across 18+ and general; nothing changed`, 409);
+      }
+    } else if (near) {
+      throw new DupeError(`Kept: the surviving copy is not in ${ad.app}'s library; nothing changed`, 409);
+    }
+  }
+
+  // Right before a processed import copy is held: the app is asked again
+  // about the surviving library copy. It must still have a live post,
+  // and for a near match it must not cross a known 18+/general line.
+  async confirmImportSurvivor(ad, survivor, m, { near = false } = {}) {
+    if (!ad.caps.has('lookup')) throw new DupeError(`${ad.app} cannot say which posts use these copies, so Grabbit does not ask it to hold an import copy`, 409);
+    const askedAt = this.now();
+    let r;
+    try {
+      r = await ad.lookup([survivor.rel]);
+    } catch (e) {
+      throw new DupeError(`${ad.app} could not say which posts use the surviving copy (${e.message}); nothing changed`, 409);
+    }
+    if (this.noteRefs([survivor], r, askedAt)) this.invalidate();
+    const it = r.get(survivor.rel);
+    if (!it || !Array.isArray(it.refs)) throw new DupeError(`${ad.app} did not report on the surviving copy; nothing changed`, 409);
+    const isDeleted = (ref) => ref && (ref.deleted === true || ref.deleted === 1 || ref.deleted === '1');
+    const liveRefs = it.refs.filter((ref) => ref && !isDeleted(ref));
+    if (!liveRefs.length) throw new DupeError(`No live ${ad.app} post uses ${survivor.name} any more, so ${m.name} may be the last copy; nothing changed`, 409);
+    if (near) {
+      const aud = liveRefs.every((ref) => ref.audience === 'general') ? 'general'
+        : liveRefs.some((ref) => ref.audience === 'adult') ? 'adult' : 'unknown';
+      const mine = m.audience;
+      if ((mine === 'adult' || mine === 'general') && (aud === 'adult' || aud === 'general') && mine !== aud) {
+        throw new DupeError(`Kept: ${m.name} and the copy that stays are not in the same audience class; a near duplicate is never matched across 18+ and general; nothing changed`, 409);
+      }
     }
   }
 
@@ -1387,7 +1870,7 @@ class DupeService {
         if (m.recommended) continue;
         // Only copies this action moves are counted: a suggested merge or
         // app link is its own confirmed action and is listed apart.
-        if (m.action && m.action !== 'trash' && (m.suggested || m.action === 'delete' || m.action === 'hold')) {
+        if (m.action && m.action !== 'trash' && (m.suggested || m.action === 'delete' || m.action === 'hold' || m.action === 'hold-import')) {
           summary.otherActions++;
         } else if (m.suggested && m.action) {
           summary.files++;
@@ -1444,9 +1927,14 @@ class DupeService {
       const r = this.rootInfo(t.root);
       return {
         id: `a${t.id}`, source: 'app', app: t.app || r.app, name: path.basename(t.rel), rel: t.rel, rootLabel: r.label || t.root,
-        bytes: t.bytes, at: t.at, by: t.by, expiresAt: days ? t.at + days * 86400000 : null, reason: t.reason, kind: t.kind,
-        audience: t.audience || audienceOf(r, null), merged: t.reason !== APP_HOLD_REASON && t.reason !== APP_DELETE_REASON,
-        deletedPost: t.reason === APP_DELETE_REASON, preview: false,
+        // A near entry is never purged by the retention clock (see
+        // purgeAppTrash), so it shows no expiry date.
+        bytes: t.bytes, at: t.at, by: t.by, expiresAt: days && !isNearAppEntry(t) ? t.at + days * 86400000 : null, reason: t.reason, kind: t.kind,
+        audience: t.audience || audienceOf(r, null),
+        merged: t.reason !== APP_HOLD_REASON && t.reason !== APP_DELETE_REASON && !KEEPER_VERIFIED_REASONS.has(t.reason),
+        deletedPost: t.reason === APP_DELETE_REASON || t.reason === APP_NEAR_DELETE_REASON,
+        heldImport: t.reason === APP_IMPORT_HOLD_REASON || t.reason === APP_IMPORT_NEAR_HOLD_REASON,
+        near: isNearAppEntry(t), preview: false,
       };
     });
     return own.concat(apps).sort((a, b) => b.at - a.at);
@@ -1554,7 +2042,9 @@ class DupeService {
     // the copy kept in its place (or another live original with the same
     // bytes) is read back first. The held copy itself never counts.
     if (!await this.verifyAppSurvivor(e)) {
-      throw new DupeError('No other copy of this file could be verified, so it stays in the trash; restore it if you still need it', 409);
+      throw new DupeError(KEEPER_VERIFIED_REASONS.has(e.reason)
+        ? 'The copy kept in its place could not be verified, so it stays in the trash; restore it if you still need it'
+        : 'No other copy of this file could be verified, so it stays in the trash; restore it if you still need it', 409);
     }
     const opId = this.dx.opBegin(ad.id, 'purge', { ref: e.ref }, by, this.now());
     try {
@@ -1572,6 +2062,38 @@ class DupeService {
   // with the same bytes. Import folders and generated files do not count
   // for an original, and a name for the same file does not count either.
   async verifyAppSurvivor(e) {
+    // A near-duplicate post delete and a processed import copy rest on
+    // one named surviving copy: that exact keeper, with the bytes
+    // recorded for it, outside an import folder, not generated, another
+    // file than the held one, and still used by a live post in the app.
+    // Anything else (another copy with the same bytes, a keeper the app
+    // no longer reports a post for, no recorded keeper bytes) does not
+    // count: the entry stays until the keeper verifies or it is restored.
+    if (KEEPER_VERIFIED_REASONS.has(e.reason) || (e.keep_sha256 && e.keep_sha256 !== e.sha256)) {
+      if (!e.keep_root || !e.keep_rel || !e.keep_sha256) return false;
+      if (e.keep_root === e.root && e.keep_rel === e.rel) return false;
+      const info = this.rootInfo(e.keep_root);
+      if (info.import || info.importFor) return false;
+      const cls = classify(info, e.keep_rel);
+      if (cls.cls !== 'media' || cls.webOptimized) return false;
+      const st = await this.verifyCopyFile(e.keep_root, e.keep_rel, e.keep_sha256);
+      if (!st) return false;
+      let entryStat = null;
+      try { entryStat = fs.lstatSync(path.join(e.root, e.rel)); } catch {}
+      if (entryStat && st.dev === entryStat.dev && st.ino === entryStat.ino) return false;
+      const ad = this.adapters.get(e.keep_root) || [...this.adapters.values()].find((a) => a.id === e.adapter);
+      if (!ad || !ad.caps.has('lookup') || typeof ad.lookup !== 'function') return false;
+      let r;
+      try {
+        r = await ad.lookup([e.keep_rel]);
+      } catch {
+        return false;
+      }
+      const it = r && r.get(e.keep_rel);
+      if (!it || !Array.isArray(it.refs)) return false;
+      const isDeleted = (ref) => ref && (ref.deleted === true || ref.deleted === 1 || ref.deleted === '1');
+      return it.refs.some((ref) => ref && !isDeleted(ref));
+    }
     const entryCls = classify(this.rootInfo(e.root), e.rel);
     const entryGenerated = entryCls.cls !== 'media' || entryCls.webOptimized;
     let entryStat = null;
@@ -1625,6 +2147,9 @@ class DupeService {
         const d = this.cfg().trashRetentionDays;
         if (!d) break;
         if (e.at + d * 86400000 > this.now()) continue;
+        // A near entry rests on a different kept file: only the owner
+        // purges it, never the retention clock.
+        if (isNearAppEntry(e)) continue;
         try {
           await this.deleteOne(`a${e.id}`, 'retention');
           n++;

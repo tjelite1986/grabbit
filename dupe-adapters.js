@@ -18,13 +18,29 @@
 //     A file no post uses whose bytes the twin (a file a post uses) has too.
 //     The app checks both, moves `path` into its dedupe trash and answers
 //     { id, uid, bytes }. restore and purge work on it like on a link.
-//   POST /api/dedupe/v1/delete-post { path, sha256, op? }
+//   POST /api/dedupe/v1/delete-post { path, sha256, op?, survivor? }
 //     The app soft-deletes the single-media post that uses the file (a
 //     multi-media post is refused with 409 { error, fix }), after checking
 //     the file still has those bytes. An already soft-deleted post is
 //     adopted into the operation. -> { id, uid?, bytes, postId }, where
 //     id/uid name the held entry restore and purge work on. The file stays
-//     until purge; restore undoes the soft delete.
+//     until purge; restore undoes the soft delete. A near duplicate (the
+//     files are not identical) also names the surviving copy
+//     survivor: { path, sha256 } in the same library: the app verifies that
+//     file, its bytes and a live post using it, stores it on the held
+//     entry, and verifies it again before purge.
+//   POST /api/dedupe/v1/hold-import { path, sha256, survivor, op? }
+//     A copy already processed by the app, left under .processed/ in its
+//     import folder (path is relative to that import folder). The app
+//     verifies the surviving library copy survivor: { path, sha256 } (a
+//     live post uses it) and moves the import copy into its own held
+//     storage. -> { ok, id, uid, bytes, postId: null, state: 'held',
+//     kind: 'import', alreadyGone: false, survivor }. When the import copy
+//     is already gone and the survivor verifies, the answer is
+//     { ok: true, alreadyGone: true, id: null } and nothing is held.
+//     restore moves a held import copy back; purge verifies the survivor
+//     again and unlinks the held copy. An import tombstone does not block
+//     a later re-import of the same file.
 //   POST /api/dedupe/v1/restore { id, uid? } -> puts the original file back
 //     (or undoes a delete-post soft delete).
 //   POST /api/dedupe/v1/purge   { id, uid? } -> deletes the held original
@@ -219,16 +235,38 @@ class AppAdapter {
 
   // Asks the app to soft-delete the post that uses this copy (see the
   // contract above). `op` is Grabbit's key for this call, as for link.
-  async deletePost(rel, sha256, op = null) {
+  // `survivor` ({ rel, sha256 } in the same library) is named for a near
+  // duplicate, whose kept copy is a different file the app must verify.
+  async deletePost(rel, sha256, op = null, survivor = null) {
     if (!this.caps.has('delete')) throw new AdapterError(`${this.app} cannot delete a post from Grabbit`);
     const body = { path: this.appPath(rel), sha256 };
     if (op) body.op = op;
+    if (survivor) body.survivor = { path: this.appPath(survivor.rel), sha256: survivor.sha256 };
     const j = await this.call('POST', 'delete-post', body);
     const postIdOk = (x) => (Number.isSafeInteger(x.postId) && x.postId > 0)
       || (typeof x.postId === 'string' && /^[A-Za-z0-9_-]{1,64}$/.test(x.postId));
     return this.confirm(j, (x) => Number.isSafeInteger(x.id) && x.id > 0
       && Number.isSafeInteger(x.bytes) && x.bytes >= 0 && postIdOk(x)
       && (x.uid == null || /^[A-Za-z0-9_-]{1,64}$/.test(String(x.uid))), 'post delete');
+  }
+
+  // Asks the app to hold a copy it already processed, left under
+  // .processed/ in its import folder (see the contract above). `rel` is
+  // relative to the import folder and goes as it is; the survivor
+  // ({ rel, sha256 }) is a library copy, so its path is an app path.
+  // Grabbit never writes in the import folder itself.
+  async holdImport(rel, sha256, survivor, op = null) {
+    if (!this.caps.has('hold-import')) throw new AdapterError(`${this.app} cannot hold a processed import copy from Grabbit`);
+    const r = String(rel);
+    if (r.includes('\\')) throw new AdapterError(`${this.app} cannot be asked about a file name with a backslash`);
+    const body = { path: r, sha256, survivor: { path: this.appPath(survivor.rel), sha256: survivor.sha256 } };
+    if (op) body.op = op;
+    const j = await this.call('POST', 'hold-import', body);
+    const uidOk = (x) => typeof x.uid === 'string' && /^[A-Za-z0-9_-]{1,64}$/.test(x.uid);
+    return this.confirm(j, (x) => (x.alreadyGone === true && x.id == null)
+      || (x.alreadyGone === false && Number.isSafeInteger(x.id) && x.id > 0
+        && Number.isSafeInteger(x.bytes) && x.bytes >= 0 && x.postId == null
+        && x.state === 'held' && x.kind === 'import' && uidOk(x)), 'processed import hold');
   }
 
   // What became of the link or hold call with key `op`: { found: false } (nothing
@@ -286,10 +324,19 @@ class AppAdapter {
 
 // Why a copy in a library no app adapter covers cannot go, in words the owner
 // can act on.
-function noAdapterReason(root) {
+function noAdapterReason(root, rel = null) {
   if (!root) return { why: 'Unknown folder', fix: null };
   if (root.owner === 'grabbit') return null;
-  if (root.importFor) return { why: `Waiting in ${root.app}'s import folder`, fix: `${root.app} imports it, then the copy here can go.` };
+  if (root.importFor) {
+    const segs = String(rel || '').split(/[\\/]/);
+    if (segs[0] === '.processed' && segs.length > 1) {
+      return {
+        why: `Already processed by ${root.app}: this copy is left in its import folder`,
+        fix: `It can be removed here once a live ${root.app} library copy is kept; Grabbit never writes in the import folder itself.`,
+      };
+    }
+    return { why: `Waiting in ${root.app}'s import folder`, fix: `${root.app} has not imported it yet; leave it there.` };
+  }
   return {
     why: `${root.app || 'This app'} owns this file and has no dedupe operation in Grabbit yet`,
     fix: `Remove it in ${root.app || 'the app'} itself, or mark the group known/OK.`,

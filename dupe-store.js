@@ -152,6 +152,12 @@ const MIGRATIONS = [
   `
   ALTER TABLE dx.trash_meta ADD COLUMN keep_sha256 TEXT;
   `,
+  // The same for a copy an app holds: a near-duplicate post delete and a
+  // processed import copy are kept against a named surviving copy, whose
+  // bytes a permanent delete verifies again before the app is asked to purge.
+  `
+  ALTER TABLE dx.app_trash ADD COLUMN keep_sha256 TEXT;
+  `,
 ];
 
 class DupeStoreError extends Error {}
@@ -357,9 +363,9 @@ function attach(db, file) {
       return out;
     },
     appTrashAdd(t, now = Date.now()) {
-      const r = db.prepare(`INSERT INTO dx.app_trash (adapter, ref, root, rel, sha256, bytes, keep_root, keep_rel, reason, kind, audience, app, by, at)
-        VALUES (@adapter, @ref, @root, @rel, @sha256, @bytes, @keep_root, @keep_rel, @reason, @kind, @audience, @app, @by, @at)`)
-        .run({ keep_root: null, keep_rel: null, reason: null, kind: null, audience: null, app: null, by: null, ...t, ref: String(t.ref), at: now });
+      const r = db.prepare(`INSERT INTO dx.app_trash (adapter, ref, root, rel, sha256, bytes, keep_root, keep_rel, keep_sha256, reason, kind, audience, app, by, at)
+        VALUES (@adapter, @ref, @root, @rel, @sha256, @bytes, @keep_root, @keep_rel, @keep_sha256, @reason, @kind, @audience, @app, @by, @at)`)
+        .run({ keep_root: null, keep_rel: null, keep_sha256: null, reason: null, kind: null, audience: null, app: null, by: null, ...t, ref: String(t.ref), at: now });
       return Number(r.lastInsertRowid);
     },
     appTrashGet: (id) => db.prepare('SELECT * FROM dx.app_trash WHERE id = ?').get(Number(id)),

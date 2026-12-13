@@ -143,12 +143,19 @@ function stubAdapter(o = {}) {
       const n = calls.filter((c) => c[0] === 'hold').length;
       return { id: 200 + n, uid: String(200 + n).padStart(32, '0'), bytes: 1 };
     },
-    async deletePost(rel, sha256, op) {
-      calls.push(['deletePost', rel, sha256]);
+    async deletePost(rel, sha256, op, survivor) {
+      calls.push(survivor ? ['deletePost', rel, sha256, survivor] : ['deletePost', rel, sha256]);
       if (op) ad.ops.push(op);
-      if (o.deletePost) return o.deletePost(rel, sha256);
+      if (o.deletePost) return o.deletePost(rel, sha256, survivor);
       const n = calls.filter((c) => c[0] === 'deletePost').length;
       return { id: 300 + n, uid: `u${300 + n}`, bytes: 1, postId: 900 + n };
+    },
+    async holdImport(rel, sha256, survivor, op) {
+      calls.push(['holdImport', rel, sha256, survivor]);
+      if (op) ad.ops.push(op);
+      if (o.holdImport) return o.holdImport(rel, sha256, survivor);
+      const n = calls.filter((c) => c[0] === 'holdImport').length;
+      return { ok: true, id: 400 + n, uid: `i${400 + n}`, bytes: 1, postId: null, state: 'held', kind: 'import', alreadyGone: false, survivor: { path: survivor.rel, sha256: survivor.sha256 } };
     },
     async restore(id) { calls.push(['restore', id]); return { id: Number(String(id).split(':')[0]) }; },
     async purge(id) { calls.push(['purge', id]); return { id: Number(String(id).split(':')[0]), bytes: 1 }; },
@@ -1660,7 +1667,7 @@ test('a derivative identical to the original is never the exact keeper, and the 
 function egramDeleteSetup(t, o = {}) {
   const adapters = new Map();
   const ctx = setup(t, { adapters });
-  const ad = stubAdapter({ id: 'egram', app: 'egram', caps: ['lookup', 'cache', 'delete'], ...o });
+  const ad = stubAdapter({ id: 'egram', app: 'egram', caps: ['lookup', 'cache', 'delete', 'hold-import'], ...o });
   adapters.set(ctx.lib, ad);
   return { ...ctx, ad };
 }
@@ -1850,4 +1857,369 @@ test('18+ egram posts are deleted explicitly, never merged into a general copy',
   const r = await ctx.svc.act(g.key, 'delete', { by: 'owner' });
   assert.equal(r.done.length, 1);
   assert.deepEqual(changes(ad), [['deletePost', 'adult.jpg', sha('mixed audience bytes')]]);
+});
+
+// --- near duplicates and processed import copies ------------------------------
+// A near match is a different file: an app post (or a processed import
+// copy) goes only through Keep selected, one at a time, with the surviving
+// library copy explicitly kept and verified on both sides.
+
+const similarGroup = (svc, tab = 'photos') => svc.list({ tab, status: 'all', adult: 'show', limit: 200 }).items[0];
+const byRel = (g) => Object.fromEntries(g.members.map((m) => [m.rel, m]));
+
+test('a near egram copy is offered as a post delete against a different kept file, journaled, restorable and purge-guarded', async (t) => {
+  const state = { survivorLive: true };
+  const { lib, svc, scan, dx, ad, s } = egramDeleteSetup(t, {
+    lookup: (rels) => new Map(rels.map((r) => [r, {
+      path: r, role: 'media',
+      refs: r === 'keep.jpg' && !state.survivorLive ? [] : [{ type: 'post', id: 1, audience: 'general' }],
+    }])),
+  });
+  write(path.join(lib, 'keep.jpg'), 'near picture two', 1000);
+  write(path.join(lib, 'extra.jpg'), 'near picture one', 2000);
+  await scan();
+  dx.replaceGroups('photo', [{ match: 'near', score: 0.97, members: [{ sha256: sha('near picture one'), score: 1 }, { sha256: sha('near picture two'), score: 0.97 }] }]);
+  svc.invalidate();
+  await svc.refreshAppRefs();
+  assert.ok(ad.calls.some((c) => c[0] === 'lookup' && c[1].includes('extra.jpg')), 'similar members are asked about, bounded');
+  const g = similarGroup(svc);
+  const m = byName(g);
+  assert.equal(m['extra.jpg'].action, 'delete');
+  assert.equal(m['extra.jpg'].state, 'delete');
+  assert.equal(m['extra.jpg'].suggested, false, 'a near delete is never suggested');
+  assert.equal(m['extra.jpg'].deleteTo, m['keep.jpg'].id);
+  assert.match(m['extra.jpg'].why, /not identical; the kept copy \(keep\.jpg\) is a different file/);
+  assert.equal(m['keep.jpg'].action, 'delete', 'the recommended copy can go when the other is kept instead');
+  // Standalone and batch actions never take a near copy.
+  await assert.rejects(svc.act(g.key, 'delete'), /never removed for you/);
+  await assert.rejects(svc.act(g.key, 'trash_extras'), /never removed for you/);
+  const dry = await svc.batch({ keys: [g.key], action: 'trash_extras', dryRun: true });
+  assert.equal(dry.similarSkipped, 1);
+  const batch = await svc.batch({ keys: [g.key], action: 'trash_extras', dryRun: false, expect: { files: 0 } });
+  assert.equal(batch.done, 0);
+  assert.deepEqual(changes(ad), []);
+  const guard = guardWrites(t, [lib]);
+  const r = await svc.act(g.key, 'keep_selected', { keep: [m['keep.jpg'].id], by: 'owner' });
+  assert.equal(r.done.length, 1);
+  assert.equal(r.done[0].deletedPost, true);
+  assert.equal(r.done[0].near, true);
+  assert.deepEqual(changes(ad), [['deletePost', 'extra.jpg', sha('near picture one'), { rel: 'keep.jpg', sha256: sha('near picture two') }]]);
+  const op = dx.opsRecent()[0];
+  assert.deepEqual([op.adapter, op.op, op.state], ['egram', 'delete-post', 'done']);
+  assert.equal(JSON.parse(op.payload).keep_sha256, sha('near picture two'));
+  assert.equal(JSON.parse(op.payload).near, true);
+  const held = dx.appTrashHeld()[0];
+  assert.equal(held.keep_sha256, sha('near picture two'));
+  assert.match(held.reason, /near duplicate, different file kept/);
+  const entry = svc.trashList({ adult: 'show' }).items[0];
+  assert.equal(entry.deletedPost, true);
+  assert.equal(entry.merged, false);
+  assert.equal(entry.near, true);
+  assert.equal(entry.expiresAt, null, 'a near entry has no retention expiry');
+  // Restore is the existing adapter call, unchanged.
+  const rr = await svc.trashRestore([entry.id], 'owner');
+  assert.equal(rr.done.length, 1);
+  assert.deepEqual(changes(ad).at(-1), ['restore', held.ref]);
+  assert.deepEqual(dx.appTrashHeld(), []);
+  // Delete again, then the retention clock must skip the near entry.
+  const r2 = await svc.act(g.key, 'keep_selected', { keep: [m['keep.jpg'].id], by: 'owner' });
+  assert.equal(r2.done.length, 1);
+  const held2 = dx.appTrashHeld()[0];
+  s.raw.prepare('UPDATE dx.app_trash SET at = 0 WHERE id = ?').run(held2.id);
+  assert.equal(await svc.purgeAppTrash(), 0, 'retention never purges a near entry');
+  assert.equal(dx.appTrashHeld().length, 1);
+  guard.undo();
+  assert.deepEqual(guard.offences, [], 'Grabbit wrote nothing in the egram folder');
+  // Purge verifies the named keeper: its bytes, then its live post.
+  const entry2 = svc.trashList({ adult: 'show' }).items[0];
+  write(path.join(lib, 'keep.jpg'), 'tampered keeper', 1000);
+  const refused = await svc.trashDelete([entry2.id], 'owner');
+  assert.equal(refused.done, 0);
+  assert.match(refused.refused[0].error, /copy kept in its place could not be verified/);
+  assert.deepEqual(changes(ad).filter((c) => c[0] === 'purge'), [], 'egram was not asked to purge');
+  write(path.join(lib, 'keep.jpg'), 'near picture two', 1000);
+  state.survivorLive = false;
+  const refused2 = await svc.trashDelete([entry2.id], 'owner');
+  assert.equal(refused2.done, 0, 'no live post on the keeper, no purge');
+  assert.deepEqual(changes(ad).filter((c) => c[0] === 'purge'), []);
+  state.survivorLive = true;
+  const del = await svc.trashDelete([entry2.id], 'owner');
+  assert.equal(del.done, 1);
+  assert.deepEqual(changes(ad).at(-1), ['purge', held2.ref]);
+});
+
+test('two near goers in one Keep selected call refuse everything before anything changes', async (t) => {
+  const { lib, own, svc, scan, dx, ad } = egramDeleteSetup(t);
+  write(path.join(lib, 'a.jpg'), 'near a', 1000);
+  write(path.join(lib, 'b.jpg'), 'near b', 2000);
+  write(path.join(lib, 'c.jpg'), 'near c', 3000);
+  write(path.join(own, 'd.jpg'), 'near d', 4000);
+  await scan();
+  dx.replaceGroups('photo', [{ match: 'similar', score: 0.9, members: ['near a', 'near b', 'near c', 'near d'].map((x) => ({ sha256: sha(x), score: 0.9 })) }]);
+  svc.invalidate();
+  await svc.refreshAppRefs();
+  const g = similarGroup(svc);
+  const m = byName(g);
+  const r = await svc.act(g.key, 'keep_selected', { keep: [m['d.jpg'].id] });
+  assert.deepEqual(r.done, []);
+  assert.equal(r.refused.length, 3);
+  assert.match(r.refused[0].error, /Only one near-duplicate app copy can go at a time/);
+  const r2 = await svc.act(g.key, 'keep_selected', { keep: [m['a.jpg'].id, m['d.jpg'].id] });
+  assert.deepEqual(r2.done, [], 'two near goers refuse even the rest of the call');
+  assert.deepEqual(changes(ad), [], 'nothing was asked of egram');
+});
+
+test('a near delete without the survivor explicitly kept is refused', async (t) => {
+  const { lib, own, svc, scan, dx, ad } = egramDeleteSetup(t, {
+    lookup: (rels) => new Map(rels.map((r) => [r, {
+      path: r, role: 'media',
+      refs: r === 'b.jpg' ? [{ type: 'post', id: 1 }, { type: 'post', id: 2 }] : [{ type: 'post', id: 3 }],
+    }])),
+  });
+  write(path.join(lib, 'a.jpg'), 'solo near a', 1000);
+  write(path.join(lib, 'b.jpg'), 'solo near b', 2000);
+  write(path.join(own, 'd.jpg'), 'solo near d', 3000);
+  await scan();
+  dx.replaceGroups('photo', [{ match: 'near', score: 0.97, members: ['solo near a', 'solo near b', 'solo near d'].map((x) => ({ sha256: sha(x), score: 0.97 })) }]);
+  svc.invalidate();
+  await svc.refreshAppRefs();
+  const g = similarGroup(svc);
+  const m = byName(g);
+  assert.equal(m['a.jpg'].action, 'delete');
+  assert.equal(m['a.jpg'].deleteTo, m['b.jpg'].id);
+  assert.equal(m['b.jpg'].action, null, 'two posts use the survivor, so it has no delete of its own');
+  const r = await svc.act(g.key, 'keep_selected', { keep: [m['d.jpg'].id] });
+  assert.deepEqual(r.done, []);
+  assert.match(r.refused.find((x) => x.name === 'a.jpg').error, /no surviving egram copy is explicitly kept/);
+  assert.deepEqual(changes(ad), []);
+  // Keeping the survivor as well lets the one near copy go.
+  const r2 = await svc.act(g.key, 'keep_selected', { keep: [m['b.jpg'].id, m['d.jpg'].id] });
+  assert.equal(r2.done.length, 1);
+  assert.deepEqual(changes(ad), [['deletePost', 'a.jpg', sha('solo near a'), { rel: 'b.jpg', sha256: sha('solo near b') }]]);
+});
+
+test('a near copy without refs, or across the 18+ line, is never offered', async (t) => {
+  const noRefs = egramDeleteSetup(t, { lookup: () => new Map() });
+  write(path.join(noRefs.lib, 'a.jpg'), 'unanswered a', 1000);
+  write(path.join(noRefs.lib, 'b.jpg'), 'unanswered b', 2000);
+  await noRefs.scan();
+  noRefs.dx.replaceGroups('photo', [{ match: 'near', score: 0.97, members: [{ sha256: sha('unanswered a'), score: 1 }, { sha256: sha('unanswered b'), score: 0.97 }] }]);
+  noRefs.svc.invalidate();
+  await noRefs.svc.refreshAppRefs();
+  const m1 = byName(similarGroup(noRefs.svc));
+  assert.equal(m1['a.jpg'].action, null, 'fail closed without refs');
+  assert.match(m1['b.jpg'].why, /has not said yet which posts use this copy/);
+
+  const aud = { 'a.jpg': 'general', 'b.jpg': 'adult' };
+  const crossed = egramDeleteSetup(t, {
+    lookup: (rels) => new Map(rels.map((r) => [r, { path: r, role: 'media', refs: [{ type: 'post', id: 1, audience: aud[r] }] }])),
+  });
+  write(path.join(crossed.lib, 'a.jpg'), 'crossed a', 1000);
+  write(path.join(crossed.lib, 'b.jpg'), 'crossed b', 2000);
+  await crossed.scan();
+  crossed.dx.replaceGroups('photo', [{ match: 'near', score: 0.97, members: [{ sha256: sha('crossed a'), score: 1 }, { sha256: sha('crossed b'), score: 0.97 }] }]);
+  crossed.svc.invalidate();
+  await crossed.svc.refreshAppRefs();
+  const m2 = byName(similarGroup(crossed.svc));
+  assert.equal(m2['a.jpg'].action, null);
+  assert.equal(m2['b.jpg'].action, null);
+  assert.match(m2['b.jpg'].why, /never matched across 18\+ and general/);
+});
+
+test('a processed import copy with identical library bytes is held by the app; a waiting import copy is untouched', async (t) => {
+  const { imp, lib, own, svc, scan, dx, ad } = egramDeleteSetup(t);
+  const body = 'processed import bytes';
+  write(path.join(lib, 'post.jpg'), body, 1000);
+  write(path.join(imp, '.processed', 'post.jpg'), body, 2000);
+  write(path.join(imp, 'waiting.jpg'), body, 3000);
+  write(path.join(own, 'copy.jpg'), body, 4000);
+  await scan();
+  const g = exactGroup(svc, body);
+  const m = byRel(g);
+  const processed = m[path.join('.processed', 'post.jpg')];
+  assert.equal(processed.action, 'hold-import');
+  assert.equal(processed.state, 'hold-import');
+  assert.equal(processed.suggested, false);
+  assert.equal(processed.holdImportTo, m['post.jpg'].id);
+  assert.match(processed.why, /Already processed by egram: this import copy can be removed here; the same bytes stay/);
+  assert.equal(m['waiting.jpg'].action, null);
+  assert.match(m['waiting.jpg'].why, /Waiting in egram's import folder/);
+  // No standalone or batch path takes it.
+  assert.deepEqual((await svc.act(g.key, 'delete')).done, []);
+  const dry = await svc.batch({ keys: [g.key], action: 'trash_extras', dryRun: true });
+  assert.equal(dry.otherActions, 1, 'the processed import copy is counted apart, never batched');
+  assert.deepEqual(changes(ad), []);
+  const before = { imp: snapshot(imp), lib: snapshot(lib) };
+  const guard = guardWrites(t, [imp, lib]);
+  const r = await svc.act(g.key, 'keep_selected', { keep: [m['post.jpg'].id, m['copy.jpg'].id], by: 'owner' });
+  assert.equal(r.done.length, 1);
+  assert.equal(r.done[0].heldImport, true);
+  assert.deepEqual(r.refused.map((x) => x.name), ['waiting.jpg']);
+  assert.deepEqual(changes(ad), [['holdImport', path.join('.processed', 'post.jpg'), sha(body), { rel: 'post.jpg', sha256: sha(body) }]]);
+  const held = dx.appTrashHeld()[0];
+  assert.equal(held.root, imp);
+  assert.equal(held.keep_sha256, sha(body));
+  assert.match(held.reason, /processed import copy.*identical library copy kept/);
+  const op = dx.opsRecent()[0];
+  assert.deepEqual([op.op, op.state], ['hold-import', 'done']);
+  assert.equal(JSON.parse(op.payload).keep_sha256, sha(body));
+  const entry = svc.trashList({ adult: 'show' }).items[0];
+  assert.equal(entry.heldImport, true);
+  assert.equal(entry.merged, false);
+  // Restore moves it back through the app; Grabbit wrote nothing itself.
+  const rr = await svc.trashRestore([entry.id], 'owner');
+  assert.equal(rr.done.length, 1);
+  assert.deepEqual(changes(ad).at(-1), ['restore', held.ref]);
+  guard.undo();
+  assert.deepEqual(guard.offences, [], 'Grabbit wrote nothing in the import or library folder');
+  assert.deepEqual({ imp: snapshot(imp), lib: snapshot(lib) }, before, 'the waiting copy and everything else stayed');
+  // Hold it again and purge: the keeper is verified first.
+  const r2 = await svc.act(g.key, 'keep_selected', { keep: [m['post.jpg'].id, m['copy.jpg'].id], by: 'owner' });
+  assert.equal(r2.done.length, 1);
+  const entry2 = svc.trashList({ adult: 'show' }).items[0];
+  write(path.join(lib, 'post.jpg'), 'tampered library copy', 1000);
+  const refused = await svc.trashDelete([entry2.id], 'owner');
+  assert.equal(refused.done, 0);
+  assert.deepEqual(changes(ad).filter((c) => c[0] === 'purge'), []);
+  write(path.join(lib, 'post.jpg'), body, 1000);
+  const del = await svc.trashDelete([entry2.id], 'owner');
+  assert.equal(del.done, 1);
+  assert.equal(changes(ad).at(-1)[0], 'purge');
+});
+
+test('a near processed import copy is held against a different library file, one near copy at a time', async (t) => {
+  const state = { survivorLive: true };
+  const { imp, lib, svc, scan, dx, ad, s } = egramDeleteSetup(t, {
+    lookup: (rels) => new Map(rels.map((r) => [r, {
+      path: r, role: 'media',
+      refs: r === 'keep.jpg' && !state.survivorLive ? [] : [{ type: 'post', id: 1, audience: 'general' }],
+    }])),
+  });
+  write(path.join(lib, 'keep.jpg'), 'import near keep', 1000);
+  write(path.join(imp, '.processed', 'near.jpg'), 'import near copy', 2000);
+  write(path.join(lib, 'extra.jpg'), 'import near extra', 3000);
+  await scan();
+  dx.replaceGroups('photo', [{ match: 'near', score: 0.97, members: ['import near keep', 'import near copy', 'import near extra'].map((x) => ({ sha256: sha(x), score: 0.97 })) }]);
+  svc.invalidate();
+  await svc.refreshAppRefs();
+  const g = similarGroup(svc);
+  const m = byName(g);
+  assert.equal(m['near.jpg'].action, 'hold-import');
+  assert.equal(m['near.jpg'].suggested, false);
+  assert.match(m['near.jpg'].why, /Already processed by egram.*not identical; the kept egram library copy \(keep\.jpg\) is a different file/);
+  assert.equal(m['extra.jpg'].action, 'delete');
+  // The import copy and the near post delete together refuse the call.
+  const both = await svc.act(g.key, 'keep_selected', { keep: [m['keep.jpg'].id] });
+  assert.deepEqual(both.done, []);
+  assert.match(both.refused[0].error, /Only one near-duplicate app copy can go at a time/);
+  assert.deepEqual(changes(ad), []);
+  const guard = guardWrites(t, [imp, lib]);
+  const r = await svc.act(g.key, 'keep_selected', { keep: [m['keep.jpg'].id, m['extra.jpg'].id], by: 'owner' });
+  assert.equal(r.done.length, 1);
+  assert.equal(r.done[0].heldImport, true);
+  assert.equal(r.done[0].near, true);
+  assert.deepEqual(changes(ad), [['holdImport', path.join('.processed', 'near.jpg'), sha('import near copy'), { rel: 'keep.jpg', sha256: sha('import near keep') }]]);
+  const held = dx.appTrashHeld()[0];
+  assert.equal(held.keep_sha256, sha('import near keep'));
+  assert.match(held.reason, /near duplicate, different library file kept/);
+  const entry = svc.trashList({ adult: 'show' }).items[0];
+  assert.equal(entry.near, true);
+  assert.equal(entry.expiresAt, null);
+  s.raw.prepare('UPDATE dx.app_trash SET at = 0 WHERE id = ?').run(held.id);
+  assert.equal(await svc.purgeAppTrash(), 0, 'retention never purges a near import entry');
+  guard.undo();
+  assert.deepEqual(guard.offences, []);
+  state.survivorLive = false;
+  const refused = await svc.trashDelete([entry.id], 'owner');
+  assert.equal(refused.done, 0, 'no live post on the keeper, no purge');
+  assert.deepEqual(changes(ad).filter((c) => c[0] === 'purge'), []);
+  state.survivorLive = true;
+  const rr = await svc.trashRestore([entry.id], 'owner');
+  assert.equal(rr.done.length, 1, 'restore still works through the app');
+});
+
+test('an import copy already gone is done without a trash record, and only with a verified survivor', async (t) => {
+  const state = { cLive: true };
+  const { imp, lib, svc, scan, dx, ad } = egramDeleteSetup(t, {
+    lookup: (rels) => new Map(rels.map((r) => [r, {
+      path: r, role: 'media',
+      refs: r === 'c.jpg' && !state.cLive ? [] : [{ type: 'post', id: 1, audience: 'general' }],
+    }])),
+    holdImport: () => ({ ok: true, alreadyGone: true, id: null }),
+  });
+  write(path.join(lib, 'a.jpg'), 'gone import a', 1000);
+  write(path.join(imp, '.processed', 'a.jpg'), 'gone import a', 2000);
+  write(path.join(lib, 'b.jpg'), 'gone import b', 1000);
+  write(path.join(imp, '.processed', 'b.jpg'), 'gone import b', 2000);
+  write(path.join(lib, 'c.jpg'), 'gone import c', 1000);
+  write(path.join(imp, '.processed', 'c.jpg'), 'gone import c', 2000);
+  await scan();
+  // The file is still there when Grabbit verifies it; the app finds it
+  // gone and verifies the survivor itself.
+  const ga = exactGroup(svc, 'gone import a');
+  const ra = await svc.act(ga.key, 'keep_selected', { keep: [byRel(ga)['a.jpg'].id] });
+  assert.equal(ra.done.length, 1);
+  assert.equal(ra.done[0].alreadyGone, true);
+  assert.equal(ra.bytes, 0, 'nothing was freed by this call');
+  assert.deepEqual(dx.appTrashHeld(), [], 'no trash record for a copy nothing holds');
+  assert.deepEqual(dx.opsRecent().map((o) => [o.op, o.state]), [['hold-import', 'done']]);
+  // The file went before Grabbit verified it: still asked, still done.
+  fs.unlinkSync(path.join(imp, '.processed', 'b.jpg'));
+  const gb = exactGroup(svc, 'gone import b');
+  const rb = await svc.act(gb.key, 'keep_selected', { keep: [byRel(gb)['b.jpg'].id] });
+  assert.equal(rb.done.length, 1);
+  assert.equal(rb.done[0].alreadyGone, true);
+  assert.deepEqual(dx.appTrashHeld(), []);
+  assert.equal(changes(ad).filter((c) => c[0] === 'holdImport').length, 2);
+  // Without a verifiable survivor the copy is refused and the app is
+  // never asked to hold it.
+  state.cLive = false;
+  const gc = exactGroup(svc, 'gone import c');
+  const rc = await svc.act(gc.key, 'keep_selected', { keep: [byRel(gc)['c.jpg'].id] });
+  assert.deepEqual(rc.done, []);
+  assert.equal(changes(ad).filter((c) => c[0] === 'holdImport').length, 2, 'egram was not asked without a survivor');
+  assert.ok(fs.existsSync(path.join(imp, '.processed', 'c.jpg')), 'the import copy stayed');
+});
+
+test('a similar group is represented by the library copy, not the processed import copy of the same bytes', async (t) => {
+  const { imp, lib, svc, scan, dx } = egramDeleteSetup(t);
+  write(path.join(imp, '.processed', 'x.jpg'), 'represented x', 1000);
+  write(path.join(lib, 'x.jpg'), 'represented x', 2000);
+  write(path.join(lib, 'y.jpg'), 'represented y', 3000);
+  await scan();
+  dx.replaceGroups('photo', [{ match: 'near', score: 0.97, members: [{ sha256: sha('represented x'), score: 1 }, { sha256: sha('represented y'), score: 0.97 }] }]);
+  svc.invalidate();
+  await svc.refreshAppRefs();
+  const g = similarGroup(svc);
+  assert.equal(g.members.length, 2);
+  const x = g.members.find((m) => m.sha256 === sha('represented x'));
+  assert.equal(x.rel, 'x.jpg');
+  assert.equal(x.rootLabel, 'egram library');
+  assert.equal(x.copies, 2);
+  assert.equal(x.action, 'delete', 'the library copy can stand as survivor or go itself');
+});
+
+test('partial matches and related renditions never offer a near delete', async (t) => {
+  const { lib, svc, scan, dx, ad } = egramDeleteSetup(t);
+  write(path.join(lib, 'source.mp4'), 'partial source', 1000);
+  write(path.join(lib, 'clip.mp4'), 'partial clip', 2000);
+  write(path.join(lib, 'movie.mp4'), 'rendition original', 1000);
+  write(path.join(lib, 'movie.web.mp4'), 'rendition web', 2000);
+  await scan();
+  dx.replaceGroups('video', [
+    { match: 'partial', score: 0.9, members: [{ sha256: sha('partial source'), score: 1 }, { sha256: sha('partial clip'), score: 0.9 }] },
+    { match: 'reencoded', score: 0.9, members: [{ sha256: sha('rendition original'), score: 1 }, { sha256: sha('rendition web'), score: 0.9 }] },
+  ]);
+  svc.invalidate();
+  await svc.refreshAppRefs();
+  const groups = svc.list({ tab: 'videos', status: 'all', adult: 'show', limit: 200 }).items;
+  assert.equal(groups.length, 2);
+  for (const g of groups) {
+    for (const m of g.members) assert.equal(m.action, null, `${g.match} ${m.name} has no action`);
+  }
+  const partial = groups.find((g) => g.match === 'partial');
+  assert.match(partial.members.find((m) => !m.recommended).why, /different videos: nothing to remove/);
+  const rendition = groups.find((g) => g.match === 'reencoded');
+  assert.match(byName(rendition)['movie.web.mp4'].why, /related versions, both stay/);
+  assert.deepEqual(changes(ad), []);
 });

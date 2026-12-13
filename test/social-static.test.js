@@ -432,6 +432,14 @@ test('a destructive dialog focuses Cancel, and Keep selected names the removal',
   const dm = read('hub/dupes/dupes.js');
   assert.match(dm, /danger \? '\.dm-dialog-actions \.btn:first-child'/);
   assert.match(dm, /label: can\.length \? `Remove \$\{plural\(can\.length, 'copy', 'copies'\)\}`/);
+  // The dialog counts app post deletes and processed import copies apart,
+  // names the import copies, and warns that a near kept copy is a
+  // different file, not the same bytes.
+  assert.match(dm, /'copy has its app post deleted', 'copies have their app posts deleted'/);
+  assert.match(dm, /'processed import copy', 'processed import copies'/);
+  assert.match(dm, /imports\.map\(\(m\) => m\.name\)\.join\(', '\)/);
+  assert.match(dm, /These files are not identical: the copy you keep is a different file, not the same bytes/);
+  assert.match(dm, /'hold-import': \{ icon: 'trash', label: 'Processed import copy' \}/);
 });
 
 // Codex r10 (R10-04): the editor loads every stored tag and keeps the stored paragraph.
