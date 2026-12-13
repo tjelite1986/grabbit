@@ -39,7 +39,7 @@ words `not ok` (a known gap prints `not ok ... # TODO`, see below).
 | `guard-storage.test.js` | Corrupt state file kept as `.corrupt-*` byte for byte, restore from the newest usable snapshot with fallback to older ones, D1: no history reconstruction over a damaged registry, empty registry plus log and `/api/health` damage signal, fresh-install seeding, registry write integrity, no temp leftovers, `/api/health` state rows | `CLAUDE.md` "Writing files safely" |
 | `guard-jobs.test.js` | Job success and failure paths, failures never marked downloaded, retry queue with backoff, repeat saves skipped, `MAX_ACTIVE_JOBS` cap and FIFO (slots released one at a time), cancel of a queued job, routing log fields, D4 pinned, Shorts roots opt-in, `ELITE_ENABLED` fallback | `CLAUDE.md` "Downloads and extractors" |
 | `guard-test-isolation.test.js` | Every test that boots `server.js` names its own `DATA_DIR`, `DOWNLOAD_DIR` and `YTDLP_BIN`, and does not spread `process.env`. A text check of the test sources, not proof of isolation | `CLAUDE.md` "Data safety" |
-| `known-gaps.test.js` | Desired behaviour for the open decision D4, marked `todo` (D1, D2 and D3 are closed and pinned by ordinary tests) | `documentation/open-decisions.md` |
+| `known-gaps.test.js` | Desired behaviour for open decisions, marked `todo` (none open: D1-D4 are closed and pinned by ordinary tests) | `documentation/open-decisions.md` |
 
 ## Isolation
 
@@ -78,10 +78,10 @@ in the matching guard file, labelled "D<n> (current behaviour)".
 A gap test reports one of three ways (real output, shortened):
 
 ```text
-not ok 4 - KNOWN GAP D3: route=smart is refused for the internal principal (owner web UI only) # TODO D3 open owner decision
-ok 4 - KNOWN GAP D3: route=smart is refused for the internal principal (owner web UI only) # TODO GAP CLOSED: D3 now behaves as desired; remove this test (see documentation/test-contracts.md)
-not ok 4 - KNOWN GAP D3: route=smart is refused for the internal principal (owner web UI only)
-  error: 'HARNESS: precondition failed: an ordinary internal job start returned 401: ...'
+not ok 4 - KNOWN GAP Dn: <desired behaviour> # TODO Dn open owner decision
+ok 4 - KNOWN GAP Dn: <desired behaviour> # TODO GAP CLOSED: Dn now behaves as desired; remove this test (see documentation/test-contracts.md)
+not ok 4 - KNOWN GAP Dn: <desired behaviour>
+  error: 'HARNESS: precondition failed: ...'
 ```
 
 1. `not ok ... # TODO <Dn> open owner decision`: the gap is open. An

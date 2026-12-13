@@ -8928,8 +8928,9 @@ function pruneJobs() {
   }
 }
 
-function recordJobHistory(meta, params, channelLabel, filename, imported) {
+function recordJobHistory(meta, params, channelLabel, filename, imported, note) {
   recordHistory({
+    ...(note ? { note } : {}),
     creator: meta.creator || null,
     ...(meta.sourceCreator !== undefined && meta.sourceCreator !== meta.creator ? { sourceCreator: meta.sourceCreator } : {}),
     title: meta.title || null,
@@ -9255,6 +9256,10 @@ async function produceEliteVideo(job, meta, params, onProgress) {
   }
   const skipImport = status !== null;
   if (skipImport && !params.device) {
+    // D4: a routing decision (and the job itself) must leave a history row
+    // even when nothing is saved, or routing.jsonl shows a decision the
+    // history does not.
+    recordJobHistory(meta, params, params.channel, outName, false, 'skipped (already present)');
     return finishJob(job, {
       saved: false, channel: params.channel, filename: outName,
       message:
@@ -9313,6 +9318,7 @@ async function produceServerVideo(job, meta, params, onProgress) {
   const already = fs.existsSync(libPath);
   const mime = videoMime(ext);
   if (already && !params.device) {
+    recordJobHistory(meta, params, `server/${shelf}`, outName, false, 'skipped (already present)');
     return finishJob(job, { saved: false, dest: 'server', dir: shelf, filename: outName, message: 'Already in the library.' });
   }
   if (already && params.device) {

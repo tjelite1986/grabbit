@@ -1,6 +1,6 @@
 'use strict';
 // KNOWN GAPS. Each test states the protection we would want for an open owner
-// decision (documentation/open-decisions.md, D4; D1, D2 and D3 are closed) and runs it against the
+// decision (documentation/open-decisions.md; D1-D4 are all closed) and runs it against the
 // current code. Current behaviour is pinned separately by the ordinary tests
 // (guard-storage, guard-url, guard-http, guard-jobs).
 //
@@ -44,38 +44,7 @@ function gap(name, decision, fn) {
   });
 }
 
-gap('every smart routing decision has a matching history row', 'D4', async (t, pre) => {
-  const s = await boot(t, {
-    media: true,
-    seed: (dataDir) => {
-      const profiles = require('../profiles');
-      const store = profiles.create(profiles.emptyStore(), { name: 'Jane Doe', audience: 'general' }, 1).store;
-      fs.writeFileSync(path.join(dataDir, 'profiles.json'), JSON.stringify(store));
-    },
-  });
-  const url = s.fakeUrl('video', 'tiktok', 'Jane Doe', 'gap-d4', '?w=1080&h=1920');
-  // Neither routing.jsonl nor history rows carry a job id today, so each job
-  // is paired with the rows and decisions it added (the delta per job).
-  const rowsFor = async () => (await s.call('/api/history')).body.items.filter((h) => h.sourceUrl === url);
-  const decisionsFor = () => {
-    const f = path.join(s.dataDir, 'routing.jsonl');
-    if (!fs.existsSync(f)) return [];
-    return fs.readFileSync(f, 'utf8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l)).filter((d) => d.sourceUrl === url);
-  };
-  const deltas = [];
-  for (const n of ['first', 'second']) {
-    const [rows0, dec0] = [(await rowsFor()).length, decisionsFor().length];
-    const r = await s.runJob({ url, dest: 'elite', route: 'smart' });
-    pre(r.job && r.job.status === 'done', `${n} job did not finish as done: ${JSON.stringify(r.job || r.started)}`);
-    const d = { job: n, decisions: decisionsFor().length - dec0, rows: (await rowsFor()).length - rows0 };
-    pre(d.decisions === 1, `${n} job logged ${d.decisions} routing decisions, expected 1`);
-    deltas.push(d);
-  }
-  assert.deepEqual(
-    deltas.map((d) => d.rows),
-    [1, 1],
-    `${url}: every smart decision should add one history row; per job: ${JSON.stringify(deltas)}`
-  );
-  const rows = await rowsFor();
-  assert.ok(rows.every((r) => r.route && r.route.route === 'shorts'), `history rows without the route: ${JSON.stringify(rows)}`);
-});
+// No open gaps: D1-D4 are all closed and pinned by ordinary tests
+// (guard-storage/state-file, guard tests for safeFetch, guard-http for
+// route=smart, guard-jobs for the routing/history pairing). Add a gap()
+// test here when a new owner decision opens.

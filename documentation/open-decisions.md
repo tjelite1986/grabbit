@@ -1,4 +1,4 @@
-# Open decisions (D4; D1, D2 and D3 closed)
+# Open decisions (none; D1-D4 closed)
 
 Four pre-existing discrepancies found by the structure audit and re-checked
 against the application code of commit `73547d3`. They are
@@ -10,7 +10,7 @@ so search by symbol.
 | D1 | Registry recovery | Closed: quarantine, restore newest usable snapshot, never write a reconstruction over the damaged original |
 | D2 | Extractor fetches | Closed: every extractor uses `safeFetch()` |
 | D3 | `route=smart` | Closed: owner web UI only; the internal principal is refused |
-| D4 | Routing log | Record a history row for save-only early returns? |
+| D4 | Routing log | Closed: save-only early returns record a history row |
 
 ## D1. Registry rebuilt from capped history after corruption — closed
 
@@ -47,18 +47,13 @@ reach `/api/jobs/start` at all, and the opt-in check in `startJobFromQuery()`
 also refuses `who.kind === 'internal'` outright, so the rule holds even if
 the gate changes. Pinned by `test/guard-http.test.js`.
 
-## D4. Smart Routing decision without a history row
+## D4. Smart Routing decision without a history row — closed
 
-- `smartRoute()` logs the decision to `routing.jsonl` before dispatch
-  (`logRoutingDecision()` call at `server.js:~7882`, invoked from `server.js:~7935`).
-- Save-only early returns in the job path skip `recordJobHistory()`
-  (`server.js:7731`): an already imported or queued Shorts item
-  (`server.js:8014-8023`, returning before the Shorts history call at
-  `server.js:8041`) and an existing server-library file with no device copy
-  (`server.js:8073-8074`; the device case at `:8076-8077` does record
-  history). The log then shows a decision the history does not.
-- Decision for the owner: treat as a separate fix job, and if so decide
-  whether the history row should say "skipped (already present)".
+Closed by the owner's decision: every smart routing decision has a matching
+history row. The save-only early returns (an already imported or queued
+Shorts item, an existing server-library file with no device copy) record a
+history row with `note: "skipped (already present)"` and the route decision,
+exactly like a save that wrote a file. Pinned by `test/guard-jobs.test.js`.
 
 ## Other observations (not D1-D4)
 

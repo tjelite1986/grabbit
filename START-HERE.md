@@ -149,7 +149,7 @@ See `documentation/feature-map.md` for the full table. Short version:
   `sourceUrl`, `site`, `mediaId`, `creator`, `width`, `height`, then the
   decision (`route`, `orientation`, `source`, `sourceClass`, `audience`, `dest`,
   `channel`, `folder`, `reasons`). Sensitive: it holds URLs and creator data.
-  It can show a decision with no matching history row (open decision D4).
+  Every decision has a matching history row, including skipped repeats (D4 closed).
 - **Routes (`route`)**: the outcome of `decideRoute`. `job.route` is a decision
   object (the same fields as above), not a string.
 - **Folders**: directories on disk (`VIDEOS_DIR`, `ADULTS_DIR`, `PHOTOS_DIR`,
@@ -187,7 +187,7 @@ are kept on purpose; installed apps and push notifications still use them.
 - Self-hosted Docker images behind a reverse proxy. A cloud or sandbox session
   has no host, live data, `.env` or container logs. Deliver a branch and say
   how to verify live; do not claim production works.
-- Open owner decisions (D4; D1, D2 and D3 are closed) are listed in `documentation/open-decisions.md`.
+- Owner decisions D1-D4 are all closed; see `documentation/open-decisions.md`.
 - Do not change the Dockerfile, CI, compose files or secrets as a side effect
   of a code or documentation task.
 - `docs/` is local-only and gitignored. `documentation/` is tracked.
@@ -200,7 +200,7 @@ are kept on purpose; installed apps and push notifications still use them.
 | `documentation/feature-map.md` | Feature to file map, tests |
 | `documentation/storage-map.md` | `DATA_DIR` stores, owner, backup, rollback |
 | `documentation/runtime.md` | Node version truth, external tools |
-| `documentation/open-decisions.md` | D1-D4: the closed D1/D2/D3 decisions and the open D4 one |
+| `documentation/open-decisions.md` | D1-D4: all closed, with the decisions recorded |
 | `documentation/music-library-rules.md` | Music and library rules (moved from `CLAUDE.md`) |
 | `documentation/claude-workflow.md` | Token-efficient working method |
 | `documentation/test-contracts.md` | Guard tests: what they protect, how to run them, known gaps |
