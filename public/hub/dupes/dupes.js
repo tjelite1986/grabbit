@@ -99,6 +99,7 @@
       trash: { icon: 'trash', label: 'Safe to Trash' },
       protected: { icon: 'lock', label: 'Protected / In use' },
       orphan: { icon: 'orphan', label: 'Orphan candidate - needs verification' },
+      deleted: { icon: 'trash', label: 'Deleted in the app - purge pending' },
     };
     const copyState = (m) => COPY_STATE[m.state] ? m.state : m.action === 'trash' ? 'trash' : m.action ? 'merge' : 'protected';
 
@@ -630,7 +631,7 @@
                 fill(refsBox, Object.entries(r2.references).map(([id, ref]) => {
                   const m = g.members.find((x) => String(x.id) === id);
                   return h('div', { class: 'small' }, h('b', null, m ? m.name : id), ': ',
-                    ref.error ? ref.error : (ref.refs || []).length ? ref.refs.map((x) => `${x.type} ${x.label || x.id}${x.likes != null ? ` (${x.likes} likes, ${x.comments || 0} comments)` : ''}`).join('; ') : 'not used by any post');
+                    ref.error ? ref.error : (ref.refs || []).length ? ref.refs.map((x) => `${x.type} ${x.label || x.id}${x.deleted ? ' (deleted in the app; the file stays until it is purged)' : ''}${x.likes != null ? ` (${x.likes} likes, ${x.comments || 0} comments)` : ''}`).join('; ') : ref.deleted ? 'deleted in the app; the file stays until it is purged' : 'not used by any post');
                 }));
               } catch (err) { toast(err.message); }
             });

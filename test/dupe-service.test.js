@@ -1542,3 +1542,77 @@ test('two list requests in the same clock tick never share a run: the later one 
   assert.equal(list.items.length, 0, 'B never lists on the answer to A\'s question');
   assert.equal(shown(), 0);
 });
+
+// --- soft-deleted app copies --------------------------------------------------
+// egram's delete is soft: the post is gone, the file stays until egram
+// purges it (Admin > Cleaning). Lookup reports that with a deleted flag.
+
+async function deletedFixture(t, lookup) {
+  const adapters = new Map();
+  const mixedDir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'grabbit-dupesvc-mixed-')));
+  t.after(() => fs.rmSync(mixedDir, { recursive: true, force: true }));
+  const ctx = setup(t, { adapters, extra: [{ path: mixedDir, label: 'egram library', owner: 'app', app: 'egram', mixedAudience: true }] });
+  adapters.set(mixedDir, stubAdapter({ id: 'egram', app: 'egram', caps: ['lookup', 'cache'], lookup }));
+  return { ...ctx, mixedDir };
+}
+const egramRefs = (state) => (rels) => new Map(rels.map((r) => [r, {
+  path: r, role: 'media',
+  refs: [{ type: 'post', id: 7, audience: 'general', ...(state[r] ? { deleted: 1 } : {}) }],
+}]));
+
+test('a group left with one live copy after a soft delete in egram is not shown', async (t) => {
+  const state = { 'gone.jpg': true };
+  const { own, mixedDir, svc, scan } = await deletedFixture(t, egramRefs(state));
+  write(path.join(own, 'a.jpg'), 'resolved bytes', 1000);
+  write(path.join(mixedDir, 'gone.jpg'), 'resolved bytes', 2000);
+  write(path.join(mixedDir, 'live1.jpg'), 'still duplicated', 1000);
+  write(path.join(mixedDir, 'live2.jpg'), 'still duplicated', 2000);
+  write(path.join(mixedDir, 'gone2.jpg'), 'still duplicated', 3000);
+  state['gone2.jpg'] = true;
+  await scan();
+  // Before egram answers, both groups show.
+  assert.ok(exactGroup(svc, 'resolved bytes'));
+  await svc.refreshAppAudience({ fresh: true });
+  assert.equal(exactGroup(svc, 'resolved bytes'), undefined, 'one live copy left: already resolved, only the purge is pending');
+  const g = exactGroup(svc, 'still duplicated');
+  assert.ok(g, 'two live copies still show');
+  const m = byName(g);
+  assert.equal(m['gone2.jpg'].deleted, true);
+  assert.equal(m['gone2.jpg'].state, 'deleted');
+  assert.equal(m['gone2.jpg'].action, null);
+  assert.match(m['gone2.jpg'].why, /Already deleted in egram: the post is gone, but the file stays until egram purges it/);
+  assert.match(m['gone2.jpg'].fix, /Admin > Cleaning/);
+  assert.notEqual(g.keepId, m['gone2.jpg'].id, 'a soft-deleted copy is never the keeper');
+  // Restoring the post in egram brings the resolved group back once the
+  // deleted answer is a minute old and egram is asked again.
+  let clock = Date.now();
+  svc.now = () => clock;
+  state['gone.jpg'] = false;
+  clock += 61 * 1000;
+  await svc.refreshAppAudience({ fresh: true });
+  assert.ok(exactGroup(svc, 'resolved bytes'), 'the restored post is a live duplicate again');
+});
+
+test('a soft-deleted copy is never the keeper, and a live post sharing the file wins over the flag', async (t) => {
+  // Item-level flag, plus a copy one live and one deleted post share.
+  const lookup = (rels) => new Map(rels.map((r) => [r, r === 'shared.jpg'
+    ? { path: r, role: 'media', deleted: 1, refs: [{ type: 'post', id: 1, audience: 'general', deleted: 1 }, { type: 'post', id: 2, audience: 'general' }] }
+    : { path: r, role: 'media', deleted: true, refs: [{ type: 'post', id: 3, audience: 'general', deleted: true }] }]));
+  const { own, mixedDir, svc, scan } = await deletedFixture(t, lookup);
+  // The deleted copy is the oldest, so the plan alone would anchor on it.
+  write(path.join(mixedDir, 'gone.jpg'), 'keeper bytes', 1000);
+  write(path.join(own, 'a.jpg'), 'keeper bytes', 2000);
+  write(path.join(own, 'b.jpg'), 'keeper bytes', 3000);
+  write(path.join(mixedDir, 'shared.jpg'), 'shared bytes', 1000);
+  write(path.join(own, 'c.jpg'), 'shared bytes', 2000);
+  await scan();
+  await svc.refreshAppAudience({ fresh: true });
+  const g = exactGroup(svc, 'keeper bytes');
+  const m = byName(g);
+  assert.equal(m['gone.jpg'].deleted, true);
+  assert.notEqual(g.keepId, m['gone.jpg'].id);
+  assert.equal(m['b.jpg'].action, 'trash', 'the live extra can still go');
+  const shared = exactGroup(svc, 'shared bytes');
+  assert.ok(shared, 'a live post uses the shared file, so the group stands');
+  assert.equal(byName(shared)['shared.jpg'].deleted, false);
+});

@@ -84,9 +84,11 @@ class DupeService {
     this.audRetryAt = new Map(); // root -> time before which a failed app is not asked again
     this.busy = null;
     this.lookupCache = new Map();
-    // Which posts an app that can merge (TikShortis) reported for its copies:
-    // "root\0rel" -> { used, ino, mtime, at }. used = how many posts use the
-    // copy; 0 means none (an orphan candidate). Read by planExact.
+    // Which posts an app reported for its copies: "root\0rel" ->
+    // { used, refs, deleted, ino, mtime, at }. used = how many live posts use
+    // the copy; 0 with refs > 0 and deleted set means every post that used it
+    // is soft-deleted in the app (the file stays until the app purges it).
+    // Read by planExact.
     this.appRefs = new Map();
     this.refsBusy = null;
     this.refsRetryAt = new Map(); // root -> time before which a failed app is not asked again
@@ -355,11 +357,14 @@ class DupeService {
             if (fresh) list.slice(i).forEach(forget);
             break;
           }
+          // The same answer says whether the copy's posts are soft-deleted.
+          if (this.noteRefs(part, r, askedAt)) changed = true;
           for (const m of part) {
             const it = r.get(m.rel);
             if (!it) { if (fresh) forget(m); continue; }
             const refs = Array.isArray(it.refs) ? it.refs : [];
-            const aud = refs.length && refs.every((x) => x && x.audience === 'general') ? 'general' : 'adult';
+            const liveRefs = refs.filter((x) => x && !(x.deleted === true || x.deleted === 1 || x.deleted === '1'));
+            const aud = liveRefs.length && liveRefs.every((x) => x.audience === 'general') ? 'general' : 'adult';
             const k = `${m.root}\0${m.rel}`;
             const was = this.appAud.get(k);
             this.appAud.set(k, { aud, ino: String(m.ino), mtime: m.mtime_ms, at: askedAt, run: run.id });
@@ -385,7 +390,12 @@ class DupeService {
   // mtime, younger than REFS_TTL_MS); null means "not known".
   appRefsFor(row) {
     const c = this.appRefs.get(`${row.root}\0${row.rel}`);
-    return c && c.ino === String(row.ino) && c.mtime === row.mtime_ms && this.now() - c.at < REFS_TTL_MS ? c : null;
+    if (!c || c.ino !== String(row.ino) || c.mtime !== row.mtime_ms) return null;
+    // A soft-deleted answer holds only as long as an audience answer: the
+    // group it suppresses is asked about again after that, so a post the
+    // owner restored in the app brings its group back.
+    const ttl = c.deleted ? AUD_TTL_MS : REFS_TTL_MS;
+    return this.now() - c.at < ttl ? c : null;
   }
 
   // Records a lookup answer for the given copies. A copy the app left out of
@@ -401,8 +411,14 @@ class DupeService {
         if (was) { this.appRefs.delete(k); changed = true; }
         continue;
       }
-      const next = { used: it.refs.length, ino: String(m.ino), mtime: m.mtime_ms, at };
-      if (!was || was.used !== next.used || was.ino !== next.ino || was.mtime !== next.mtime) changed = true;
+      const isDeleted = (x) => x && (x.deleted === true || x.deleted === 1 || x.deleted === '1');
+      const live = it.refs.filter((x) => x && !isDeleted(x)).length;
+      // Deleted means no live post uses the copy and the app says the post
+      // (or every post) that used it is soft-deleted. A live post always
+      // wins over a deleted flag on another post sharing the file.
+      const deleted = live === 0 && (isDeleted(it) || it.refs.length > 0);
+      const next = { used: live, refs: it.refs.length, deleted, ino: String(m.ino), mtime: m.mtime_ms, at };
+      if (!was || was.used !== next.used || was.refs !== next.refs || was.deleted !== next.deleted || was.ino !== next.ino || was.mtime !== next.mtime) changed = true;
       this.appRefs.set(k, next);
     }
     return changed;
@@ -500,6 +516,9 @@ class DupeService {
       derivative: c.cls !== 'media',
       audience: this.audienceFor(r, row),
       audienceUnverified: this.audienceUnverified(r, row),
+      // The app reported every post using this copy soft-deleted: the file
+      // is still there, but no live post stands behind it.
+      deleted: Boolean((this.appRefsFor(row) || {}).deleted),
       adultFolder: Boolean(r.adult),
       link: row.link,
       item_id: row.item_id,
@@ -543,9 +562,16 @@ class DupeService {
     // A copy no post uses is never the one to keep while a copy a post uses
     // is there: merging into it would leave that post on the extra copy.
     if (used(keep) === false) {
-      const alt = members.filter((x) => used(x) === true)
+      const alt = members.filter((x) => used(x) === true && !x.deleted)
         .sort((a, b) => (Number(b.root === keep.root) - Number(a.root === keep.root))
           || (rec.scores.get(b.id).score - rec.scores.get(a.id).score) || (a.mtime_ms - b.mtime_ms))[0];
+      if (alt) keep = alt;
+    }
+    // A soft-deleted copy is never the one to keep while a live copy is
+    // there: keeping it would offer the live copies for removal.
+    if (keep.deleted) {
+      const alt = members.filter((x) => !x.deleted)
+        .sort((a, b) => (rec.scores.get(b.id).score - rec.scores.get(a.id).score) || (a.mtime_ms - b.mtime_ms))[0];
       if (alt) keep = alt;
     }
     for (const m of members) {
@@ -568,6 +594,15 @@ class DupeService {
       }
       if (sharing.length > 1 && sharing.includes(keep.id)) {
         m.why = 'Already stored once: this name and the kept copy are the same file (hard link)';
+        continue;
+      }
+      if (m.deleted) {
+        const app = m.app || m.rootLabel || 'The app';
+        m.state = 'deleted';
+        m.why = `Already deleted in ${app}: the post is gone, but the file stays until ${app} purges it`;
+        m.fix = app === 'egram'
+          ? 'Purge it in egram (Admin > Cleaning) to free the space. Nothing to do here.'
+          : `Purge it in ${app} to free the space. Nothing to do here.`;
         continue;
       }
       if (m.audience === 'adult' && keep.audience !== 'adult' && keep.owner === 'app') {
@@ -732,6 +767,10 @@ class DupeService {
       const members = rows.slice(i, j).map((r) => this.member(r));
       i = j;
       if (members.length < 2) continue;
+      // Copies whose posts are all soft-deleted in their app are already
+      // resolved: only the app's purge frees the file, so a group with
+      // fewer than two live copies is not shown as a duplicate to act on.
+      if (members.filter((m) => !m.deleted).length < 2) continue;
       const sha = members[0].sha256;
       const plan = this.planExact(members);
       const ack = acks.get(sha);
@@ -760,7 +799,10 @@ class DupeService {
           // One file per content: the best-placed copy (Grabbit's own first).
           const fs2 = (bySha.get(sm.sha256) || []).map((r) => this.member(r)).filter((m) => !m.derivative);
           if (!fs2.length) continue;
-          fs2.sort((a, b) => (a.owner === 'grabbit' ? 0 : 1) - (b.owner === 'grabbit' ? 0 : 1) || a.id - b.id);
+          // A live copy stands for the content; content whose copies are
+          // all soft-deleted in their app has no live copy to compare.
+          fs2.sort((a, b) => (a.deleted ? 1 : 0) - (b.deleted ? 1 : 0) || (a.owner === 'grabbit' ? 0 : 1) - (b.owner === 'grabbit' ? 0 : 1) || a.id - b.id);
+          if (fs2[0].deleted) continue;
           const m = fs2[0];
           m.similarity = sm.score;
           m.distance = sm.distance;
@@ -882,7 +924,7 @@ class DupeService {
       members: g.members.map((m) => ({
         id: m.id, sha256: m.sha256, name: m.name, rel: m.rel, rootLabel: m.rootLabel, app: m.app, owner: m.owner,
         bytes: m.bytes, mtime_ms: m.mtime_ms, kind: m.kind, what: m.what, derivative: m.derivative, webOptimized: m.webOptimized,
-        audience: m.audience, adultFolder: m.adultFolder,
+        audience: m.audience, adultFolder: m.adultFolder, deleted: Boolean(m.deleted),
         // A preview of an 18+ file is offered only when the owner chose to see 18+.
         preview: m.audience === 'adult' && adult === 'hide' ? false : ['image', 'video', 'audio'].includes(m.kind),
         item: m.audience === 'adult' && adult === 'hide' ? null : m.item,
@@ -1514,7 +1556,7 @@ class DupeService {
       try {
         const askedAt = this.now();
         const r = await ad.lookup(members.map((m) => m.rel));
-        if (this.refsAdapter(members[0].root) && this.noteRefs(members, r, askedAt)) this.invalidate();
+        if (this.noteRefs(members, r, askedAt)) this.invalidate();
         // A copy the app left out of its answer is unknown, not unused.
         for (const m of members) out[m.id] = { app: ad.app, ...(r.get(m.rel) || { error: `${ad.app} did not report on this copy` }) };
       } catch (e) {
