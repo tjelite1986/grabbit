@@ -74,6 +74,8 @@ const { ModelManager: DupeModels } = require('./dupe-ai');
 const { AppAdapter, readToken: readDedupeToken } = require('./dupe-adapters');
 const { DupeService } = require('./dupe-service');
 const dupeRoutes = require('./dupe-routes');
+const stateFile = require('./state-file');
+const { writeJsonAtomic } = stateFile;
 
 const PORT = process.env.PORT || 3000;
 const YTDLP = process.env.YTDLP_BIN || 'yt-dlp';
@@ -509,7 +511,9 @@ function logRoutingDecision(entry) {
 
 // ---------------------------------------------------------------------------
 // State files. Everything Grabbit remembers between restarts is a JSON file in
-// DATA_DIR, rewritten whole every time it changes. Two rules keep that safe:
+// DATA_DIR, rewritten whole every time it changes (the downloaded registry
+// journals its marks and compacts instead; see below). The writing rules live
+// in state-file.js; in short:
 //
 //  1. Write through a sibling temp file and rename. A plain writeFileSync
 //     truncates the real file before it writes, so a crash, a `docker kill` or
@@ -551,84 +555,15 @@ const STATE_FILES = [
   'ads-seal-key.json',
 ];
 
-// `mode` (optional) is the file mode for a new file, e.g. 0o600 for a key.
-function writeJsonAtomic(file, value, mode) {
-  const tmp = `${file}.tmp-${process.pid}`;
-  try {
-    const fd = mode === undefined ? fs.openSync(tmp, 'w') : fs.openSync(tmp, 'w', mode);
-    try {
-      fs.writeFileSync(fd, JSON.stringify(value));
-      // rename(2) orders the directory entry, not the data behind it. Without
-      // this the file can be in place while its contents are still only in the
-      // page cache — which is exactly the state a power cut turns into zeros.
-      fs.fsyncSync(fd);
-    } finally {
-      fs.closeSync(fd);
-    }
-    fs.renameSync(tmp, file);
-  } catch (e) {
-    try { fs.unlinkSync(tmp); } catch { /* nothing to clean up */ }
-    throw e;
-  }
-}
-
-// The newest daily snapshot of one state file, or null when none exists.
+// The atomic writer, the corrupt-file quarantine and the snapshot restore
+// live in state-file.js, shared with gda.js, posts-publish.js,
+// platform-drop.js and ads-links.js. These two wrappers bind them to this
+// install's snapshot directory; writeJsonAtomic is imported at the top.
 function newestSnapshot(name) {
-  try {
-    const days = fs
-      .readdirSync(STATE_BACKUP_DIR)
-      .filter((d) => /^\d{4}-\d{2}-\d{2}$/.test(d))
-      .sort()
-      .reverse();
-    for (const day of days) {
-      const file = path.join(STATE_BACKUP_DIR, day, name);
-      try {
-        if (fs.statSync(file).size > 0) return file;
-      } catch { /* that day didn't hold this file */ }
-    }
-  } catch { /* no snapshots yet */ }
-  return null;
+  return stateFile.newestSnapshot(STATE_BACKUP_DIR, name);
 }
-
-// Read a state file. A missing file is a fresh install and returns `fallback`
-// silently; a file that exists and does not parse is kept, reported loudly and
-// recovered from a snapshot when possible.
 function readJsonState(file, fallback) {
-  let raw;
-  try {
-    raw = fs.readFileSync(file, 'utf8');
-  } catch {
-    return fallback;
-  }
-  try {
-    return JSON.parse(raw);
-  } catch (e) {
-    const name = path.basename(file);
-    const stamp = new Date().toISOString().replace(/[:.]/g, '-');
-    const kept = `${file}.corrupt-${stamp}`;
-    try {
-      fs.renameSync(file, kept);
-    } catch {
-      // Could not move it aside — leave it alone rather than risk deleting the
-      // only copy. It will be reported again on the next read.
-    }
-    console.error(
-      `${name} did not parse (${e.message}). The damaged file is kept as ${path.basename(kept)}.`
-    );
-    const snap = newestSnapshot(name);
-    if (snap) {
-      try {
-        const restored = JSON.parse(fs.readFileSync(snap, 'utf8'));
-        writeJsonAtomic(file, restored);
-        console.error(`${name} restored from the snapshot of ${path.basename(path.dirname(snap))}.`);
-        return restored;
-      } catch {
-        console.error(`${name}: the newest snapshot is damaged too.`);
-      }
-    }
-    console.error(`${name}: no usable snapshot — starting empty. Repair the kept file by hand to recover it.`);
-    return fallback;
-  }
+  return stateFile.readJsonState(file, fallback, { backupDir: STATE_BACKUP_DIR });
 }
 
 // One snapshot directory per day, so a file damaged today can be recovered from

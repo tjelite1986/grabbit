@@ -111,7 +111,7 @@ See `documentation/feature-map.md` for the full table. Short version:
   every write into an app folder.
 - Tags a source supplied: `source-meta.js`. Owner tags: `item-meta.js` (stored via `item-store.js`).
 - Duplicate Manager: `dupe-*.js`, UI in `public/hub/dupes/`.
-- State file safety: `writeJsonAtomic()`, `readJsonState()`, `STATE_FILES` in `server.js`.
+- State file safety: `writeJsonAtomic()`, `readJsonState()` in `state-file.js`; `STATE_FILES` in `server.js`.
   Per-app API client registry I/O is owned by `gda.js` (with `gda-admin.js`).
 - Audio and music tags: Python with mutagen, called from `server.js`.
 

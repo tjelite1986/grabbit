@@ -18,6 +18,7 @@
 const crypto = require('crypto');
 const fs = require('fs');
 const path = require('path');
+const { writeJsonAtomic } = require('./state-file');
 
 // The audiences a client or a target belongs to. `admin` is the owner's web UI
 // and the shared password; it is never a target audience.
@@ -248,23 +249,10 @@ function createRegistry({ file, sessionSecret, log = console }) {
 
   function save(raw) {
     fs.mkdirSync(path.dirname(file), { recursive: true });
-    // Same rule as writeJsonAtomic in server.js (temp in the same dir, fsync,
-    // rename), with a temp name of its own: the admin CLI writes from another
-    // process while the server may be running.
+    // state-file.js writes it atomically, with a temp name of its own: the
+    // admin CLI writes from another process while the server may be running.
     const tmp = `${file}.tmp-gda-${process.pid}-${Date.now()}`;
-    try {
-      const fd = fs.openSync(tmp, 'w', 0o600);
-      try {
-        fs.writeFileSync(fd, JSON.stringify(raw, null, 2) + '\n');
-        fs.fsyncSync(fd);
-      } finally {
-        fs.closeSync(fd);
-      }
-      fs.renameSync(tmp, file);
-    } catch (e) {
-      try { fs.unlinkSync(tmp); } catch { /* nothing to clean up */ }
-      throw e;
-    }
+    writeJsonAtomic(file, raw, { mode: 0o600, space: 2, trailingNewline: true, tmpPath: tmp });
     cache = null;
   }
 

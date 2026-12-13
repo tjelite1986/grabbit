@@ -25,6 +25,7 @@
 const crypto = require('crypto');
 const fs = require('fs');
 const path = require('path');
+const { quarantineCorrupt } = require('./state-file');
 
 const LOGIN_DAYS = 30;
 const LOGIN_MS = LOGIN_DAYS * 86400000;
@@ -49,8 +50,7 @@ function readOwn(file, log) {
   try {
     return JSON.parse(raw);
   } catch {
-    const kept = `${file}.corrupt-${new Date().toISOString().replace(/[:.]/g, '-')}`;
-    try { fs.renameSync(file, kept); } catch { /* leave it; reported again next read */ }
+    const { kept } = quarantineCorrupt(file);
     log.error(`[ads] ${path.basename(file)} did not parse; kept as ${path.basename(kept)}, starting without it`);
     return null;
   }
