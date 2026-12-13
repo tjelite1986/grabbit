@@ -4348,7 +4348,7 @@
 
         out.push('<div class="hgroup"><h3>State files</h3>');
         for (const f of d.state || []) {
-          if (f.corrupt) { out.push(hrow('bad', f.name, 'does not parse')); continue; }
+          if (f.corrupt) { out.push(hrow('bad', f.name, f.damaged || 'does not parse')); continue; }
           if (f.bytes === null) { out.push(hrow('', f.name, 'not written yet')); continue; }
           const rows = f.rows === null ? '' : f.rows + ' rows · ';
           const snap = f.snapshot ? ' · backup ' + f.snapshot : ' · no backup';

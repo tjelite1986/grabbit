@@ -111,7 +111,7 @@ See `documentation/feature-map.md` for the full table. Short version:
   every write into an app folder.
 - Tags a source supplied: `source-meta.js`. Owner tags: `item-meta.js` (stored via `item-store.js`).
 - Duplicate Manager: `dupe-*.js`, UI in `public/hub/dupes/`.
-- State file safety: `writeJsonAtomic()`, `readJsonState()`, `STATE_FILES` in `server.js`.
+- State file safety: `writeJsonAtomic()`, `readJsonState()` in `state-file.js`; `STATE_FILES` in `server.js`.
   Per-app API client registry I/O is owned by `gda.js` (with `gda-admin.js`).
 - Audio and music tags: Python with mutagen, called from `server.js`.
 
@@ -189,7 +189,7 @@ are kept on purpose; installed apps and push notifications still use them.
 - Self-hosted Docker images behind a reverse proxy. A cloud or sandbox session
   has no host, live data, `.env` or container logs. Deliver a branch and say
   how to verify live; do not claim production works.
-- Open owner decisions (D1-D4) are listed in `documentation/open-decisions.md`.
+- Open owner decisions (D3, D4; D1 and D2 are closed) are listed in `documentation/open-decisions.md`.
 - Do not change the Dockerfile, CI, compose files or secrets as a side effect
   of a code or documentation task.
 - `docs/` is local-only and gitignored. `documentation/` is tracked.
@@ -202,7 +202,7 @@ are kept on purpose; installed apps and push notifications still use them.
 | `documentation/feature-map.md` | Feature to file map, tests |
 | `documentation/storage-map.md` | `DATA_DIR` stores, owner, backup, rollback |
 | `documentation/runtime.md` | Node version truth, external tools |
-| `documentation/open-decisions.md` | D1-D4 and other open owner decisions (not fixes) |
+| `documentation/open-decisions.md` | D1-D4: the closed D1/D2 decisions and the open D3/D4 ones |
 | `documentation/music-library-rules.md` | Music and library rules (moved from `CLAUDE.md`) |
 | `documentation/claude-workflow.md` | Token-efficient working method |
 | `documentation/test-contracts.md` | Guard tests: what they protect, how to run them, known gaps |

@@ -19,6 +19,7 @@
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
+const { writeJsonAtomic } = require('./state-file');
 
 // Extensions a published posts image may have.
 const POSTS_IMAGE_EXT = /^\.(jpe?g|png|webp|gif|avif|heic|heif|bmp|tiff?)$/i;
@@ -93,19 +94,7 @@ const altStem = (stem, id) => `${stem}_${String(id).slice(0, 10)}`;
 // skip dotfiles), fsynced, then renamed over the target.
 function writeSidecar(file, value) {
   const tmp = path.join(path.dirname(file), `.${path.basename(file)}.tmp-${process.pid}-${crypto.randomBytes(4).toString('hex')}`);
-  try {
-    const fd = fs.openSync(tmp, 'w');
-    try {
-      fs.writeFileSync(fd, JSON.stringify(value));
-      fs.fsyncSync(fd);
-    } finally {
-      fs.closeSync(fd);
-    }
-    fs.renameSync(tmp, file);
-  } catch (e) {
-    fs.rmSync(tmp, { force: true });
-    throw e;
-  }
+  writeJsonAtomic(file, value, { tmpPath: tmp });
 }
 
 // One holder at a time per name; the rest wait in order.

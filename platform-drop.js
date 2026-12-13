@@ -15,6 +15,7 @@
 const crypto = require('crypto');
 const fs = require('fs');
 const path = require('path');
+const { writeFileAtomicSync } = require('./state-file');
 
 const CONTRACT_VERSION = 1;
 
@@ -95,14 +96,7 @@ function commitPlatformDrop(dir, buildPath, finalPath, sidecarName, sidecarText)
   fs.renameSync(buildPath, finalPath);
   const tmp = path.join(dir, `.${sidecarName}.tmp-${process.pid}`);
   try {
-    const fd = fs.openSync(tmp, 'w', 0o644);
-    try {
-      fs.writeSync(fd, sidecarText);
-      fs.fsyncSync(fd);
-    } finally {
-      fs.closeSync(fd);
-    }
-    fs.renameSync(tmp, path.join(dir, sidecarName));
+    writeFileAtomicSync(path.join(dir, sidecarName), sidecarText, { mode: 0o644, tmpPath: tmp });
   } catch (e) {
     fs.rmSync(tmp, { force: true });
     // Without its sidecar the clip would sit until the importer's orphan sweep

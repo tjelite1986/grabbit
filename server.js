@@ -74,6 +74,8 @@ const { ModelManager: DupeModels } = require('./dupe-ai');
 const { AppAdapter, readToken: readDedupeToken } = require('./dupe-adapters');
 const { DupeService } = require('./dupe-service');
 const dupeRoutes = require('./dupe-routes');
+const stateFile = require('./state-file');
+const { writeJsonAtomic } = stateFile;
 
 const PORT = process.env.PORT || 3000;
 const YTDLP = process.env.YTDLP_BIN || 'yt-dlp';
@@ -509,7 +511,9 @@ function logRoutingDecision(entry) {
 
 // ---------------------------------------------------------------------------
 // State files. Everything Grabbit remembers between restarts is a JSON file in
-// DATA_DIR, rewritten whole every time it changes. Two rules keep that safe:
+// DATA_DIR, rewritten whole every time it changes (the downloaded registry
+// journals its marks and compacts instead; see below). The writing rules live
+// in state-file.js; in short:
 //
 //  1. Write through a sibling temp file and rename. A plain writeFileSync
 //     truncates the real file before it writes, so a crash, a `docker kill` or
@@ -551,84 +555,15 @@ const STATE_FILES = [
   'ads-seal-key.json',
 ];
 
-// `mode` (optional) is the file mode for a new file, e.g. 0o600 for a key.
-function writeJsonAtomic(file, value, mode) {
-  const tmp = `${file}.tmp-${process.pid}`;
-  try {
-    const fd = mode === undefined ? fs.openSync(tmp, 'w') : fs.openSync(tmp, 'w', mode);
-    try {
-      fs.writeFileSync(fd, JSON.stringify(value));
-      // rename(2) orders the directory entry, not the data behind it. Without
-      // this the file can be in place while its contents are still only in the
-      // page cache — which is exactly the state a power cut turns into zeros.
-      fs.fsyncSync(fd);
-    } finally {
-      fs.closeSync(fd);
-    }
-    fs.renameSync(tmp, file);
-  } catch (e) {
-    try { fs.unlinkSync(tmp); } catch { /* nothing to clean up */ }
-    throw e;
-  }
-}
-
-// The newest daily snapshot of one state file, or null when none exists.
+// The atomic writer, the corrupt-file quarantine and the snapshot restore
+// live in state-file.js, shared with gda.js, posts-publish.js,
+// platform-drop.js and ads-links.js. These two wrappers bind them to this
+// install's snapshot directory; writeJsonAtomic is imported at the top.
 function newestSnapshot(name) {
-  try {
-    const days = fs
-      .readdirSync(STATE_BACKUP_DIR)
-      .filter((d) => /^\d{4}-\d{2}-\d{2}$/.test(d))
-      .sort()
-      .reverse();
-    for (const day of days) {
-      const file = path.join(STATE_BACKUP_DIR, day, name);
-      try {
-        if (fs.statSync(file).size > 0) return file;
-      } catch { /* that day didn't hold this file */ }
-    }
-  } catch { /* no snapshots yet */ }
-  return null;
+  return stateFile.newestSnapshot(STATE_BACKUP_DIR, name);
 }
-
-// Read a state file. A missing file is a fresh install and returns `fallback`
-// silently; a file that exists and does not parse is kept, reported loudly and
-// recovered from a snapshot when possible.
 function readJsonState(file, fallback) {
-  let raw;
-  try {
-    raw = fs.readFileSync(file, 'utf8');
-  } catch {
-    return fallback;
-  }
-  try {
-    return JSON.parse(raw);
-  } catch (e) {
-    const name = path.basename(file);
-    const stamp = new Date().toISOString().replace(/[:.]/g, '-');
-    const kept = `${file}.corrupt-${stamp}`;
-    try {
-      fs.renameSync(file, kept);
-    } catch {
-      // Could not move it aside — leave it alone rather than risk deleting the
-      // only copy. It will be reported again on the next read.
-    }
-    console.error(
-      `${name} did not parse (${e.message}). The damaged file is kept as ${path.basename(kept)}.`
-    );
-    const snap = newestSnapshot(name);
-    if (snap) {
-      try {
-        const restored = JSON.parse(fs.readFileSync(snap, 'utf8'));
-        writeJsonAtomic(file, restored);
-        console.error(`${name} restored from the snapshot of ${path.basename(path.dirname(snap))}.`);
-        return restored;
-      } catch {
-        console.error(`${name}: the newest snapshot is damaged too.`);
-      }
-    }
-    console.error(`${name}: no usable snapshot — starting empty. Repair the kept file by hand to recover it.`);
-    return fallback;
-  }
+  return stateFile.readJsonState(file, fallback, { backupDir: STATE_BACKUP_DIR });
 }
 
 // One snapshot directory per day, so a file damaged today can be recovered from
@@ -636,6 +571,11 @@ function readJsonState(file, fallback) {
 // day that already ran is skipped, so a container recreated hourly costs nothing.
 function snapshotState() {
   if (!STATE_BACKUP_DAYS) return null;
+  // The registry journals its marks between compactions; a snapshot must
+  // hold the whole registry, so load (replaying the journal) and compact
+  // before copying, even if nothing has read the registry yet.
+  readDownloaded();
+  flushDownloaded();
   const day = new Date().toISOString().slice(0, 10);
   const dir = path.join(STATE_BACKUP_DIR, day);
   try {
@@ -734,9 +674,63 @@ function deleteHistory(id) {
 // ---------------------------------------------------------------------------
 // Downloaded registry: which source videos have already been saved, so
 // playlist views can mark them and "download new" skips them. Unlike the
-// history log this is unbounded (it's the source of truth for dedup).
+// history log this is unbounded (it's the source of truth for dedup), so it
+// is not rewritten whole on every mark any more: each mutation is appended
+// to a journal as one fsynced line (the durability the whole-file write
+// gave, at a fixed small cost) and the whole file is compacted when writes
+// coalesce -- 5 s after the first pending mark, at 500 pending, or on an
+// explicit flush (shutdown, a daily snapshot, the job queue draining, a
+// manual mark/unmark). state-file.js states the crash semantics; in short,
+// a mark that returned survives a power cut via journal replay, and a torn
+// final append loses at most that one mark. The journal is not in
+// STATE_FILES: it is transient, and snapshotState() compacts before copying
+// so a snapshot never needs it.
 const DOWNLOADED_FILE = path.join(DATA_DIR, 'downloaded.json');
+const DOWNLOADED_JOURNAL_FILE = path.join(DATA_DIR, 'downloaded.journal.jsonl');
+const REGISTRY_COMPACT_MS = 5000;
+const REGISTRY_COMPACT_MAX = 500;
 let downloadedCache = null;
+// Set when the registry on disk was damaged and no snapshot could restore
+// it (D1): { reason, kept }. Reported in the log and on /api/health (the
+// state row and the registry field) until the owner repairs the kept file
+// and restarts. The server runs on an empty registry meanwhile.
+let registryDamaged = null;
+// True when the damaged original could not be moved or copied aside: it is
+// still at downloaded.json, so compaction must not write over it. Marks
+// keep journaling (durable) and replay at the next boot; only the whole-file
+// compaction is held back.
+let registryWriteBlocked = false;
+// Bumped on every registry mutation; the profile-stats cache keys on it.
+let downloadedVersion = 0;
+const downloadedWriter = stateFile.createCoalescedWriter({
+  delayMs: REGISTRY_COMPACT_MS,
+  maxPending: REGISTRY_COMPACT_MAX,
+  write: () => {
+    if (!downloadedCache || registryWriteBlocked) return;
+    writeJsonAtomic(DOWNLOADED_FILE, downloadedCache);
+    // The rename must be durable before the journal is truncated, or a
+    // power cut could revert the registry and keep the truncation.
+    stateFile.fsyncDirSync(DATA_DIR);
+    stateFile.clearJournalSync(DOWNLOADED_JOURNAL_FILE);
+  },
+  onError: (e) => console.warn('downloaded registry write failed:', e.message),
+});
+function flushDownloaded() {
+  return downloadedWriter.flush();
+}
+// Record one registry mutation durably and arm the compaction. The map in
+// memory is already mutated by the caller; if the journal append itself
+// fails, the compaction still writes the whole map, so the mark is only as
+// exposed as it was when every mark rewrote the file and that write failed.
+function journalDownloaded(record) {
+  downloadedVersion++;
+  try {
+    stateFile.appendJournalSync(DOWNLOADED_JOURNAL_FILE, record);
+  } catch (e) {
+    console.warn('downloaded registry journal write failed:', e.message);
+  }
+  downloadedWriter.note();
+}
 
 // Stable identity for a media URL: YouTube variants (music./www./youtu.be/
 // shorts) collapse to the video id; other URLs drop query/hash noise.
@@ -758,23 +752,93 @@ function mediaKey(url) {
 
 function readDownloaded() {
   if (!downloadedCache) {
-    const stored = readJsonState(DOWNLOADED_FILE, null);
-    if (stored && typeof stored === 'object' && !Array.isArray(stored)) {
-      downloadedCache = stored;
-      return downloadedCache;
+    const isRegistry = (v) => !!v && typeof v === 'object' && !Array.isArray(v);
+    const read = stateFile.readJsonStateDetailed(DOWNLOADED_FILE, null, {
+      backupDir: STATE_BACKUP_DIR,
+      validate: isRegistry,
+    });
+    if (read.status === 'ok' || read.status === 'restored') {
+      downloadedCache = read.value;
+      if (read.status === 'restored' && !read.written) {
+        // Restored in memory only: the damaged original is still in place
+        // and could not be preserved elsewhere, so never write over it.
+        registryWriteBlocked = true;
+        registryDamaged = {
+          reason: 'downloaded.json is damaged and could not be moved aside; the registry was restored from a snapshot in memory only and writes to downloaded.json are held back until it is repaired',
+          kept: path.basename(read.kept),
+        };
+        console.error(`downloaded registry: ${registryDamaged.reason}.`);
+      }
+    } else if (read.status === 'missing') {
+      // A missing registry next to a kept .corrupt copy is not a fresh
+      // install: it is last boot's damage, still unrepaired. Restore from a
+      // snapshot if one has appeared since; otherwise run empty and report,
+      // never seed a degraded history floor over the owner's repair copy.
+      let corruptCopies = [];
+      try {
+        corruptCopies = fs.readdirSync(DATA_DIR).filter((f) => f.startsWith('downloaded.json.corrupt-')).sort();
+      } catch { /* DATA_DIR unreadable: the seed write below will fail too */ }
+      const restored = corruptCopies.length
+        ? stateFile.restoreFromSnapshots(DOWNLOADED_FILE, { backupDir: STATE_BACKUP_DIR, validate: isRegistry })
+        : null;
+      if (restored) {
+        downloadedCache = restored.value;
+      } else if (corruptCopies.length) {
+        downloadedCache = {};
+        registryDamaged = {
+          reason: `downloaded.json is missing next to the kept damaged copy ${corruptCopies[corruptCopies.length - 1]} and no usable snapshot exists; running with an empty registry`,
+          kept: corruptCopies[corruptCopies.length - 1],
+        };
+        console.error(
+          `downloaded registry: ${registryDamaged.reason}. Repair the kept file and rename it back to ` +
+            'downloaded.json (or remove the .corrupt copies for a fresh start), then restart.'
+        );
+      } else {
+        // Fresh install: seed from the history log so a first run still
+        // counts earlier downloads. History is capped at HISTORY_MAX, so
+        // this is a floor, not the real registry.
+        downloadedCache = {};
+        for (const e of readHistory()) {
+          if (e.sourceUrl) downloadedCache[mediaKey(e.sourceUrl)] = { filename: e.filename || null, at: e.time || Date.now() };
+        }
+        try {
+          writeJsonAtomic(DOWNLOADED_FILE, downloadedCache);
+        } catch {
+          /* best effort */
+        }
+      }
+    } else {
+      // 'unrecoverable' or 'unreadable': the damaged bytes are kept (or, when
+      // they could not be moved aside, still in place and write-blocked).
+      // Run empty; never write a history reconstruction over the original.
+      downloadedCache = {};
+      if (read.status === 'unreadable') {
+        console.error(`downloaded.json could not be read (${read.error.message}).`);
+      }
+      if (!read.preserved) registryWriteBlocked = true;
+      registryDamaged = {
+        reason:
+          read.status === 'unreadable'
+            ? 'downloaded.json could not be read and no usable snapshot exists; running with an empty registry'
+            : 'downloaded.json is damaged and no usable snapshot exists; running with an empty registry',
+        kept: read.kept ? path.basename(read.kept) : null,
+      };
+      console.error(
+        `downloaded registry: ${registryDamaged.reason}. Older downloads may look new until ` +
+          `${registryDamaged.kept || 'downloaded.json'} is repaired and Grabbit is restarted.`
+      );
     }
-    // Nothing on disk (or nothing recoverable): seed from the history log so a
-    // first run still counts earlier downloads. History is capped at
-    // HISTORY_MAX, so this is a floor, not the real registry — readJsonState
-    // has already kept any damaged file, which is the copy worth repairing.
-    downloadedCache = {};
-    for (const e of readHistory()) {
-      if (e.sourceUrl) downloadedCache[mediaKey(e.sourceUrl)] = { filename: e.filename || null, at: e.time || Date.now() };
-    }
-    try {
-      writeJsonAtomic(DOWNLOADED_FILE, downloadedCache);
-    } catch {
-      /* best effort */
+    // Marks journaled since the last compaction are newer than any base
+    // above -- the file, a restored snapshot, the fresh-install seed, or the
+    // empty registry after damage -- so replay them over it. Journaled marks
+    // are fsynced facts, not a reconstruction, so replaying them does not
+    // write a degraded registry over the damaged original.
+    const { records, torn } = stateFile.readJournal(DOWNLOADED_JOURNAL_FILE);
+    if (torn) console.warn(`downloaded registry journal: skipped ${torn} torn line(s)`);
+    const applied = stateFile.applyJournalRecords(downloadedCache, records);
+    if (applied) {
+      downloadedVersion++;
+      downloadedWriter.note(applied);
     }
   }
   return downloadedCache;
@@ -803,14 +867,11 @@ function markDownloaded(sourceUrl, filename, site, mediaId, channel, job = null,
   }
   const map = readDownloaded();
   const entry = { filename: filename || null, at: Date.now(), channel: channel || null };
-  map[mediaKey(sourceUrl)] = entry;
+  const set = { [mediaKey(sourceUrl)]: entry };
   const key = idKey(site, mediaId);
-  if (key) map[key] = entry;
-  try {
-    writeJsonAtomic(DOWNLOADED_FILE, map);
-  } catch (e) {
-    console.warn('downloaded registry write failed:', e.message);
-  }
+  if (key) set[key] = entry;
+  Object.assign(map, set);
+  journalDownloaded({ set });
 }
 
 function downloadedEntry(sourceUrl, site, mediaId) {
@@ -2603,7 +2664,21 @@ function saveThumbIndex(now = false) {
     if (thumbIndexTimer.unref) thumbIndexTimer.unref();
   }
 }
-process.on('exit', () => saveThumbIndex(true));
+process.on('exit', () => {
+  saveThumbIndex(true);
+  flushDownloaded();
+});
+// A container stop sends SIGTERM, which does not emit 'exit': without this
+// the journal would still replay at the next boot (nothing is lost), but
+// the registry file and thumb index would be left uncompacted for whoever
+// reads them next. Flush both, then exit as a clean stop.
+for (const signal of ['SIGTERM', 'SIGINT']) {
+  process.on(signal, () => {
+    try { saveThumbIndex(true); } catch { /* exiting anyway */ }
+    try { flushDownloaded(); } catch { /* exiting anyway */ }
+    process.exit(0);
+  });
+}
 // The index key of a picture address: a site URL or Grabbit's own frame id.
 function thumbKeyOf(thumbnail) {
   const s = String(thumbnail || '');
@@ -3721,16 +3796,36 @@ function loadProfilesStore() {
   }
   return profiles.normalizeStore(restored);
 }
+// aliasStats() walks the whole registry, and readProfiles() runs per
+// request, so both the stats and the sync are cached against the versions
+// of their inputs: the registry version (bumped by every journaled mark,
+// unmark and rename) and the profile-store version (bumped by every save).
+// A hit returns the shared stats Map; callers must treat it as read-only,
+// as profiles.view/list already do.
+let profilesVersion = 0;
+let profileStatsCache = null; // { registryVersion, stats }
+let profileSyncCache = null; // { registryVersion, profilesVersion }
 function readProfiles() {
   if (!profilesCache) profilesCache = loadProfilesStore();
-  const stats = profiles.aliasStats(readDownloaded());
-  const synced = profiles.sync(profilesCache, stats, Date.now());
-  if (synced.added) saveProfiles(synced.store);
+  readDownloaded(); // replay/load first, so downloadedVersion is current
+  if (!profileStatsCache || profileStatsCache.registryVersion !== downloadedVersion) {
+    profileStatsCache = { registryVersion: downloadedVersion, stats: profiles.aliasStats(readDownloaded()) };
+  }
+  const stats = profileStatsCache.stats;
+  const syncedAlready = profileSyncCache
+    && profileSyncCache.registryVersion === downloadedVersion
+    && profileSyncCache.profilesVersion === profilesVersion;
+  if (!syncedAlready) {
+    const synced = profiles.sync(profilesCache, stats, Date.now());
+    if (synced.added) saveProfiles(synced.store);
+    profileSyncCache = { registryVersion: downloadedVersion, profilesVersion };
+  }
   return { store: profilesCache, stats };
 }
 function saveProfiles(store) {
   writeJsonAtomic(PROFILES_FILE, store);
   profilesCache = store;
+  profilesVersion++;
   scheduleAudienceChanged();
 }
 // Batches the re-send that follows a classification change (H97, H99). It
@@ -7766,6 +7861,7 @@ app.post('/api/downloaded/mark', (req, res) => {
   const url = req.query.url;
   if (!validUrl(url)) return res.status(400).json({ ok: false, error: 'Invalid URL' });
   markDownloaded(url, null);
+  flushDownloaded();
   res.json({ ok: true });
 });
 
@@ -7774,12 +7870,10 @@ app.post('/api/downloaded/unmark', (req, res) => {
   const url = req.query.url;
   if (!validUrl(url)) return res.status(400).json({ ok: false, error: 'Invalid URL' });
   const map = readDownloaded();
-  delete map[mediaKey(url)];
-  try {
-    writeJsonAtomic(DOWNLOADED_FILE, map);
-  } catch (e) {
-    console.warn('downloaded registry write failed:', e.message);
-  }
+  const key = mediaKey(url);
+  delete map[key];
+  journalDownloaded({ del: [key] });
+  flushDownloaded();
   res.json({ ok: true });
 });
 
@@ -8160,19 +8254,16 @@ app.post('/api/music/edit', express.json(), async (req, res) => {
     // The downloaded registry shows the file name it saved; keep it truthful
     // so a later scan can still tie this file back to its source url.
     const map = readDownloaded();
-    let touched = false;
-    for (const v of Object.values(map)) {
+    const set = {};
+    for (const [k, v] of Object.entries(map)) {
       if (v && v.filename === row.filename) {
         v.filename = target.filename;
-        touched = true;
+        set[k] = v;
       }
     }
-    if (touched) {
-      try {
-        writeJsonAtomic(DOWNLOADED_FILE, map);
-      } catch (e) {
-        console.warn('downloaded registry write failed:', e.message);
-      }
+    if (Object.keys(set).length) {
+      journalDownloaded({ set });
+      flushDownloaded();
     }
   }
 
@@ -10028,6 +10119,7 @@ async function runRetryCycle() {
     }
   } finally {
     retryRunning = false;
+    flushDownloaded();
   }
 }
 setInterval(runRetryCycle, 5 * 60 * 1000).unref();
@@ -10140,6 +10232,8 @@ function scheduleJob(job, params) {
         activeJobs--;
         const next = pendingJobs.shift();
         if (next) next();
+        // The batch is done: compact the registry marks it journaled.
+        else if (!activeJobs) flushDownloaded();
       });
   };
   if (activeJobs < MAX_ACTIVE_JOBS) run();
@@ -10364,6 +10458,7 @@ function stateRows(name, value) {
 // mtime+size: an unchanged file answers from memory, a changed one re-parses.
 const stateHealthCache = new Map();
 function stateHealth() {
+  readDownloaded(); // so registry damage is known even if nothing read it yet
   return STATE_FILES.map((name) => {
     const file = path.join(DATA_DIR, name);
     const row = { name, bytes: null, rows: null, updatedAt: null, snapshot: null, corrupt: false };
@@ -10388,6 +10483,10 @@ function stateHealth() {
     } catch { /* never written yet */ }
     const snap = newestSnapshot(name);
     if (snap) row.snapshot = path.basename(path.dirname(snap));
+    if (name === 'downloaded.json' && registryDamaged) {
+      row.corrupt = true;
+      row.damaged = registryDamaged.reason;
+    }
     return row;
   });
 }
@@ -10457,6 +10556,7 @@ app.get('/api/health', async (_req, res) => {
       dirHealth('data', DATA_DIR, true),
     ]),
     state: stateHealth(),
+    registry: { damaged: registryDamaged },
     items: ITEM_STORE
       ? { ok: true, file: path.basename(ITEMS_DB_FILE), schema: ITEM_STORE.SCHEMA_VERSION, ...ITEM_STORE.counts() }
       : { ok: false, file: path.basename(ITEMS_DB_FILE), error: ITEM_STORE_ERROR },

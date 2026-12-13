@@ -6,11 +6,11 @@
 // restored from a snapshot; never write a degraded reconstruction back over
 // the original.
 //
-// D1 is an open owner decision: with no usable snapshot the registry is
-// rebuilt from history.json and written. The tests below pin TODAY's
-// behaviour (so a change is deliberate) and check the one protection that
-// holds now: the damaged original survives, byte for byte, as `.corrupt-*`.
-// The desired behaviour is in test/known-gaps.test.js.
+// D1 is decided and pinned below: a damaged registry is quarantined and
+// restored from the newest usable snapshot, falling back to older ones;
+// with no usable snapshot the damaged bytes stay kept, no history
+// reconstruction is written over them, the damage is reported in the log
+// and on /api/health, and the server runs with an empty registry.
 //
 // The server reads downloaded.json at boot (item store import), so recovery
 // has already run when boot() returns. Every DATA_DIR is a temp directory.
@@ -66,7 +66,7 @@ test('a corrupt registry is quarantined and restored from the newest usable snap
   assert.deepEqual(creators.body.items.map((c) => [c.name, c.files]), [['new', 2]], creators.text);
 });
 
-test('D1 (current behaviour): a damaged newest snapshot is not followed by an older one; the registry is rebuilt from history', async (t) => {
+test('D1: a damaged newest snapshot falls back to an older usable one', async (t) => {
   const s = await boot(t, {
     seed: (d) => {
       write(path.join(d, 'downloaded.json'), CORRUPT);
@@ -75,19 +75,18 @@ test('D1 (current behaviour): a damaged newest snapshot is not followed by an ol
       write(path.join(d, 'history.json'), history([['https://example.com/h/1', 'h1.mp4'], ['https://www.youtube.com/watch?v=abc', 'h2.mp4']]));
     },
   });
-  assert.match(s.logs(), /the newest snapshot is damaged too/);
-  const reg = s.readJson('downloaded.json');
-  assert.deepEqual(Object.keys(reg).sort(), ['example.com/h/1', 'yt:abc']);
-  assert.equal(reg['yt:abc'].filename, 'h2.mp4');
-  assert.equal(reg['id:tiktok:1'], undefined, 'the older valid snapshot is not used today (D1)');
-  // What protects the data today: the original is kept, the snapshots are untouched.
+  assert.match(s.logs(), /snapshot of 2026-11-20 is damaged too/);
+  assert.match(s.logs(), /downloaded\.json restored from the snapshot of 2026-11-19/);
+  assert.deepEqual(s.readJson('downloaded.json'), REG_OLD);
   const kept = corruptCopies(s.dataDir, 'downloaded.json');
   assert.equal(kept.length, 1);
   assert.equal(fs.readFileSync(path.join(s.dataDir, kept[0]), 'utf8'), CORRUPT);
   assert.equal(fs.readFileSync(path.join(s.dataDir, 'backups', '2026-11-20', 'downloaded.json'), 'utf8'), '{broken');
+  const health = await s.call('/api/health');
+  assert.equal(health.body.registry.damaged, null);
 });
 
-test('D1 (current behaviour): no snapshot at all, the registry becomes the history floor; the original is kept', async (t) => {
+test('D1: no usable snapshot, the damaged bytes stay kept, no history floor is written, health reports it', async (t) => {
   const s = await boot(t, {
     seed: (d) => {
       write(path.join(d, 'downloaded.json'), CORRUPT);
@@ -95,10 +94,38 @@ test('D1 (current behaviour): no snapshot at all, the registry becomes the histo
     },
   });
   assert.match(s.logs(), /no usable snapshot/);
-  assert.deepEqual(Object.keys(s.readJson('downloaded.json')).sort(), ['example.com/h/1', 'example.com/h/2']);
+  assert.match(s.logs(), /running with an empty registry/);
+  // No reconstruction under the real name; the original survives byte for byte.
+  assert.equal(fs.existsSync(path.join(s.dataDir, 'downloaded.json')), false);
   const kept = corruptCopies(s.dataDir, 'downloaded.json');
   assert.equal(kept.length, 1);
   assert.equal(fs.readFileSync(path.join(s.dataDir, kept[0]), 'utf8'), CORRUPT);
+  const health = await s.call('/api/health');
+  assert.equal(health.status, 200);
+  assert.match(health.body.registry.damaged.reason, /empty registry/);
+  assert.equal(health.body.registry.damaged.kept, kept[0]);
+  const row = health.body.state.find((x) => x.name === 'downloaded.json');
+  assert.equal(row.corrupt, true);
+  assert.match(row.damaged, /empty registry/);
+  // The server runs on the empty registry: a manual mark lands, and only it
+  // is in the compacted file -- the history floor never appears.
+  const mark = await s.call('/api/downloaded/mark?url=https://example.com/new/1', { method: 'POST' });
+  assert.deepEqual(mark.body, { ok: true });
+  assert.deepEqual(Object.keys(s.readJson('downloaded.json')), ['example.com/new/1']);
+  assert.equal(fs.readFileSync(path.join(s.dataDir, kept[0]), 'utf8'), CORRUPT);
+});
+
+test('D1: a missing registry next to a kept .corrupt copy is unrepaired damage, not a fresh install', async (t) => {
+  const s = await boot(t, {
+    seed: (d) => {
+      write(path.join(d, 'downloaded.json.corrupt-2026-11-20T00-00-00-000Z'), CORRUPT);
+      write(path.join(d, 'history.json'), history([['https://example.com/h/1', 'h1.mp4']]));
+    },
+  });
+  assert.match(s.logs(), /missing next to the kept damaged copy/);
+  assert.equal(fs.existsSync(path.join(s.dataDir, 'downloaded.json')), false);
+  const health = await s.call('/api/health');
+  assert.match(health.body.registry.damaged.reason, /empty registry/);
 });
 
 test('a missing registry is a fresh install: seeded from history, nothing quarantined', async (t) => {
