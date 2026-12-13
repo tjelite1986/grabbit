@@ -29,6 +29,26 @@ function diskParts(id) {
   }
 }
 
+// The stable site id an item names, in full. Extractor titles end in it
+// (the dedup rule), and source URLs carry it: TikTok /video/<id>, Facebook
+// watch/?v=<id> (a long number, never an 11-character prefix of it),
+// YouTube v=/shorts/ (11 characters). The app's own clip record keys on
+// the same id, so this is the exact-match lookup key.
+function sourceIdOf(sourceUrl, title) {
+  const u = String(sourceUrl || '');
+  const m = /\/video\/(\d{10,})/.exec(u)
+    || /facebook\.com\/(?:watch\/?\?v=|[^?#]*\/videos\/(?:[^/?#]+\/)?)(\d{10,})/i.exec(u)
+    || /(?:youtube\.com\/(?:watch\?[^#]*\bv=|shorts\/)|youtu\.be\/)([A-Za-z0-9_-]{11})/i.exec(u)
+    || /\b(\d{10,})\s*$/.exec(String(title || ''));
+  return m ? m[1] : null;
+}
+
+// A title without the trailing stable site id extractor titles carry:
+// the app's caption is the words alone.
+function titleWords(title) {
+  return String(title || '').replace(/\s+\d{10,}\s*$/, '').trim();
+}
+
 function routePlayer(item) {
   const it = item || {};
   if (it.kind !== 'video') return { player: 'media' };
@@ -62,8 +82,12 @@ function playerFields(item) {
   const r = routePlayer(item);
   const out = { player: r.player };
   if (r.href) out.playerHref = r.href;
-  if (r.resolve) out.playerResolve = r.resolve;
+  if (r.resolve) {
+    out.playerResolve = r.resolve;
+    const sid = sourceIdOf(item && item.sourceUrl, item && item.title);
+    if (sid) out.playerSourceId = sid;
+  }
   return out;
 }
 
-module.exports = { routePlayer, playerFields, diskParts };
+module.exports = { routePlayer, playerFields, diskParts, sourceIdOf, titleWords };
