@@ -9,6 +9,7 @@
 // so whole-profile is limited to the clips present in the page.
 
 const { spawn } = require('child_process');
+const { assertPublicUrl } = require('../url-guard');
 
 const UA =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 ' +
@@ -33,13 +34,17 @@ function isProfile(url) {
   }
 }
 
-// Fetch a page through a Chrome-impersonating client to clear the TLS block.
-function impersonateFetch(url) {
+// One request through a Chrome-impersonating client to clear the TLS block.
+// Redirects are NOT followed here: the caller re-checks each hop against the
+// URL guard, the way safeFetch does, so an open redirect on xfree.com cannot
+// steer the server at an internal address. The python side prints the status
+// and Location header on the first two lines, then the body.
+function impersonateOnce(url) {
   return new Promise((resolve, reject) => {
     const code =
       'import sys\nfrom curl_cffi import requests\n' +
-      'r=requests.get(sys.argv[1],impersonate="chrome124",timeout=30)\n' +
-      'sys.stdout.write(r.text)';
+      'r=requests.get(sys.argv[1],impersonate="chrome124",timeout=30,allow_redirects=False)\n' +
+      'sys.stdout.write(str(r.status_code)+"\\n"+r.headers.get("location","")+"\\n"+r.text)';
     const p = spawn(PYTHON, ['-c', code, url]);
     let out = '';
     let err = '';
@@ -47,10 +52,27 @@ function impersonateFetch(url) {
     p.stderr.on('data', (d) => (err += d));
     p.on('error', reject);
     p.on('close', (c) => {
-      if (c === 0 && out) resolve(out);
-      else reject(new Error(err.trim().split('\n').pop() || `impersonate fetch exited ${c}`));
+      if (c !== 0) return reject(new Error(err.trim().split('\n').pop() || `impersonate fetch exited ${c}`));
+      const nl1 = out.indexOf('\n');
+      const nl2 = out.indexOf('\n', nl1 + 1);
+      if (nl1 < 0 || nl2 < 0) return reject(new Error('impersonate fetch returned no status'));
+      resolve({ status: Number(out.slice(0, nl1)), location: out.slice(nl1 + 1, nl2), body: out.slice(nl2 + 1) });
     });
   });
+}
+
+async function impersonateFetch(url) {
+  let current = String(url);
+  for (let hop = 0; ; hop++) {
+    await assertPublicUrl(current);
+    const r = await impersonateOnce(current);
+    if (r.status < 300 || r.status >= 400 || !r.location) {
+      if (r.body) return r.body;
+      throw new Error(`xfree HTTP ${r.status}`);
+    }
+    if (hop >= 5) throw new Error('Too many redirects');
+    current = new URL(r.location, current).toString();
+  }
 }
 
 function decodeEntities(s) {

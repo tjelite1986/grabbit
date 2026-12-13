@@ -1,8 +1,7 @@
 'use strict';
 // Text scan for code that uses the global fetch() directly instead of
-// safeFetch() (url-guard.js). Shared by test/guard-url.test.js (pins the D2
-// list) and test/known-gaps.test.js (D2 desired end state), so both judge the
-// same thing.
+// safeFetch() (url-guard.js). Used by test/guard-url.test.js, which pins
+// the empty list: no extractor may fetch plain.
 //
 // This is a TEXT scan, not a parser. It catches the usual call shapes
 // (`fetch(u)`, `fetch (u)`, `fetch?.(u)`, `fetch.call(...)`,

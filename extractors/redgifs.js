@@ -27,6 +27,7 @@
 // taken, and whatever audio the source has comes with it.
 
 const generic = require('./generic');
+const { safeFetch } = require('../url-guard');
 const { cleanTitle } = require('./util');
 
 const UA =
@@ -45,7 +46,7 @@ const MAX_ITEMS = 2000;
 function fetchT(url, opts = {}, ms = 20000) {
   const ctrl = new AbortController();
   const t = setTimeout(() => ctrl.abort(), ms);
-  return fetch(url, { ...opts, signal: ctrl.signal }).finally(() => clearTimeout(t));
+  return safeFetch(url, { ...opts, signal: ctrl.signal }).finally(() => clearTimeout(t));
 }
 
 // ---------------------------------------------------------------- auth token

@@ -1,4 +1,4 @@
-# Open decisions (D1-D4)
+# Open decisions (D1, D3, D4; D2 closed)
 
 Four pre-existing discrepancies found by the structure audit and re-checked
 against the application code of commit `73547d3`. They are
@@ -8,7 +8,7 @@ so search by symbol.
 | Ref | Area | Short question |
 |-----|------|----------------|
 | D1 | Registry recovery | Refuse to write a rebuilt registry over a damaged one? |
-| D2 | Extractor fetches | Migrate extractors to `safeFetch()` or document the exception? |
+| D2 | Extractor fetches | Closed: every extractor uses `safeFetch()` |
 | D3 | `route=smart` | Exclude the internal principal, or amend the spec? |
 | D4 | Routing log | Record a history row for save-only early returns? |
 
@@ -35,21 +35,12 @@ so search by symbol.
   `readJsonState()` and make `readDownloaded()` refuse to write (and fail
   loudly) in the unrecoverable case?
 
-## D2. Extractors use plain `fetch`, not `safeFetch`
+## D2. Extractors use plain `fetch`, not `safeFetch` — closed
 
-- Eight extractor files call `fetch(`: `erome` (`extractors/erome.js:34`),
-  `imagefap` (`:116`), `nuditok` (`:25`), `onlytik` (`:20`), `reddclips`
-  (`:38`), `redgifs` (`:48`), `tikporn` (`:18`), `xxxfollow` (`:19`). None
-  calls `safeFetch`. Check: `rg -n "\bfetch\(" extractors/` and
-  `rg -n "safeFetch" extractors/` (second command prints nothing).
-- The submitted URL is checked by `assertPublicUrl()` in
-  `extractors/index.js` (`:97`, `:111`), but redirect hops of these fetches are not re-checked
-  the way `safeFetch()` in `url-guard.js` does.
-- `CLAUDE.md` says direct fetches use `safeFetch()`.
-- Decision for the owner: migrate the eight files, or document an exception?
-  Any exception would need its own per-call review; some calls fetch page URLs
-  without an explicit redirect mode (for example `extractors/erome.js:34`,
-  `extractors/imagefap.js:116`).
+Closed by migrating all eight extractors to `safeFetch()`, giving xfree's
+curl_cffi fetch the same manual per-hop redirect check, and running
+`assertPublicUrl()` on `enrichJob`'s pageUrl. A guard test pins the empty
+plain-fetch list, so a new extractor cannot reintroduce it unreviewed.
 
 ## D3. `route=smart` admits the internal principal
 

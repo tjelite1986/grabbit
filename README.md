@@ -506,9 +506,7 @@ same file system. See [storage in the installation guide](documentation/installa
   [architecture guide](documentation/architecture.md#outbound-network-traffic).
 
 **Known limits.** yt-dlp and ffmpeg resolve host names themselves, outside the
-URL guard. Some extractors use a plain fetch without the per-hop redirect
-check, in some cases on the matched URL you submitted (erome albums, for
-example). The duplicate manager does not detect a program that rewrites a
+URL guard. The duplicate manager does not detect a program that rewrites a
 file in place while a cleanup runs. The fsync durability of trash operations
 has not been tested against a power cut. Run Grabbit behind HTTPS when you
 expose it to the internet.

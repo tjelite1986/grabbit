@@ -9,6 +9,7 @@
 const { spawn } = require('child_process');
 const fs = require('fs');
 const os = require('os');
+const { safeFetch } = require('../url-guard');
 
 const GALLERY_DL = process.env.GALLERY_DL_BIN || 'gallery-dl';
 const UA =
@@ -113,7 +114,7 @@ async function galleryPages(url) {
   for (let page = 0; page < 60; page++) {
     let html;
     try {
-      const r = await fetch(`${base}?page=${page}&view=0`, { headers: { 'User-Agent': UA } });
+      const r = await safeFetch(`${base}?page=${page}&view=0`, { headers: { 'User-Agent': UA } });
       if (!r.ok) break;
       html = await r.text();
     } catch {

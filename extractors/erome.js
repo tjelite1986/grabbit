@@ -10,6 +10,7 @@
 // requests without a Referer (videos 403 otherwise), so every job sends one.
 
 const { cleanTitle } = require('./util');
+const { safeFetch } = require('../url-guard');
 
 const UA =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36';
@@ -31,7 +32,7 @@ function isProfile(url) {
 }
 
 async function fetchAlbum(url) {
-  const r = await fetch(url, { headers: { 'User-Agent': UA } });
+  const r = await safeFetch(url, { headers: { 'User-Agent': UA } });
   if (!r.ok) throw new Error(`erome HTTP ${r.status}`);
   return r.text();
 }
