@@ -188,13 +188,17 @@ test('S1 NL over HTTP: grabbit_auth without a login id -> 409, zero upstream cal
   // foreign Origin) and a browser with only the two Adshortis cookies must not
   // touch the link: no upstream call, record kept, Adshortis cookies kept.
   const form = (cookies, extra) => ({ Cookie: cookies.join('; '), 'X-Forwarded-Proto': 'https', 'X-Forwarded-Host': 'grabbit.example.com', 'Content-Type': 'application/x-www-form-urlencoded', ...extra });
+  // Logout revokes the Grabbit session it is handed, so the cases that reach
+  // the handler use a spare login; the boot session must survive to prove
+  // the link is kept.
+  const spare = (await s.login()).cookie;
   for (const [why, headers, status] of [
     // A sibling site is refused outright now (same-site CSRF check on
     // /logout); the others reach the handler but must not touch the link.
     ['sibling site', form([s.headers.Cookie, login, seal], { Origin: 'https://other.example.com', 'Sec-Fetch-Site': 'same-site' }), 403],
     ['no grabbit_auth', form([login, seal], { Origin: OWN, 'Sec-Fetch-Site': 'same-origin' }), 302],
-    ['no Origin', form([s.headers.Cookie, login, seal], {}), 302],
-    ['plain http', { ...form([s.headers.Cookie, login, seal], { Origin: OWN, 'Sec-Fetch-Site': 'same-origin' }), 'X-Forwarded-Proto': 'http' }, 302],
+    ['no Origin', form([spare, login, seal], {}), 302],
+    ['plain http', { ...form([spare, login, seal], { Origin: OWN, 'Sec-Fetch-Site': 'same-origin' }), 'X-Forwarded-Proto': 'http' }, 302],
   ]) {
     const m0 = seen.length;
     const r = await fetch(`${s.base}/logout`, { method: 'POST', headers, redirect: 'manual' });
@@ -214,11 +218,14 @@ test('S1 NL over HTTP: grabbit_auth without a login id -> 409, zero upstream cal
   for (const n of [LOGIN, LINK]) assert.ok(cleared.some((c) => c.startsWith(`${n}=;`) && /Max-Age=0/.test(c)), n);
   await new Promise((r) => setTimeout(r, 100));
   assert.ok(seen.slice(mark).some((x) => x.url === '/api/logout'), 'upstream logout, best effort');
-  // Replay of the old cookies with a valid grabbit_auth: no link, no upstream call.
+  // Replay of the old Adshortis cookies with a valid grabbit_auth: no link,
+  // no upstream call. The boot session itself was revoked by the logout, so
+  // the replay rides a fresh sign-in.
   const after = seen.length;
-  const replay = await s.call('/api/ads/session', { headers: browser(s, [login, seal]) });
+  const fresh = (await s.login()).cookie;
+  const replay = await s.call('/api/ads/session', { headers: { ...browser(s, [login, seal]), Cookie: [fresh, login, seal].join('; ') } });
   assert.deepEqual(replay.body, { ok: true, linked: false, reason: 'login_id_missing' });
-  const relink = await s.call('/api/ads/session', { method: 'POST', headers: browser(s, [login, seal], true), body: JSON.stringify({ username: 'm', password: 'p' }) });
+  const relink = await s.call('/api/ads/session', { method: 'POST', headers: { ...browser(s, [login, seal], true), Cookie: [fresh, login, seal].join('; ') }, body: JSON.stringify({ username: 'm', password: 'p' }) });
   assert.equal(relink.status, 409);
   assert.equal(seen.length, after);
   // The log names no user, password or token.

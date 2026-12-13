@@ -38,13 +38,24 @@ paths inside the container when you run Docker.
 | `GRABBIT_PASSWORD` | **required** | Password for the web interface. The server refuses to start without it, unless `GRABBIT_AUTH_DISABLED=1`. Any non-empty value is accepted, so generate one. |
 | `GRABBIT_AUTH_DISABLED` | off | `1` allows starting with an empty password, which leaves the server open. With a password set, the gate stays on. Use it only on a machine that nobody else can reach. |
 | `GRABBIT_SECRET` | the password | Signs the login cookie. Changing it signs everyone out. |
-| `GRABBIT_INTERNAL_TOKEN` | empty | Shared secret for co-hosted apps. A request skips the password gate only when it sends this value in `X-Grabbit-Token` **and** has no `X-Forwarded-Host` header (so nothing that came through the reverse proxy qualifies). Empty means there is no bypass. The TikShortis and Social & Photos gateways never accept it. |
+| `GRABBIT_INTERNAL_TOKEN` | empty | Shared secret for co-hosted apps. A request counts as internal only when it sends this value in `X-Grabbit-Token` **and** has no `X-Forwarded-Host` header (so nothing that came through the reverse proxy qualifies), and the internal principal reaches only the synchronous download contract, `GET /api/download` and `GET /api/download-all`; everything else answers 403. Empty means there is no bypass. |
 | `GRABBIT_TRUST_PROXY` | empty | Comma-separated value for Express `trust proxy`, for example the address of your reverse proxy. |
 | `ALLOW_PRIVATE_ADDRESSES` | off | `1` lets download URLs point at private addresses. Leave it off unless you download from your own LAN. |
 
 The login cookie is always `Secure`, so sign-in needs HTTPS or
 `http://localhost` (see [Signing in](installation.md#signing-in)). The login
 page, static assets and `GET`/`HEAD /api/health/release` are not gated.
+
+A login session lasts 30 days, enforced by the server (the cookie carries
+its own id and expiry, signed with the `grabbit-auth-v1` salt). Logout
+revokes that one session server-side, so replaying the cookie afterwards is
+refused; other logins keep working. Changing `GRABBIT_PASSWORD` or
+`GRABBIT_SECRET` ends every owner session, and changing an app client's
+password (or revoking the client) ends its sessions. Sender apps that store
+their password and sign in again when a request is refused need no change:
+30 days is the lifetime the cookie already advertised. Cookies issued
+before sessions existed carry no id or expiry and are refused, so each
+browser and sender app signs in once more after that upgrade.
 
 Per-app passwords and tokens (GDA) are managed with `node gda-admin.js`
 (`list`, `add`, `password`, `token`, `revoke-token`, `revoke`, `targets`) and

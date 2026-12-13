@@ -82,6 +82,9 @@ test('a repeat save of the same item is skipped and writes no second file', asyn
   assert.equal(second.job.message, 'Already in the library.');
   assert.equal(media(s.downloads).length, 1, filesUnder(s.downloads).join('\n'));
   assert.equal(s.media.state.requests, requests, 'the repeat must not fetch the file again');
+  const rows = await historyFor(s, url);
+  assert.equal(rows.length, 2, 'the skipped repeat still leaves a history row (D4)');
+  assert.equal(rows[0].note, 'skipped (already present)');
 });
 
 test('concurrency: at most MAX_ACTIVE_JOBS (2) run at once; the queue is FIFO and a queued job can be cancelled', async (t) => {
@@ -129,7 +132,7 @@ test('concurrency: at most MAX_ACTIVE_JOBS (2) run at once; the queue is FIFO an
   assert.equal(media(s.downloads).length, 3);
 });
 
-test('D4 (current behaviour): a smart-routed repeat logs a routing decision but writes no history row', async (t) => {
+test('D4 closed: every smart routing decision has a matching history row', async (t) => {
   const s = await boot(t, { media: true, seed: seedProfiles([{ name: 'Jane Doe', audience: 'general' }]) });
   const url = s.fakeUrl('video', 'tiktok', 'Jane Doe', 'd4', PORTRAIT);
   const first = await s.runJob({ url, dest: 'elite', route: 'smart' });
@@ -142,8 +145,10 @@ test('D4 (current behaviour): a smart-routed repeat logs a routing decision but 
   const decisions = log.filter((l) => l.sourceUrl === url);
   assert.equal(decisions.length, 2, 'every smart decision is logged');
   assert.ok(decisions.every((d) => d.route === 'shorts' && d.at && Array.isArray(d.reasons)));
-  // Today the save-only repeat returns before recordJobHistory(): one row for two decisions.
-  assert.equal((await historyFor(s, url)).length, 1);
+  const rows = await historyFor(s, url);
+  assert.equal(rows.length, 2, 'one history row per routing decision');
+  assert.ok(rows.every((r) => r.route && r.route.route === 'shorts'), JSON.stringify(rows));
+  assert.equal(rows[0].note, 'skipped (already present)');
   assert.equal(media(s.apps.tik).length, 1);
 });
 

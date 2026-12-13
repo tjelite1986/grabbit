@@ -41,6 +41,7 @@ them.
 | `genres.json` | `server.js` | Genre vocabulary |
 | `push-subscriptions.json` | `server.js` | Web Push subscriptions (sensitive) |
 | `gda-clients.json` | `gda.js` (registry read/write), `gda-admin.js` (CLI) | Per-app API clients (sensitive) |
+| `sessions.json` | `sessions.js` | Revoked login session ids with their expiry; not snapshotted, so a restore cannot revive a revoked session |
 | `profiles.json` | `profiles.js`, `server.js` | Creator profiles |
 | `inbox-settings.json` | `server.js`, `inbox.js` | Inbox settings |
 | `thumb-index.json` | `thumb-index.js`, `server.js` | Thumbnail provenance: which entries, jobs, items or previews each cached picture belongs to. `/api/thumb` serves or fetches only an indexed picture, to a view its strictest provenance allows. |

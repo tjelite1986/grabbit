@@ -82,7 +82,7 @@ async function login(base, password = PASSWORD) {
   return (res.headers.getSetCookie() || []).map((v) => v.split(';')[0]).find((v) => /^grabbit_auth=.+/.test(v));
 }
 
-const config = async (base) => (await fetch(`${base}/api/config`, { headers: { 'X-Grabbit-Token': INTERNAL } })).json();
+const config = async (base) => (await fetch(`${base}/api/config`, { headers: { Cookie: await login(base) } })).json();
 
 let native;
 let appPassword;

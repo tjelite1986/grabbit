@@ -22,6 +22,7 @@ const { readBodyCapped } = require('./bounded');
 const { releaseSha } = require('./release');
 const { isRecoverableYoutubeError, isMusicPremiumLock, findFreeAlternate } = require('./premium-fallback');
 const gda = require('./gda');
+const { createSessions } = require('./sessions');
 const platformDrop = require('./platform-drop');
 const hub = require('./hub');
 const playerRouting = require('./player-routing');
@@ -1362,10 +1363,11 @@ if (!GRABBIT_PASSWORD && !AUTH_DISABLED) {
 const INTERNAL_TOKEN = process.env.GRABBIT_INTERNAL_TOKEN || '';
 const AUTH_SECRET = process.env.GRABBIT_SECRET || GRABBIT_PASSWORD || 'grabbit-dev';
 const AUTH_COOKIE = 'grabbit_auth';
-const AUTH_TOKEN = crypto
-  .createHmac('sha256', AUTH_SECRET)
-  .update('grabbit-auth-v1')
-  .digest('hex');
+// Sessions carry their own id and expiry and can be revoked at logout
+// (sessions.js). The revocation list is deliberately not in STATE_FILES: a
+// restored snapshot would bring revoked sessions back, the same reason
+// ads-logins.json is left out.
+const SESSIONS = createSessions({ file: path.join(DATA_DIR, 'sessions.json'), secret: AUTH_SECRET });
 
 function parseCookies(header) {
   const out = {};
@@ -1392,11 +1394,32 @@ function parseCookies(header) {
 // So the bypass now has to be asked for: without GRABBIT_INTERNAL_TOKEN there is
 // no way to tell a neighbouring container from the internet, and therefore no
 // internal traffic either.
+// Constant-time secret comparison. Byte lengths first, like the login
+// compare: timingSafeEqual throws on a length mismatch.
+function safeEqualStr(a, b) {
+  const x = Buffer.from(String(a ?? ''), 'utf8');
+  const y = Buffer.from(String(b ?? ''), 'utf8');
+  return x.length === y.length && x.length > 0 && crypto.timingSafeEqual(x, y);
+}
 const isInternal = (req) =>
   !!INTERNAL_TOKEN &&
   !req.headers['x-forwarded-host'] &&
-  req.headers['x-grabbit-token'] === INTERNAL_TOKEN;
-const isAuthed = (req) => parseCookies(req.headers.cookie)[AUTH_COOKIE] === AUTH_TOKEN;
+  safeEqualStr(req.headers['x-grabbit-token'], INTERNAL_TOKEN);
+const ownerSession = (req) => SESSIONS.verify(parseCookies(req.headers.cookie)[AUTH_COOKIE], 'owner', AUTH_SECRET);
+const isAuthed = (req) => !!ownerSession(req);
+
+// The internal token is a download contract, not an admin session: co-hosted
+// apps call the synchronous save endpoints and nothing else (CLAUDE.md,
+// "Contracts with callers"). Everything else -- the job system, history,
+// config, the gateways -- is the owner's, so a leaked token can queue saves
+// to the destinations the contract already allowed, and no more. Phone apps
+// never present this token: they sign in with a password (shared or their
+// own GDA client password) or a GDA bearer token, and a request through the
+// reverse proxy cannot be internal at all (X-Forwarded-Host is set).
+const INTERNAL_PATHS = new Set(['/api/download', '/api/download-all']);
+function isInternalPath(req) {
+  return req.method === 'GET' && INTERNAL_PATHS.has(req.path.toLowerCase());
+}
 
 // --- GDA v1 app clients (gda.js) --------------------------------------------
 // Apps may sign in with a password of their own (legacy /login, same cookie
@@ -1407,6 +1430,7 @@ const isAuthed = (req) => parseCookies(req.headers.cookie)[AUTH_COOKIE] === AUTH
 const gdaRegistry = gda.createRegistry({
   file: path.join(DATA_DIR, 'gda-clients.json'),
   sessionSecret: AUTH_SECRET,
+  sessions: SESSIONS,
 });
 const gdaIdempotency = gda.createIdempotency();
 
@@ -1655,7 +1679,7 @@ app.post('/login', async (req, res) => {
   // at the shared password and guess without limit.
   if (ok) loginFails.delete(key);
   if (client) console.log(`login: app client ${client.client_id} from ${key}`);
-  res.cookie(AUTH_COOKIE, client ? gdaRegistry.sessionValue(client) : AUTH_TOKEN, {
+  res.cookie(AUTH_COOKIE, client ? gdaRegistry.sessionValue(client) : SESSIONS.issue('owner', AUTH_SECRET), {
     httpOnly: true,
     sameSite: 'lax',
     secure: true,
@@ -1680,14 +1704,27 @@ app.post('/logout', (req, res) => {
   // Before the auth gate, so it needs its own cross-site check: a sibling
   // site's form must not sign the user out or tear down linked sessions.
   if (isCrossSite(req)) return res.status(403).type('text').send('Cross-site request blocked');
+  // Who is signing out, judged before the session is revoked below: after
+  // revocation principalOf() rightly refuses the same cookie.
+  req.principal = principalOf(req);
+  const adsLogin = adsGateway.readCookie(req, adsGateway.LOGIN_COOKIE);
+  const adsRevoke = !ADS_GATEWAY || ADS_GATEWAY.mayRevoke(req);
+  // Revoke the session server-side, not just in this browser: replaying the
+  // cookie after logout is refused. Only a verified session is revoked, so
+  // a forged cookie cannot end someone else's.
+  try {
+    const own = ownerSession(req);
+    const app = own ? null : gdaRegistry.sessionInfo(parseCookies(req.headers.cookie)[AUTH_COOKIE]);
+    const end = own || app;
+    if (end) SESSIONS.revoke(end.sid, end.exp);
+  } catch (e) {
+    console.error(`logout: could not revoke the session (${e.code || e.message})`);
+  }
   res.clearCookie(AUTH_COOKIE);
   // Native Adshortis: the login id and its seal record go first (that alone
   // ends the link), then the upstream session, best effort (G2). Only for the
   // owner's own page over https: this route sits before the auth gate, and a
   // sibling site's form or a signed-out browser must not reach the link.
-  const adsLogin = adsGateway.readCookie(req, adsGateway.LOGIN_COOKIE);
-  req.principal = principalOf(req);
-  const adsRevoke = !ADS_GATEWAY || ADS_GATEWAY.mayRevoke(req);
   if (adsLogin && ADS_GATEWAY && adsRevoke) {
     const cur = ADS_GATEWAY.sealOf(req, adsLogin);
     try {
@@ -1749,6 +1786,10 @@ app.use((req, res, next) => {
   const who = principalOf(req);
   if (who && !who.revoked) {
     req.principal = who;
+    if (who.kind === 'internal') {
+      if (isInternalPath(req)) return next();
+      return res.status(403).json({ ok: false, error: 'Not for internal callers' });
+    }
     if (who.audience === 'admin') return next();
     if (isAppClientPath(req)) {
       gdaRegistry.touch(who.id);
@@ -8904,8 +8945,9 @@ function pruneJobs() {
   }
 }
 
-function recordJobHistory(meta, params, channelLabel, filename, imported) {
+function recordJobHistory(meta, params, channelLabel, filename, imported, note) {
   recordHistory({
+    ...(note ? { note } : {}),
     creator: meta.creator || null,
     ...(meta.sourceCreator !== undefined && meta.sourceCreator !== meta.creator ? { sourceCreator: meta.sourceCreator } : {}),
     title: meta.title || null,
@@ -9231,6 +9273,10 @@ async function produceEliteVideo(job, meta, params, onProgress) {
   }
   const skipImport = status !== null;
   if (skipImport && !params.device) {
+    // D4: a routing decision (and the job itself) must leave a history row
+    // even when nothing is saved, or routing.jsonl shows a decision the
+    // history does not.
+    recordJobHistory(meta, params, params.channel, outName, false, 'skipped (already present)');
     return finishJob(job, {
       saved: false, channel: params.channel, filename: outName,
       message:
@@ -9289,6 +9335,7 @@ async function produceServerVideo(job, meta, params, onProgress) {
   const already = fs.existsSync(libPath);
   const mime = videoMime(ext);
   if (already && !params.device) {
+    recordJobHistory(meta, params, `server/${shelf}`, outName, false, 'skipped (already present)');
     return finishJob(job, { saved: false, dest: 'server', dir: shelf, filename: outName, message: 'Already in the library.' });
   }
   if (already && params.device) {
@@ -9843,7 +9890,7 @@ function startJobFromQuery(query, who, via) {
   if (params.route) {
     // The owner's web UI only: an app names its own target, and a smart route
     // can end in a target the app was never allowed.
-    if (who.audience !== 'admin') return { status: 400, body: { ok: false, error: 'route=smart is only available to the owner.' } };
+    if (who.audience !== 'admin' || who.kind === 'internal') return { status: 400, body: { ok: false, error: 'route=smart is only available to the owner.' } };
     if (params.audio || !['elite', 'server'].includes(params.dest)) {
       return { status: 400, body: { ok: false, error: 'route=smart only routes video saves to Shorts or the server library.' } };
     }

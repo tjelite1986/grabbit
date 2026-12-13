@@ -19,6 +19,7 @@ const crypto = require('crypto');
 const fs = require('fs');
 const path = require('path');
 const { writeJsonAtomic } = require('./state-file');
+const { createSessions, parseSession } = require('./sessions');
 
 // The audiences a client or a target belongs to. `admin` is the owner's web UI
 // and the shared password; it is never a target audience.
@@ -197,7 +198,12 @@ function validateClient(c) {
 // written atomically. It is small and read on every login, so it is cached and
 // re-read when the file changes on disk (the admin CLI writes it from another
 // process).
-function createRegistry({ file, sessionSecret, log = console }) {
+function createRegistry({ file, sessionSecret, sessions, log = console }) {
+  // One revocation store for owner and app sessions; server.js passes its
+  // own so logout can revoke either. Standalone use (tests, admin CLI) gets
+  // a store beside the registry file.
+  const sessionStore =
+    sessions || createSessions({ file: path.join(path.dirname(file), 'sessions.json'), secret: sessionSecret, log });
   let cache = null;
   let cacheMtime = -1;
   const lastSeen = new Map(); // in memory only: one write per request would wear the disk
@@ -270,23 +276,27 @@ function createRegistry({ file, sessionSecret, log = console }) {
     return found;
   }
 
-  // The session cookie of an app client: "gda1.<clientId>.<mac>". The MAC covers
-  // the client's current password hash, so setting a new password ends every
-  // session made with the old one, and revoking the client ends them all.
+  // The session cookie of an app client: a sessions.js value whose key
+  // material is the client's current password hash, so setting a new
+  // password ends every session made with the old one, revoking the client
+  // ends them all, the server enforces the 30-day expiry, and logout
+  // revokes the one session id it was handed.
   function sessionValue(c) {
-    const mac = crypto
-      .createHmac('sha256', sessionSecret)
-      .update(`gda-session-v1|${c.client_id}|${c.secret_hash}`)
-      .digest('hex');
-    return `gda1.${c.client_id}.${mac}`;
+    return sessionStore.issue(c.client_id, c.secret_hash);
+  }
+
+  function sessionInfo(value) {
+    const parsed = parseSession(value);
+    if (!parsed || parsed.subject === 'owner') return null;
+    const c = byId(parsed.subject);
+    if (!c || !c.secret_hash) return null;
+    const s = sessionStore.verify(value, c.client_id, c.secret_hash);
+    return s ? { client: c, sid: s.sid, exp: s.exp } : null;
   }
 
   function clientForSession(value) {
-    const m = /^gda1\.([a-z0-9-]{2,40})\.([0-9a-f]{64})$/.exec(String(value || ''));
-    if (!m) return null;
-    const c = byId(m[1]);
-    if (!c || !c.secret_hash) return null;
-    return safeEqualHex(sessionValue(c), value) ? c : null;
+    const info = sessionInfo(value);
+    return info ? info.client : null;
   }
 
   // Bearer token "gda_<clientId>_<random>". Stored as SHA-256 only.
@@ -384,6 +394,7 @@ function createRegistry({ file, sessionSecret, log = console }) {
     byId,
     clientForPassword,
     sessionValue,
+    sessionInfo,
     clientForSession,
     clientForToken,
     touch,

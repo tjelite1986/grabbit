@@ -102,7 +102,8 @@ test('scope matrix: every client x every target', () => {
         );
     }
   }
-  // The shared password and internal callers keep today's full access.
+  // The shared password keeps full access; the internal principal may save
+  // to any target through the download contract (the gate limits its paths).
   for (const target of Object.keys(gda.TARGETS)) {
     assert.doesNotThrow(() => gda.authorize(gda.LEGACY_SHARED, target, 'job'));
     assert.doesNotThrow(() => gda.authorize(gda.INTERNAL, target, 'job'));

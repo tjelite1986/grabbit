@@ -129,7 +129,7 @@ async function jobsStart(cookie, { dest = 'elite', channel = 'main', folder } = 
 test('shared password: login and job start answer exactly as before', async () => {
   const { status, cookie } = await appLogin(SHARED);
   assert.equal(status, 302);
-  assert.match(cookie, /^grabbit_auth=[0-9a-f]{64}$/, 'shared cookie format changed');
+  assert.match(cookie, /^grabbit_auth=gs1\.owner\.[0-9a-f]{32}\.\d+\.[0-9a-f]{64}$/, 'shared cookie format changed');
   for (const [dest, channel, folder] of [
     ['elite', 'main'],
     ['elite', '18plus'],
@@ -159,18 +159,25 @@ test('wrong password: 401 and no cookie, as before', async () => {
   assert.equal(r.cookie, null);
 });
 
-test('internal callers keep full access', async () => {
+test('internal callers keep the download contract and nothing else', async () => {
+  const hdr = { 'X-Grabbit-Token': 'internal-test-token' };
+  // Admitted to the synchronous contract (400 for the invalid URL comes from
+  // the handler, not the gate).
+  const dl = await fetch(`${base}/api/download?url=notaurl`, { headers: hdr });
+  assert.equal(dl.status, 400);
+  // The job system and the admin API are the owner's.
   const q = new URLSearchParams({ url: 'https://example.com/a', dest: 'elite', channel: '18plus', at: String(FUTURE) });
-  const res = await fetch(`${base}/api/jobs/start?${q}`, { headers: { 'X-Grabbit-Token': 'internal-test-token' } });
-  assert.equal(res.status, 200);
-  assert.match(logs, /gda: client=internal target=adshortis\.inbox/);
+  const res = await fetch(`${base}/api/jobs/start?${q}`, { headers: hdr });
+  assert.equal(res.status, 403);
+  assert.deepEqual(await res.json(), { ok: false, error: 'Not for internal callers' });
+  assert.equal((await fetch(`${base}/api/history`, { headers: hdr })).status, 403);
 });
 
 test('app passwords: same contract on allowed targets', async () => {
   for (const id of ['elitebook', 'elitetok', 'grabbit-send']) {
     const { status, cookie } = await appLogin(pw[id]);
     assert.equal(status, 302, id);
-    assert.match(cookie, new RegExp(`^grabbit_auth=gda1\\.${id}\\.[0-9a-f]{64}$`));
+    assert.match(cookie, new RegExp(`^grabbit_auth=gs1\\.${id}\\.[0-9a-f]{32}\\.\\d+\\.[0-9a-f]{64}$`));
     const r = await jobsStart(cookie, { dest: 'elite', channel: 'main' });
     assert.equal(r.status, 200, id);
     assert.deepEqual(Object.keys(r.body).sort(), ['jobId', 'ok', 'scheduled']);
@@ -329,8 +336,8 @@ test('only the owner can classify on import: no app, not the internal token', as
   const app = await fetch(`${base}/api/jobs/start?${q()}`, { headers: { Cookie: cookie } });
   assert.equal(app.status, 400);
   const internal = await fetch(`${base}/api/jobs/start?${q()}`, { headers: { 'X-Grabbit-Token': 'internal-test-token' } });
-  assert.equal(internal.status, 400);
-  assert.match((await internal.json()).error, /only available to the owner/);
+  assert.equal(internal.status, 403);
+  assert.match((await internal.json()).error, /Not for internal callers/);
 });
 
 test('only the owner can set source rules: no app, not the internal token', async () => {
