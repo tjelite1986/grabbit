@@ -2348,32 +2348,136 @@ class DupeService {
     return best ? { root: best.root, rel: path.relative(best.rr, real), real } : null;
   }
 
+  // The other copies of a prevention match, as members (owner, derivative,
+  // web-optimised, audience, deleted, link), never the new file itself.
+  // filesOfShas orders by mtime/id only; which copy may anchor the action
+  // is decided by the ranks below, never by scan order.
+  preventionOthers(sha, where, st) {
+    return this.filesOfShas([sha]).map((row) => this.member(row))
+      .filter((m) => !(where && m.root === where.root.path && m.rel === where.rel)
+        && !(m.dev === st.dev && m.ino === st.ino));
+  }
+
+  // A copy a skip/link may rest on: a live original in Grabbit's own
+  // library, outside any import folder, in the same audience as the new
+  // file. A cache/thumbnail/poster copy may vanish when regenerated, an
+  // app or import copy is not Grabbit's to rest on, and a web-optimised
+  // rendition anchors only a web-optimised download. Audience is as
+  // member() reports it: an 18+ root, an adult-classified item, or a
+  // mixed-audience copy not verified general is adult, so an 18+ download
+  // needs an adult anchor and a general download an anchor outside the
+  // 18+ side; neither direction crosses.
+  isSafePreventionAnchor(m, where) {
+    if (!where || where.root.owner !== 'grabbit') return false;
+    if (m.owner !== 'grabbit' || this.isImportMember(m) || m.deleted || m.derivative) return false;
+    if (m.webOptimized && !classify(where.root, where.rel).webOptimized) return false;
+    const newAdult = Boolean(where.root.adult || where.root.mixedAudience);
+    return newAdult === (m.audience === 'adult');
+  }
+
+  // Safe anchors, best first, deterministically: the linked/original copy,
+  // then oldest, shortest rel, name, rel, id. (Scan order / id alone would
+  // flip between machines; id only breaks a full tie.)
+  preventionSafeAnchors(members, where) {
+    return members.filter((m) => this.isSafePreventionAnchor(m, where)).sort((a, b) =>
+      (Number(!(a.original || a.referenced)) - Number(!(b.original || b.referenced)))
+      || (Number(a.link !== 'filename') - Number(b.link !== 'filename'))
+      || (a.mtime_ms - b.mtime_ms)
+      || (a.rel.length - b.rel.length)
+      || (a.name < b.name ? -1 : a.name > b.name ? 1 : 0)
+      || (a.rel < b.rel ? -1 : a.rel > b.rel ? 1 : 0)
+      || (a.id - b.id));
+  }
+
+  // The copy a review/keep finding points at: a live original outside an
+  // import folder before a generated, import or deleted copy, Grabbit's
+  // own before an app's, then the same deterministic tie-breaks as above.
+  preventionDisplayAnchor(members) {
+    return [...members].sort((a, b) =>
+      (Number(a.deleted) - Number(b.deleted))
+      || (Number(a.derivative) - Number(b.derivative))
+      || (Number(a.webOptimized) - Number(b.webOptimized))
+      || (Number(this.isImportMember(a)) - Number(this.isImportMember(b)))
+      || (Number(a.owner !== 'grabbit') - Number(b.owner !== 'grabbit'))
+      || (Number(!(a.original || a.referenced)) - Number(!(b.original || b.referenced)))
+      || (Number(a.link !== 'filename') - Number(b.link !== 'filename'))
+      || (a.mtime_ms - b.mtime_ms)
+      || (a.rel.length - b.rel.length)
+      || (a.name < b.name ? -1 : a.name > b.name ? 1 : 0)
+      || (a.rel < b.rel ? -1 : a.rel > b.rel ? 1 : 0)
+      || (a.id - b.id))[0] || null;
+  }
+
+  // Why a skip/link became a review for want of a safe anchor.
+  preventionNoAnchorDetail(members, where) {
+    if (!members.length) return 'Kept: the existing copy is gone; sent to review';
+    const otherwise = members.filter((m) => m.owner === 'grabbit' && !this.isImportMember(m) && !m.deleted && !m.derivative
+      && !(m.webOptimized && !classify(where.root, where.rel).webOptimized));
+    if (otherwise.length) {
+      return where.root.adult || where.root.mixedAudience
+        ? 'Kept: the existing original copy is outside the 18+ side, so it cannot anchor an 18+ download; sent to review'
+        : 'Kept: the existing original copy is 18+, so it cannot anchor a general download; sent to review';
+    }
+    return 'Kept: no safe original copy to anchor on (the existing copies are generated, app, import or deleted copies); sent to review';
+  }
+
   async checkFile(abs, job, cfg) {
     const where = this.rootForAbs(abs);
     let st;
     try { st = fs.lstatSync(abs); } catch { return null; }
     if (!st.isFile()) return null;
     const sha = await sha256File(abs);
-    const others = this.db.prepare('SELECT id, root, rel, bytes, dev, ino FROM file_hashes WHERE sha256 = ? AND gone_at IS NULL').all(sha)
-      .filter((o) => !(where && o.root === where.root.path && o.rel === where.rel) && !(o.dev === st.dev && o.ino === st.ino));
+    const others = this.preventionOthers(sha, where, st);
     const app = where ? where.root.app || 'Grabbit' : 'Grabbit';
     const kindRule = cfg.prevention.perApp[app] || cfg.prevention;
     if (others.length) {
-      const o = others[0];
-      const oInfo = this.rootInfo(o.root);
+      // Review/keep points at the best display copy; a skip/link re-points
+      // at its safe anchor below. Neither is simply the first scanned copy:
+      // that may be cache, an app/import copy, deleted, or the other
+      // audience, none of which may anchor (or usefully label) the finding.
+      let o = this.preventionDisplayAnchor(others);
+      let oInfo = this.rootInfo(o.root);
       let action = kindRule.exact || 'review';
       let detail = null;
       // Exact physical dedup never destroys a new post: in an app folder the
       // copy stays (the app imports it as its own post), and only a copy in
       // Grabbit's own library is skipped or linked.
-      if ((action === 'skip' || action === 'link') && !(where && where.root.owner === 'grabbit' && oInfo.owner === 'grabbit')) {
-        detail = 'Kept: the new file is a post of its own in an app';
+      if ((action === 'skip' || action === 'link') && !(where && where.root.owner === 'grabbit')) {
+        detail = where && where.root.app
+          ? 'Kept: the new file is a post of its own in an app'
+          : "Kept: the new file is outside Grabbit's own library";
         action = 'review';
+      } else if (action === 'skip' || action === 'link') {
+        const safe = this.preventionSafeAnchors(others, where);
+        if (!safe.length) {
+          action = 'review';
+          detail = this.preventionNoAnchorDetail(others, where);
+        } else {
+          o = safe[0];
+          oInfo = this.rootInfo(o.root);
+        }
       }
       // Linking or skipping changes files, so it takes the lock the owner's
       // actions use; while one of those runs, the new copy simply stays.
       if ((action === 'link' || action === 'skip') && where) {
         const done = await this.whenFree(`prevention ${job.id}`, async () => {
+          // Re-select the anchor under the lock: the records (or an app's
+          // audience answer) may have changed since the first look, and the
+          // copy acted against must still be a safe anchor now. The link
+          // and trash paths below then re-hash that copy before acting.
+          const fresh = this.preventionOthers(sha, where, st);
+          const safe = this.preventionSafeAnchors(fresh, where);
+          if (!safe.length) {
+            action = 'review';
+            detail = this.preventionNoAnchorDetail(fresh, where);
+            if (fresh.length) {
+              o = this.preventionDisplayAnchor(fresh);
+              oInfo = this.rootInfo(o.root);
+            }
+            return { action, detail };
+          }
+          o = safe[0];
+          oInfo = this.rootInfo(o.root);
           if (action === 'link' && where) {
             try {
               const keepAbs = path.join(o.root, o.rel);
@@ -2456,8 +2560,11 @@ class DupeService {
         const h = hashFrame(img.gray, { rotations: true });
         const near = this.findNearPicture(h);
         if (near && cfg.prevention.perceptual !== 'keep') {
-          const files = this.filesOfShas([near.sha256]);
-          const o = files[0];
+          // The same display anchor as an exact match: a live original
+          // outside an import folder, not the first scanned copy.
+          const files = this.filesOfShas([near.sha256]).map((row) => this.member(row))
+            .filter((m) => !(m.root === where.root.path && m.rel === where.rel) && !(m.dev === st.dev && m.ino === st.ino));
+          const o = this.preventionDisplayAnchor(files);
           if (o) {
             const oInfo = this.rootInfo(o.root);
             this.dx.preventionAdd({ job_id: job.id, root: where.root.path, rel: where.rel, sha256: sha, match: 'photo', other_root: o.root, other_rel: o.rel, action: 'review', detail: `Perceptual hash within ${near.d} bits` }, this.now());

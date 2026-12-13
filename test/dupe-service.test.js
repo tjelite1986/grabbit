@@ -964,6 +964,175 @@ test('prevention never skips or links a new file in an app folder: it is a post 
   assert.ok(!fs.existsSync(trashDir) || fs.readdirSync(trashDir).length === 0);
 });
 
+test('prevention anchors skip/link on the original, not a cache copy scanned first', async (t) => {
+  for (const exact of ['skip', 'link']) {
+    const { own, svc, scan, dx, trashDir } = setup(t);
+    const body = `anchored ${exact}`;
+    const cache = path.join(own, 'cache', 'clip.mp4');
+    const original = path.join(own, 'clip.mp4');
+    write(cache, body, 1000);
+    await scan();
+    write(original, body, 2000);
+    await scan();
+    svc.setCfg({ prevention: { exact } });
+    const abs = path.join(own, 'new.mp4');
+    write(abs, body);
+    const [hit] = await svc.checkSaved({ id: `j-${exact}`, savedPaths: [abs] });
+    assert.equal(hit.action, exact);
+    assert.equal(hit.other, 'Grabbit library/clip.mp4', 'the finding names the original, not the cache copy');
+    assert.equal(dx.preventionForJob(`j-${exact}`)[0].other_rel, 'clip.mp4');
+    assert.equal(fs.readFileSync(original, 'utf8'), body);
+    assert.equal(fs.readFileSync(cache, 'utf8'), body);
+    if (exact === 'skip') {
+      assert.ok(!fs.existsSync(abs));
+      assert.equal(fs.readdirSync(trashDir).length, 1);
+    } else {
+      assert.equal(ino(abs), ino(original), 'linked to the original inode');
+      assert.notEqual(ino(abs), ino(cache), 'never hardlinked to the cache inode');
+    }
+  }
+});
+
+test('prevention with only a cache copy reviews instead of skipping or linking', async (t) => {
+  for (const exact of ['skip', 'link']) {
+    const { own, svc, scan, dx, trashDir } = setup(t);
+    const body = `cache only ${exact}`;
+    write(path.join(own, 'cache', 'clip.mp4'), body, 1000);
+    await scan();
+    svc.setCfg({ prevention: { exact } });
+    const abs = path.join(own, 'new.mp4');
+    write(abs, body);
+    const before = ino(abs);
+    const [hit] = await svc.checkSaved({ id: `j-${exact}`, savedPaths: [abs] });
+    assert.equal(hit.action, 'review');
+    assert.match(hit.detail, /no safe original copy/);
+    assert.equal(dx.preventionForJob(`j-${exact}`)[0].other_rel, path.join('cache', 'clip.mp4'));
+    assert.equal(ino(abs), before, 'the new file is untouched');
+    assert.equal(fs.readFileSync(abs, 'utf8'), body);
+    assert.ok(!fs.existsSync(trashDir) || fs.readdirSync(trashDir).length === 0);
+  }
+});
+
+test('prevention never anchors across the general/18+ boundary', async (t) => {
+  for (const exact of ['skip', 'link']) {
+    for (const adultAnchor of [true, false]) {
+      const { own, adult, svc, scan, dx, trashDir } = setup(t);
+      const body = `audience ${exact} ${adultAnchor}`;
+      const anchorRoot = adultAnchor ? adult : own;
+      const newRoot = adultAnchor ? own : adult;
+      write(path.join(anchorRoot, 'clip.mp4'), body, 1000);
+      await scan();
+      svc.setCfg({ prevention: { exact } });
+      const abs = path.join(newRoot, 'new.mp4');
+      write(abs, body);
+      const before = ino(abs);
+      const jobId = `j-${exact}-${adultAnchor}`;
+      const [hit] = await svc.checkSaved({ id: jobId, savedPaths: [abs] });
+      assert.equal(hit.action, 'review', `${exact} with adultAnchor=${adultAnchor}`);
+      assert.match(hit.detail, /18\+/);
+      const log = dx.preventionForJob(jobId)[0];
+      assert.equal(log.other_root, anchorRoot);
+      assert.equal(log.other_rel, 'clip.mp4');
+      assert.equal(ino(abs), before, 'the new file is untouched');
+      assert.equal(fs.readFileSync(abs, 'utf8'), body);
+      assert.ok(!fs.existsSync(trashDir) || fs.readdirSync(trashDir).length === 0);
+    }
+  }
+});
+
+test('prevention anchors on a Grabbit original, not an import/app copy scanned first', async (t) => {
+  for (const exact of ['skip', 'link']) {
+    for (const source of ['import', 'app']) {
+      const { own, imp, tik, svc, scan, dx } = setup(t);
+      const body = `source ${exact} ${source}`;
+      const sourceRoot = source === 'import' ? imp : tik;
+      const sourceFile = path.join(sourceRoot, 'clip.mp4');
+      const original = path.join(own, 'clip.mp4');
+      write(sourceFile, body, 1000);
+      await scan();
+      write(original, body, 2000);
+      await scan();
+      svc.setCfg({ prevention: { exact } });
+      const abs = path.join(own, 'new.mp4');
+      write(abs, body);
+      const jobId = `j-${exact}-${source}`;
+      const [hit] = await svc.checkSaved({ id: jobId, savedPaths: [abs] });
+      assert.equal(hit.action, exact, `${exact} with ${source} first`);
+      assert.equal(hit.other, 'Grabbit library/clip.mp4');
+      const log = dx.preventionForJob(jobId)[0];
+      assert.equal(log.other_root, own);
+      assert.equal(log.other_rel, 'clip.mp4');
+      assert.equal(fs.readFileSync(sourceFile, 'utf8'), body, 'the import/app copy is untouched');
+      if (exact === 'skip') assert.ok(!fs.existsSync(abs));
+      else {
+        assert.equal(ino(abs), ino(original), 'linked to the Grabbit original inode');
+        assert.notEqual(ino(abs), ino(sourceFile));
+      }
+    }
+  }
+});
+
+test('prevention review/keep log points at the original, not a cache copy scanned first', async (t) => {
+  const { own, svc, scan, dx } = setup(t);
+  const body = 'review anchor';
+  write(path.join(own, 'cache', 'clip.mp4'), body, 1000);
+  await scan();
+  write(path.join(own, 'clip.mp4'), body, 2000);
+  await scan();
+  for (const exact of ['review', 'keep']) {
+    svc.setCfg({ prevention: { exact } });
+    const abs = path.join(own, `new-${exact}.mp4`);
+    write(abs, body);
+    const [hit] = await svc.checkSaved({ id: `j-${exact}`, savedPaths: [abs] });
+    assert.equal(hit.action, exact);
+    assert.equal(hit.other, 'Grabbit library/clip.mp4');
+    const log = dx.preventionForJob(`j-${exact}`)[0];
+    assert.equal(log.other_root, own);
+    assert.equal(log.other_rel, 'clip.mp4');
+    assert.ok(fs.existsSync(abs));
+  }
+});
+
+test('prevention web-optimised anchor only anchors a web-optimised download', async (t) => {
+  const { own, svc, scan } = setup(t);
+  const body = 'web rendition';
+  const rendition = path.join(own, 'clip.web.mp4');
+  write(rendition, body, 1000);
+  await scan();
+  svc.setCfg({ prevention: { exact: 'link' } });
+  const abs = path.join(own, 'new.mp4');
+  write(abs, body);
+  const before = ino(abs);
+  const [held] = await svc.checkSaved({ id: 'j-plain', savedPaths: [abs] });
+  assert.equal(held.action, 'review');
+  assert.match(held.detail, /no safe original copy/);
+  assert.equal(ino(abs), before, 'an original is never linked to a rendition');
+  const webAbs = path.join(own, 'new.web.mp4');
+  write(webAbs, body);
+  const [hit] = await svc.checkSaved({ id: 'j-web', savedPaths: [webAbs] });
+  assert.equal(hit.action, 'link');
+  assert.equal(hit.other, 'Grabbit library/clip.web.mp4');
+  assert.equal(ino(webAbs), ino(rendition));
+});
+
+test('prevention safe anchor rank is deterministic: the oldest original first', async (t) => {
+  const { own, svc, scan } = setup(t);
+  const body = 'ranked anchors';
+  write(path.join(own, 'cache', 'clip.mp4'), body, 500);
+  await scan();
+  const oldest = path.join(own, 'long-original-name.mp4');
+  write(oldest, body, 1000);
+  write(path.join(own, 'a.mp4'), body, 2000);
+  await scan();
+  svc.setCfg({ prevention: { exact: 'link' } });
+  const abs = path.join(own, 'new.mp4');
+  write(abs, body);
+  const [hit] = await svc.checkSaved({ id: 'j-rank', savedPaths: [abs] });
+  assert.equal(hit.action, 'link');
+  assert.equal(hit.other, 'Grabbit library/long-original-name.mp4', 'oldest beats the shorter, newer rel');
+  assert.equal(ino(abs), ino(oldest));
+});
+
 // --- cache ------------------------------------------------------------------------------
 
 test('cache report: generated files per app, duplicate thumbnails, and what the apps report', async (t) => {
