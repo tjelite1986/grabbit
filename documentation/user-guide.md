@@ -836,7 +836,10 @@ except `index.js`, `generic.js` and `util.js`.
 ## Auth
 
 Set `GRABBIT_PASSWORD` to gate the web UI behind a single shared password
-(HMAC-signed cookie; `GRABBIT_SECRET` optionally signs it separately). The
+(a signed session cookie with a server-enforced 30-day expiry;
+`GRABBIT_SECRET` optionally signs it separately). Logout revokes the
+session server-side, and changing the password or the secret ends every
+session. The
 cookie is `Secure`, so sign in over HTTPS or on `http://localhost`. Every
 request is gated except the login page, the icons, manifest and service
 worker it needs, `GET`/`HEAD /api/health/release` and `POST /logout`. Being on the Docker network grants nothing by itself:
@@ -844,6 +847,9 @@ a co-hosted app skips the gate only as an internal caller, and a caller counts
 as internal only when it sends
 `GRABBIT_INTERNAL_TOKEN` in an `X-Grabbit-Token` header *and* carries no
 `X-Forwarded-Host` — leave the token unset and there is no bypass at all.
+The internal principal reaches only the synchronous download contract
+(`GET /api/download`, `GET /api/download-all`); the job system, history and
+the rest of the API are the owner's.
 A request through a reverse proxy counts as external only because the proxy
 sets `X-Forwarded-Host`; Traefik, nginx and Caddy as configured in the
 installation guide do.
@@ -860,8 +866,9 @@ whose `Origin` header names another host, are refused with `403` regardless
 of the session, because `/api/download`, `/api/download-all` and
 `/api/jobs/start` are GETs with side effects and the login cookie is
 `SameSite=Lax`. Requests from another origin's page cannot queue a job as you.
-Requests without an `Origin` (or with `Origin: null`) pass this check, so
-server-to-server callers are unaffected; they still face the password gate.
+Requests without an `Origin` pass this check, so server-to-server callers
+are unaffected; they still face the password gate. An opaque
+`Origin: null` never matches and is refused.
 
 Running without a login has to be asked for: an empty `GRABBIT_PASSWORD` makes
 grabbit exit at boot with a message naming the variable, because a missing

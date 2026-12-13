@@ -38,13 +38,15 @@ test('authentication gate', async (t) => {
     const r = await s.login();
     assert.equal(r.status, 302);
     assert.equal(r.location, '/');
-    assert.match(r.cookie, /^grabbit_auth=[0-9a-f]{64}$/);
+    assert.match(r.cookie, /^grabbit_auth=gs1\.owner\.[0-9a-f]{32}\.\d+\.[0-9a-f]{64}$/);
     const raw = r.setCookie.find((v) => v.startsWith('grabbit_auth='));
     assert.match(raw, /;\s*HttpOnly/i);
     assert.match(raw, /;\s*Secure/i);
     assert.match(raw, /;\s*SameSite=Lax/i);
-    // The same password always yields the same session value (HMAC of the password).
-    assert.equal((await s.login()).cookie, r.cookie);
+    // Every login gets its own session id, so logout can revoke just one.
+    const again = await s.login();
+    assert.notEqual(again.cookie, r.cookie);
+    assert.equal((await s.call('/api/history', { headers: { Cookie: again.cookie } })).status, 200);
   });
 
   await t.test('a wrong or missing password is a 401 HTML page with no cookie', async () => {
@@ -250,13 +252,18 @@ test('cross-site requests to /api/* are refused before the session is used', asy
     }
     // The session survives the refused logouts, and a same-origin logout works.
     assert.equal((await s.call('/api/history')).status, 200);
+    const fresh = await s.login();
     const out = await fetch(`${s.base}/logout`, {
       method: 'POST',
-      headers: { ...s.headers, 'Sec-Fetch-Site': 'same-origin' },
+      headers: { Cookie: fresh.cookie, 'Sec-Fetch-Site': 'same-origin' },
       redirect: 'manual',
     });
     assert.equal(out.status, 302);
     await out.text();
+    // Logout revokes server-side: replaying that cookie is refused, while
+    // the boot session (a different login) still works.
+    assert.equal((await s.call('/api/history', { headers: { Cookie: fresh.cookie } })).status, 401);
+    assert.equal((await s.call('/api/history')).status, 200);
   });
 
   await t.test('behind the proxy the Origin is compared with X-Forwarded-Host', async () => {

@@ -129,7 +129,7 @@ async function jobsStart(cookie, { dest = 'elite', channel = 'main', folder } = 
 test('shared password: login and job start answer exactly as before', async () => {
   const { status, cookie } = await appLogin(SHARED);
   assert.equal(status, 302);
-  assert.match(cookie, /^grabbit_auth=[0-9a-f]{64}$/, 'shared cookie format changed');
+  assert.match(cookie, /^grabbit_auth=gs1\.owner\.[0-9a-f]{32}\.\d+\.[0-9a-f]{64}$/, 'shared cookie format changed');
   for (const [dest, channel, folder] of [
     ['elite', 'main'],
     ['elite', '18plus'],
@@ -177,7 +177,7 @@ test('app passwords: same contract on allowed targets', async () => {
   for (const id of ['elitebook', 'elitetok', 'grabbit-send']) {
     const { status, cookie } = await appLogin(pw[id]);
     assert.equal(status, 302, id);
-    assert.match(cookie, new RegExp(`^grabbit_auth=gda1\\.${id}\\.[0-9a-f]{64}$`));
+    assert.match(cookie, new RegExp(`^grabbit_auth=gs1\\.${id}\\.[0-9a-f]{32}\\.\\d+\\.[0-9a-f]{64}$`));
     const r = await jobsStart(cookie, { dest: 'elite', channel: 'main' });
     assert.equal(r.status, 200, id);
     assert.deepEqual(Object.keys(r.body).sort(), ['jobId', 'ok', 'scheduled']);

@@ -22,6 +22,7 @@ const { readBodyCapped } = require('./bounded');
 const { releaseSha } = require('./release');
 const { isRecoverableYoutubeError, isMusicPremiumLock, findFreeAlternate } = require('./premium-fallback');
 const gda = require('./gda');
+const { createSessions } = require('./sessions');
 const platformDrop = require('./platform-drop');
 const hub = require('./hub');
 const playerRouting = require('./player-routing');
@@ -1362,10 +1363,11 @@ if (!GRABBIT_PASSWORD && !AUTH_DISABLED) {
 const INTERNAL_TOKEN = process.env.GRABBIT_INTERNAL_TOKEN || '';
 const AUTH_SECRET = process.env.GRABBIT_SECRET || GRABBIT_PASSWORD || 'grabbit-dev';
 const AUTH_COOKIE = 'grabbit_auth';
-const AUTH_TOKEN = crypto
-  .createHmac('sha256', AUTH_SECRET)
-  .update('grabbit-auth-v1')
-  .digest('hex');
+// Sessions carry their own id and expiry and can be revoked at logout
+// (sessions.js). The revocation list is deliberately not in STATE_FILES: a
+// restored snapshot would bring revoked sessions back, the same reason
+// ads-logins.json is left out.
+const SESSIONS = createSessions({ file: path.join(DATA_DIR, 'sessions.json'), secret: AUTH_SECRET });
 
 function parseCookies(header) {
   const out = {};
@@ -1403,7 +1405,8 @@ const isInternal = (req) =>
   !!INTERNAL_TOKEN &&
   !req.headers['x-forwarded-host'] &&
   safeEqualStr(req.headers['x-grabbit-token'], INTERNAL_TOKEN);
-const isAuthed = (req) => safeEqualStr(parseCookies(req.headers.cookie)[AUTH_COOKIE], AUTH_TOKEN);
+const ownerSession = (req) => SESSIONS.verify(parseCookies(req.headers.cookie)[AUTH_COOKIE], 'owner', AUTH_SECRET);
+const isAuthed = (req) => !!ownerSession(req);
 
 // The internal token is a download contract, not an admin session: co-hosted
 // apps call the synchronous save endpoints and nothing else (CLAUDE.md,
@@ -1427,6 +1430,7 @@ function isInternalPath(req) {
 const gdaRegistry = gda.createRegistry({
   file: path.join(DATA_DIR, 'gda-clients.json'),
   sessionSecret: AUTH_SECRET,
+  sessions: SESSIONS,
 });
 const gdaIdempotency = gda.createIdempotency();
 
@@ -1675,7 +1679,7 @@ app.post('/login', async (req, res) => {
   // at the shared password and guess without limit.
   if (ok) loginFails.delete(key);
   if (client) console.log(`login: app client ${client.client_id} from ${key}`);
-  res.cookie(AUTH_COOKIE, client ? gdaRegistry.sessionValue(client) : AUTH_TOKEN, {
+  res.cookie(AUTH_COOKIE, client ? gdaRegistry.sessionValue(client) : SESSIONS.issue('owner', AUTH_SECRET), {
     httpOnly: true,
     sameSite: 'lax',
     secure: true,
@@ -1700,6 +1704,17 @@ app.post('/logout', (req, res) => {
   // Before the auth gate, so it needs its own cross-site check: a sibling
   // site's form must not sign the user out or tear down linked sessions.
   if (isCrossSite(req)) return res.status(403).type('text').send('Cross-site request blocked');
+  // Revoke the session server-side, not just in this browser: replaying the
+  // cookie after logout is refused. Only a verified session is revoked, so
+  // a forged cookie cannot end someone else's.
+  try {
+    const own = ownerSession(req);
+    const app = own ? null : gdaRegistry.sessionInfo(parseCookies(req.headers.cookie)[AUTH_COOKIE]);
+    const end = own || app;
+    if (end) SESSIONS.revoke(end.sid, end.exp);
+  } catch (e) {
+    console.error(`logout: could not revoke the session (${e.code || e.message})`);
+  }
   res.clearCookie(AUTH_COOKIE);
   // Native Adshortis: the login id and its seal record go first (that alone
   // ends the link), then the upstream session, best effort (G2). Only for the
