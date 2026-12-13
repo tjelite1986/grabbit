@@ -24,6 +24,7 @@ const { isRecoverableYoutubeError, isMusicPremiumLock, findFreeAlternate } = req
 const gda = require('./gda');
 const platformDrop = require('./platform-drop');
 const hub = require('./hub');
+const playerRouting = require('./player-routing');
 const thumbIndexLib = require('./thumb-index');
 const itemFileLib = require('./item-file');
 const profiles = require('./profiles');
@@ -5020,6 +5021,9 @@ function withHistory(out) {
     if (!e) continue;
     if (!it.thumb && /^https?:\/\//i.test(e.thumbnail || '')) it.thumb = e.thumbnail;
     if (mediaViewer.isPlainName(e.filename)) it.historyId = e.id;
+    // The history entry's save channel names the app the video belongs to,
+    // so the Library opens it in that app's player (player-routing.js).
+    Object.assign(it, playerRouting.playerFields({ kind: it.kind, channel: e.channel, id: e.id, section: it.section }));
   }
   // The history holds only the newest rows. Anything older gets a picture
   // made from its own file: the frame already taken, or the lazy maker.
@@ -5853,6 +5857,7 @@ function profileDiskMedia(p, store, adultView) {
             thumbnail: hasPoster ? `/api/hub/media/${e.id}/file?v=${kind === 'video' ? 'poster' : 'original'}&gen=2` : null,
             audience: c.audience,
             profileId: p.id,
+            ...playerRouting.playerFields({ kind, channel, id: e.id }),
           });
           if (items.length >= DISK_MEDIA_MAX) break;
         }
@@ -5926,6 +5931,7 @@ function adsProfileMedia(p, store, adultView, max) {
       thumbnail: clip.poster ? `/api/hub/media/${e.id}/file?v=poster&gen=2` : null,
       audience: 'adult',
       profileId: p.id,
+      ...playerRouting.playerFields({ kind: 'video', channel: 'adshortis', id: e.id }),
     });
     if (items.length >= max) break;
   }
@@ -5982,6 +5988,7 @@ function adflixProfileMedia(p, store, adultView, max) {
       thumbnail: pic ? `/api/hub/adflix/file?id=${encodeURIComponent(film.id)}&v=${pic}` : `/api/hub/media/${e.id}/file?v=poster&gen=2`,
       audience: 'adult',
       profileId: p.id,
+      ...playerRouting.playerFields({ kind: 'video', channel: 'adflix', id: e.id }),
     });
     if (items.length >= max) break;
   }
@@ -6038,6 +6045,7 @@ function unsortedProfileMedia(p, store, adultView, max) {
       thumbnail: mediaViewer.kindOfName(n) === 'video' ? `/api/hub/media/${e.id}/file?v=poster&gen=2` : null,
       audience: 'adult',
       profileId: p.id,
+      ...playerRouting.playerFields({ kind: mediaViewer.kindOfName(n), channel: 'unsorted', id: e.id }),
     });
     if (items.length >= max) break;
   }
@@ -6221,6 +6229,7 @@ function mediaListItem(e, store) {
     thumbnail: e.thumbnail || null,
     audience: a.audience,
     profileId: a.profileId,
+    ...playerRouting.playerFields({ kind: mediaViewer.kindOfName(e.filename), channel: e.channel, id: e.id }),
   };
 }
 // ffprobe results by path + size + mtime; a replaced file probes again.
