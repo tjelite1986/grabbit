@@ -3726,16 +3726,36 @@ function loadProfilesStore() {
   }
   return profiles.normalizeStore(restored);
 }
+// aliasStats() walks the whole registry, and readProfiles() runs per
+// request, so both the stats and the sync are cached against the versions
+// of their inputs: the registry version (bumped by every journaled mark,
+// unmark and rename) and the profile-store version (bumped by every save).
+// A hit returns the shared stats Map; callers must treat it as read-only,
+// as profiles.view/list already do.
+let profilesVersion = 0;
+let profileStatsCache = null; // { registryVersion, stats }
+let profileSyncCache = null; // { registryVersion, profilesVersion }
 function readProfiles() {
   if (!profilesCache) profilesCache = loadProfilesStore();
-  const stats = profiles.aliasStats(readDownloaded());
-  const synced = profiles.sync(profilesCache, stats, Date.now());
-  if (synced.added) saveProfiles(synced.store);
+  readDownloaded(); // replay/load first, so downloadedVersion is current
+  if (!profileStatsCache || profileStatsCache.registryVersion !== downloadedVersion) {
+    profileStatsCache = { registryVersion: downloadedVersion, stats: profiles.aliasStats(readDownloaded()) };
+  }
+  const stats = profileStatsCache.stats;
+  const syncedAlready = profileSyncCache
+    && profileSyncCache.registryVersion === downloadedVersion
+    && profileSyncCache.profilesVersion === profilesVersion;
+  if (!syncedAlready) {
+    const synced = profiles.sync(profilesCache, stats, Date.now());
+    if (synced.added) saveProfiles(synced.store);
+    profileSyncCache = { registryVersion: downloadedVersion, profilesVersion };
+  }
   return { store: profilesCache, stats };
 }
 function saveProfiles(store) {
   writeJsonAtomic(PROFILES_FILE, store);
   profilesCache = store;
+  profilesVersion++;
   scheduleAudienceChanged();
 }
 // Batches the re-send that follows a classification change (H97, H99). It
