@@ -572,7 +572,9 @@ function readJsonState(file, fallback) {
 function snapshotState() {
   if (!STATE_BACKUP_DAYS) return null;
   // The registry journals its marks between compactions; a snapshot must
-  // hold the whole registry, so compact before copying.
+  // hold the whole registry, so load (replaying the journal) and compact
+  // before copying, even if nothing has read the registry yet.
+  readDownloaded();
   flushDownloaded();
   const day = new Date().toISOString().slice(0, 10);
   const dir = path.join(STATE_BACKUP_DIR, day);
