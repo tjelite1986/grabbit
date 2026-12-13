@@ -207,3 +207,51 @@ test('the state survives a restart: boot resumes only a running scan', (t) => {
   sc.boot();
   assert.equal(sc.loop, null);
 });
+
+test('planRoots: an app library nested inside a Grabbit folder keeps its ownership', async (t) => {
+  const { dir, s, own } = setup(t);
+  const lib = path.join(own, 'egram-lib');
+  write(path.join(own, 'mine.mp4'), 'same bytes');
+  write(path.join(lib, 'creator', 'post.mp4'), 'same bytes');
+  write(path.join(own, 'videos', 'clip.mp4'), 'other bytes');
+  const candidates = [
+    { path: own, label: 'Grabbit library', owner: 'grabbit' },
+    { path: path.join(own, 'videos'), label: 'Grabbit videos', owner: 'grabbit' },
+    { path: lib, label: 'egram library', owner: 'app', app: 'egram', mixedAudience: true },
+  ];
+  const roots = planRoots(candidates);
+  // The same-meaning videos folder stays part of the library; the app
+  // library is its own root and the outer walk must not enter it.
+  assert.deepEqual(roots.map((r) => r.label), ['Grabbit library', 'egram library']);
+  assert.deepEqual(roots[0].excluded, [fs.realpathSync(lib)]);
+  const sc = scanner(s, roots);
+  assert.equal(await sc.pass(), true);
+  assert.equal(sc.status().totals.files, 3, 'no file is counted twice');
+  const g = s.dupeGroups();
+  assert.equal(g.total, 1);
+  const rootsSeen = g.items[0].members.map((m) => m.root).sort();
+  assert.deepEqual(rootsSeen, [lib, own].sort(), 'the app copy is recorded under the app root');
+  const appMember = g.items[0].members.find((m) => m.root === lib);
+  assert.equal(appMember.rel, path.join('creator', 'post.mp4'));
+  assert.ok(dir);
+});
+
+test('planRoots: the same folder named for Grabbit and an app is the app folder', (t) => {
+  const { own } = setup(t);
+  const roots = planRoots([
+    { path: own, label: 'Grabbit library', owner: 'grabbit' },
+    { path: own, label: 'egram library', owner: 'app', app: 'egram', mixedAudience: true },
+  ]);
+  assert.equal(roots.length, 1);
+  assert.equal(roots[0].owner, 'app');
+  assert.equal(roots[0].app, 'egram');
+  assert.equal(roots[0].mixedAudience, true);
+  // An 18+ folder nested in a general one also keeps its meaning.
+  const adult = path.join(own, 'adults');
+  fs.mkdirSync(adult);
+  const nested = planRoots([
+    { path: own, label: 'Grabbit library', owner: 'grabbit' },
+    { path: adult, label: 'Grabbit 18+ library', owner: 'grabbit', adult: true },
+  ]);
+  assert.deepEqual(nested.map((r) => r.label), ['Grabbit library', 'Grabbit 18+ library']);
+});

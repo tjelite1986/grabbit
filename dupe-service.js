@@ -1600,13 +1600,19 @@ class DupeService {
   rootForAbs(abs) {
     const real = (() => { try { return fs.realpathSync(abs); } catch { return null; } })();
     if (!real) return null;
-    for (const r of this.roots) {
+    // The most specific root wins, as in the scan plan: a file in an app
+    // library nested inside a Grabbit folder is the app's, not Grabbit's.
+    // `roots` may be the scan plan itself (a function), so the folder a
+    // file is recorded under here is the one the scan records it under.
+    const roots = typeof this.roots === 'function' ? this.roots() : this.roots || [];
+    let best = null;
+    for (const r of roots) {
       if (!r.path) continue;
       let rr;
       try { rr = fs.realpathSync(r.path); } catch { continue; }
-      if (real.startsWith(rr + path.sep)) return { root: r, rel: path.relative(rr, real), real };
+      if (real.startsWith(rr + path.sep) && (!best || rr.length > best.rr.length)) best = { root: r, rr };
     }
-    return null;
+    return best ? { root: best.root, rel: path.relative(best.rr, real), real } : null;
   }
 
   async checkFile(abs, job, cfg) {
