@@ -4128,10 +4128,10 @@ if (DUPE_DX) {
     adapters.set(TIKSHORTIS_ROOT, new AppAdapter({ id: 'tikshortis', app: 'TikShortis', root: TIKSHORTIS_ROOT, url: tikUrl, token: dedupeToken, caps: ['lookup', 'link', 'opstatus', 'hold'] }));
   }
   if (EGRAM_LIBRARY_DIR) {
-    adapters.set(EGRAM_LIBRARY_DIR, new AppAdapter({ id: 'egram', app: 'egram', root: EGRAM_LIBRARY_DIR, url: egramUrl, token: dedupeToken, caps: ['lookup', 'cache'] }));
+    adapters.set(EGRAM_LIBRARY_DIR, new AppAdapter({ id: 'egram', app: 'egram', root: EGRAM_LIBRARY_DIR, url: egramUrl, token: dedupeToken, caps: ['lookup', 'cache', 'delete'] }));
   }
   DUPE_SERVICE = new DupeService({
-    store: ITEM_STORE, dx: DUPE_DX, roots: DUPE_ROOT_CANDIDATES, rootOf: dupeRootOf, trash: DUPE_TRASH,
+    store: ITEM_STORE, dx: DUPE_DX, roots: dupeRoots, rootOf: dupeRootOf, trash: DUPE_TRASH,
     analyzer: DUPE_ANALYZER, scanner: DUPE_SCANNER, adapters, models: DUPE_MODELS,
   });
   DUPE_SERVICE.onJobDuplicate = (job, hit) => {

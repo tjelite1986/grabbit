@@ -18,8 +18,17 @@
 //     A file no post uses whose bytes the twin (a file a post uses) has too.
 //     The app checks both, moves `path` into its dedupe trash and answers
 //     { id, uid, bytes }. restore and purge work on it like on a link.
-//   POST /api/dedupe/v1/restore { id }  -> puts the original file back.
-//   POST /api/dedupe/v1/purge   { id }  -> deletes the held original for good.
+//   POST /api/dedupe/v1/delete-post { path, sha256, op? }
+//     The app soft-deletes the single-media post that uses the file (a
+//     multi-media post is refused with 409 { error, fix }), after checking
+//     the file still has those bytes. An already soft-deleted post is
+//     adopted into the operation. -> { id, uid?, bytes, postId }, where
+//     id/uid name the held entry restore and purge work on. The file stays
+//     until purge; restore undoes the soft delete.
+//   POST /api/dedupe/v1/restore { id, uid? } -> puts the original file back
+//     (or undoes a delete-post soft delete).
+//   POST /api/dedupe/v1/purge   { id, uid? } -> deletes the held original
+//     for good (for delete-post: the post and its media file).
 //   GET  /api/dedupe/v1/cache            -> generated files the app can rebuild.
 //   POST /api/dedupe/v1/cache/clean { dryRun } -> removes unused ones.
 // Auth: header X-Grabbit-Dedupe-Token, a secret shared by Grabbit and the app
@@ -206,6 +215,20 @@ class AppAdapter {
     if (op && this.caps.has('opstatus')) body.op = op;
     const j = await this.call('POST', 'hold', body);
     return this.confirm(j, (x) => Number.isSafeInteger(x.id) && x.id > 0, 'hold');
+  }
+
+  // Asks the app to soft-delete the post that uses this copy (see the
+  // contract above). `op` is Grabbit's key for this call, as for link.
+  async deletePost(rel, sha256, op = null) {
+    if (!this.caps.has('delete')) throw new AdapterError(`${this.app} cannot delete a post from Grabbit`);
+    const body = { path: this.appPath(rel), sha256 };
+    if (op) body.op = op;
+    const j = await this.call('POST', 'delete-post', body);
+    const postIdOk = (x) => (Number.isSafeInteger(x.postId) && x.postId > 0)
+      || (typeof x.postId === 'string' && /^[A-Za-z0-9_-]{1,64}$/.test(x.postId));
+    return this.confirm(j, (x) => Number.isSafeInteger(x.id) && x.id > 0
+      && Number.isSafeInteger(x.bytes) && x.bytes >= 0 && postIdOk(x)
+      && (x.uid == null || /^[A-Za-z0-9_-]{1,64}$/.test(String(x.uid))), 'post delete');
   }
 
   // What became of the link or hold call with key `op`: { found: false } (nothing

@@ -4,7 +4,7 @@ const assert = require('node:assert/strict');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
-const { planGroup, DupeTrash, HOLD_MS } = require('../dupe-trash');
+const { planGroup, checkRemoval, DupeTrash, HOLD_MS } = require('../dupe-trash');
 
 const ROOTS = {
   '/g': { owner: 'grabbit' },
@@ -1171,4 +1171,41 @@ test('a cross-disk move rechecks the removal rules after the copy: a copy that b
   assert.equal(fs.readFileSync(b, 'utf8'), 'same bytes', 'the newly protected copy stays in place');
   assert.equal(trash.length, 0);
   assert.deepEqual(fs.readdirSync(trashDir).filter((n) => !n.startsWith('.')), [], 'the trash copy is undone');
+});
+
+test('a generated copy is never the keeper and never stands in for the original', () => {
+  // The oldest copy is a thumbnail in the app library; the original is in
+  // Grabbit's folder. The thumbnail anchors nothing.
+  const p = planGroup([
+    m(1, '/egram-lib', { rel: '_thumbs/f1.jpg' }),
+    m(2, '/g', { rel: 'original.jpg' }),
+    m(3, '/g', { rel: 'extra.jpg' }),
+  ], rootOf);
+  const q = byId(p);
+  assert.equal(p.keepId, 2);
+  assert.equal(q[2].suggested, false, 'the original is not offered against a thumbnail');
+  assert.match(q[2].why, /Best copy to keep/);
+  assert.equal(q[3].suggested, true, 'the extra Grabbit copy can still go');
+  // A web-optimised rendition in Grabbit's folder does not beat the original.
+  const w = planGroup([
+    m(1, '/g', { rel: 'clip.web.mp4' }),
+    m(2, '/g', { rel: 'clip.mp4' }),
+  ], rootOf);
+  assert.equal(w.keepId, 2);
+  assert.equal(byId(w)[1].suggested, true);
+  // Cache copies alone still plan among themselves.
+  const c = planGroup([
+    m(1, '/g', { rel: 'cache/a.jpg' }),
+    m(2, '/g', { rel: 'cache/b.jpg' }),
+  ], rootOf);
+  assert.equal(c.keepId, 1);
+  assert.equal(byId(c)[2].suggested, true);
+});
+
+test('checkRemoval refuses the original when only generated copies would remain', () => {
+  const original = m(1, '/g', { rel: 'original.jpg' });
+  const thumb = m(2, '/egram-lib', { rel: '_thumbs/t.jpg' });
+  assert.throws(() => checkRemoval(original, [original, thumb], rootOf), /generated files/);
+  const extra = m(3, '/g', { rel: 'extra.jpg' });
+  assert.doesNotThrow(() => checkRemoval(extra, [original, thumb, extra], rootOf));
 });

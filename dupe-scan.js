@@ -68,10 +68,20 @@ const realOrNull = (p) => {
 };
 const inside = (child, parent) => child === parent || child.startsWith(parent.endsWith(path.sep) ? parent : parent + path.sep);
 
-// The roots to scan, from the configured folders: missing ones dropped, the
-// same folder under two names kept once, and a folder inside another kept only
-// as part of the outer one. `exclude` folders (the data dir, the inbox drop)
-// are never entered.
+// The roots to scan, from the configured folders: missing ones dropped and
+// the same folder under two names kept once. `exclude` folders (the data
+// dir, the inbox drop) are never entered.
+//
+// A folder inside another root is where ownership can be lost: an app
+// library mounted inside Grabbit's download folder must stay the app's,
+// or its copies would read as Grabbit's own and could be trashed here.
+// So the most specific root wins whenever what it means differs from the
+// root around it (owner, app, import, 18+, mixed audience): it is scanned
+// as its own root and the outer walk does not enter it. A nested folder
+// that means the same as its parent (Grabbit's videos inside Grabbit's
+// library) stays part of the outer root, as before, so its files keep
+// their scan records and are not hashed again. The same folder named as
+// both Grabbit's and an app's is the app's.
 function planRoots(candidates, exclude = []) {
   const ex = exclude.map(realOrNull).filter(Boolean);
   const list = [];
@@ -80,11 +90,31 @@ function planRoots(candidates, exclude = []) {
     const real = realOrNull(c.path);
     if (!real) continue;
     if (ex.some((e) => inside(real, e))) continue;
-    if (list.some((x) => x.real === real)) continue;
+    const dup = list.find((x) => x.real === real);
+    if (dup) {
+      const adult = Boolean(dup.adult || c.adult);
+      const mixedAudience = Boolean(dup.mixedAudience || c.mixedAudience);
+      if (dup.owner === 'grabbit' && c.owner && c.owner !== 'grabbit') Object.assign(dup, { ...c, real });
+      dup.adult = adult || undefined;
+      dup.mixedAudience = mixedAudience || undefined;
+      continue;
+    }
     list.push({ ...c, real });
   }
-  return list.filter((r) => !list.some((o) => o !== r && inside(r.real, o.real) && o.real !== r.real))
-    .map((r) => ({ ...r, excluded: ex.filter((e) => inside(e, r.real)) }));
+  const meaning = (r) => [r.owner || '', r.app || '', r.import ? 'import' : '', r.importFor || '', r.adult ? 'adult' : '', r.mixedAudience ? 'mixed' : ''].join('\0');
+  const kept = list.filter((r) => {
+    const parent = list
+      .filter((o) => o !== r && o.real !== r.real && inside(r.real, o.real))
+      .sort((a, b) => b.real.length - a.real.length)[0];
+    return !parent || meaning(parent) !== meaning(r);
+  });
+  return kept.map((r) => ({
+    ...r,
+    excluded: [
+      ...ex.filter((e) => inside(e, r.real)),
+      ...kept.filter((o) => o !== r && o.real !== r.real && inside(o.real, r.real)).map((o) => o.real),
+    ],
+  }));
 }
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));

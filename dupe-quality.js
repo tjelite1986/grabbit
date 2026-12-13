@@ -84,7 +84,13 @@ const by = (fn, dir = -1) => (a, b) => (fn(a) === fn(b) ? a.id - b.id : dir * (f
 // scores: Map id -> { score, reasons } }.
 function choose(members, rule = 'recommended', manualId = null) {
   const scores = new Map(members.map((m) => [m.id, scoreMember(m, members)]));
-  const list = [...members];
+  // A generated copy (thumbnail, poster, cache) or a web-optimised
+  // rendition is never the keeper while an original is there, whatever
+  // rule the owner picked: it may be cleaned up as cache at any time, so
+  // the original must not be offered for removal against it. Manual
+  // selection is the owner's explicit choice and stays theirs.
+  const originals = members.filter((m) => !m.derivative && !m.webOptimized);
+  const list = rule === 'manual' || !originals.length ? [...members] : originals;
   let pick;
   switch (rule) {
     case 'highest_resolution': pick = list.sort(by((m) => pixels(m) * 1e6 + scores.get(m.id).score))[0]; break;

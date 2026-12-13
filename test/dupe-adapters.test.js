@@ -191,8 +191,8 @@ test('caps gate the operations: lookup without the cap is an empty Map, link and
   await assert.rejects(a.cacheClean(true), (e) => e instanceof AdapterError && /no cache cleanup/.test(e.message));
   assert.equal(await a.cache(), null);
   assert.equal(fetchImpl.calls.length, 0, 'a missing cap never reaches the app');
-  // The server's own wiring: egram has lookup + cache, no link.
-  const egram = adapter({ id: 'egram', app: 'egram', caps: ['lookup', 'cache'], fetchImpl });
+  // An adapter without the delete cap (egram before delete-post) refuses.
+  const egram = adapter({ id: 'egram', app: 'egram', caps: ['lookup', 'cache', 'delete'], fetchImpl });
   await rejectsAdapter(egram.link('a.mp4', 'b.mp4', 'f'.repeat(64)), { message: /egram cannot share/ });
   assert.equal(fetchImpl.calls.length, 0);
 });
@@ -421,4 +421,50 @@ test('link sends the op key only to an app with opstatus, and opStatus validates
     await rejectsAdapter(ad.opStatus(OP), { status: 424, message: /does not recognise/ });
   }
   await rejectsAdapter(adapter({ fetchImpl }).opStatus(OP), { message: /cannot look up/ });
+});
+
+test('deletePost sends path, sha256 and the op key, and requires the held entry in the answer', async () => {
+  const sha = 'd'.repeat(64);
+  const op = 'e'.repeat(32);
+  const fetchImpl = stubFetch(() => jsonRes(200, { id: 9, uid: 'u1', bytes: 123, postId: 42 }));
+  const a = adapter({ id: 'egram', app: 'egram', caps: ['lookup', 'cache', 'delete'], fetchImpl });
+  const j = await a.deletePost('creator/post.jpg', sha, op);
+  assert.deepEqual(j, { id: 9, uid: 'u1', bytes: 123, postId: 42 });
+  assert.equal(fetchImpl.calls[0].url, 'http://tik.internal:3000/api/dedupe/v1/delete-post');
+  assert.equal(fetchImpl.calls[0].init.headers['x-grabbit-dedupe-token'], TOKEN);
+  assert.deepEqual(fetchImpl.calls[0].body, { path: 'creator/post.jpg', sha256: sha, op });
+  // No delete cap: never reaches the app.
+  await rejectsAdapter(adapter({ id: 'egram', app: 'egram', caps: ['lookup', 'cache'], fetchImpl }).deletePost('a.jpg', sha),
+    { message: /egram cannot delete a post/ });
+  assert.equal(fetchImpl.calls.length, 1);
+  // An answer without the promised shape stays pending (the app may have
+  // soft-deleted the post).
+  for (const bad of [{ ok: true }, { id: 9, bytes: 1 }, { id: 9, bytes: 1, postId: 0 }, { id: 9, bytes: -1, postId: 2 }]) {
+    const badFetch = stubFetch(() => jsonRes(200, bad));
+    await assert.rejects(adapter({ id: 'egram', app: 'egram', caps: ['delete'], fetchImpl: badFetch }).deletePost('a.jpg', sha),
+      (e) => e.stalled === true && e.status === 424, JSON.stringify(bad));
+  }
+});
+
+test('deletePost surfaces a multi-media refusal with its fix, as a definite refusal', async () => {
+  const fetchImpl = stubFetch(() => jsonRes(409, {
+    error: 'The post has several media files',
+    fix: 'Remove the post in egram itself, or split it first.',
+  }));
+  const a = adapter({ id: 'egram', app: 'egram', caps: ['lookup', 'cache', 'delete'], fetchImpl });
+  await assert.rejects(a.deletePost('creator/post.jpg', 'd'.repeat(64)), (e) => {
+    assert.ok(e instanceof AdapterError);
+    assert.equal(e.status, 409);
+    assert.equal(e.stalled, false, 'a 409 refusal changed nothing');
+    assert.match(e.message, /several media/);
+    assert.match(e.fix, /split it/);
+    return true;
+  });
+  // Restore and purge name the held entry by id and uid.
+  const fetch2 = stubFetch(okReply);
+  const b = adapter({ id: 'egram', app: 'egram', caps: ['lookup', 'cache', 'delete'], fetchImpl: fetch2 });
+  await b.restore('9:u1');
+  await b.purge('9:u1');
+  assert.deepEqual(fetch2.calls.map((c) => [c.url.split('/v1/')[1], c.body]),
+    [['restore', { id: 9, uid: 'u1' }], ['purge', { id: 9, uid: 'u1' }]]);
 });
