@@ -115,15 +115,20 @@ test('extra yt-dlp args: allowlist contract', async (t) => {
     assert.deepEqual(list.body.templates.map((x) => x.args), ['--write-subs --sub-langs en']);
   });
 
-  await t.test('the internal principal keeps xargs (it is an owner-level caller)', async () => {
-    const r = await s.call(`/api/jobs/start?${startQ('--embed-subs')}`, { headers: s.internal });
+  await t.test('the owner keeps xargs', async () => {
+    const r = await s.call(`/api/jobs/start?${startQ('--embed-subs')}`);
     assert.equal(r.status, 200, r.text);
     assert.deepEqual(scheduled(s).find((x) => x.id === r.body.jobId).params.extraArgs, ['--embed-subs']);
   });
 
-  await t.test('the internal principal is refused the same disallowed flags', async () => {
-    const r = await s.call(`/api/jobs/start?${startQ('--exec id')}`, { headers: s.internal });
+  await t.test('the owner is refused the same disallowed flags', async () => {
+    const r = await s.call(`/api/jobs/start?${startQ('--exec id')}`);
     assert.equal(r.status, 400);
+  });
+
+  await t.test('the internal principal cannot start jobs at all, xargs or not', async () => {
+    const r = await s.call(`/api/jobs/start?${startQ('--embed-subs')}`, { headers: s.internal });
+    assert.equal(r.status, 403);
   });
 });
 

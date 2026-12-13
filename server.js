@@ -1392,11 +1392,31 @@ function parseCookies(header) {
 // So the bypass now has to be asked for: without GRABBIT_INTERNAL_TOKEN there is
 // no way to tell a neighbouring container from the internet, and therefore no
 // internal traffic either.
+// Constant-time secret comparison. Byte lengths first, like the login
+// compare: timingSafeEqual throws on a length mismatch.
+function safeEqualStr(a, b) {
+  const x = Buffer.from(String(a ?? ''), 'utf8');
+  const y = Buffer.from(String(b ?? ''), 'utf8');
+  return x.length === y.length && x.length > 0 && crypto.timingSafeEqual(x, y);
+}
 const isInternal = (req) =>
   !!INTERNAL_TOKEN &&
   !req.headers['x-forwarded-host'] &&
-  req.headers['x-grabbit-token'] === INTERNAL_TOKEN;
-const isAuthed = (req) => parseCookies(req.headers.cookie)[AUTH_COOKIE] === AUTH_TOKEN;
+  safeEqualStr(req.headers['x-grabbit-token'], INTERNAL_TOKEN);
+const isAuthed = (req) => safeEqualStr(parseCookies(req.headers.cookie)[AUTH_COOKIE], AUTH_TOKEN);
+
+// The internal token is a download contract, not an admin session: co-hosted
+// apps call the synchronous save endpoints and nothing else (CLAUDE.md,
+// "Contracts with callers"). Everything else -- the job system, history,
+// config, the gateways -- is the owner's, so a leaked token can queue saves
+// to the destinations the contract already allowed, and no more. Phone apps
+// never present this token: they sign in with a password (shared or their
+// own GDA client password) or a GDA bearer token, and a request through the
+// reverse proxy cannot be internal at all (X-Forwarded-Host is set).
+const INTERNAL_PATHS = new Set(['/api/download', '/api/download-all']);
+function isInternalPath(req) {
+  return req.method === 'GET' && INTERNAL_PATHS.has(req.path.toLowerCase());
+}
 
 // --- GDA v1 app clients (gda.js) --------------------------------------------
 // Apps may sign in with a password of their own (legacy /login, same cookie
@@ -1749,6 +1769,10 @@ app.use((req, res, next) => {
   const who = principalOf(req);
   if (who && !who.revoked) {
     req.principal = who;
+    if (who.kind === 'internal') {
+      if (isInternalPath(req)) return next();
+      return res.status(403).json({ ok: false, error: 'Not for internal callers' });
+    }
     if (who.audience === 'admin') return next();
     if (isAppClientPath(req)) {
       gdaRegistry.touch(who.id);

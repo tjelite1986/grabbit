@@ -107,9 +107,33 @@ test('authentication gate', async (t) => {
 test('internal principal: recognised only by the exact secret, never by a missing header', async (t) => {
   const s = await boot(t);
 
-  await t.test('the right secret is admitted without a cookie', async () => {
-    const r = await s.call('/api/history', { headers: { 'X-Grabbit-Token': INTERNAL_TOKEN } });
-    assert.equal(r.status, 200);
+  await t.test('the right secret is admitted to the download contract without a cookie', async () => {
+    // An invalid URL proves admission (400 from the handler, not 401/403
+    // from the gate) without resolving or downloading anything.
+    for (const p of ['/api/download?url=notaurl', '/api/download-all?url=notaurl']) {
+      const r = await s.call(p, { headers: { 'X-Grabbit-Token': INTERNAL_TOKEN } });
+      assert.notEqual(r.status, 401, p);
+      assert.notEqual(r.status, 403, p);
+    }
+  });
+
+  await t.test('the internal token reaches nothing beyond the download contract', async () => {
+    const denied = [
+      ['GET', '/api/history'],
+      ['GET', '/api/config'],
+      ['GET', '/api/health'],
+      ['GET', '/api/resolve?url=https%3A%2F%2Fexample.com%2Fx'],
+      ['GET', '/api/v1/whoami'],
+      ['GET', '/api/jobs'],
+      ['POST', '/api/download?url=notaurl'],
+      ['POST', '/api/logout'],
+      ['GET', '/'],
+    ];
+    for (const [method, p] of denied) {
+      const r = await s.call(p, { method, headers: { 'X-Grabbit-Token': INTERNAL_TOKEN } });
+      assert.equal(r.status, 403, `${method} ${p}: ${r.text}`);
+      assert.deepEqual(r.body, { ok: false, error: 'Not for internal callers' }, `${method} ${p}`);
+    }
   });
 
   await t.test('no credential at all is refused (absence of X-Forwarded-Host is not trust)', async () => {
@@ -121,27 +145,24 @@ test('internal principal: recognised only by the exact secret, never by a missin
   await t.test('a wrong, empty or differently cased secret is refused', async () => {
     // (Surrounding whitespace is not tested: HTTP strips it from header values.)
     for (const v of ['wrong', '', INTERNAL_TOKEN.toUpperCase(), `${INTERNAL_TOKEN}x`, INTERNAL_TOKEN.slice(0, -1)]) {
-      const r = await s.call('/api/history', { headers: { 'X-Grabbit-Token': v } });
+      const r = await s.call('/api/download?url=notaurl', { headers: { 'X-Grabbit-Token': v } });
       assert.equal(r.status, 401, JSON.stringify(v));
     }
   });
 
   await t.test('the right secret through the proxy (X-Forwarded-Host set) is not internal', async () => {
-    const r = await s.call('/api/history', { headers: { 'X-Grabbit-Token': INTERNAL_TOKEN, 'X-Forwarded-Host': 'grabbit.example.com' } });
+    const r = await s.call('/api/download?url=notaurl', { headers: { 'X-Grabbit-Token': INTERNAL_TOKEN, 'X-Forwarded-Host': 'grabbit.example.com' } });
     assert.equal(r.status, 401);
   });
 
-  await t.test('the internal principal may start jobs on every target and keeps owner-only parameters', async () => {
+  await t.test('the internal principal may not start jobs (the job system is the web UI)', async () => {
     const before = scheduledIds(s).length;
     const r = await s.call(`/api/jobs/start?${startQuery({ dest: 'elite', channel: '18plus', folder: 'custom-folder' })}`, {
       headers: { 'X-Grabbit-Token': INTERNAL_TOKEN },
     });
-    assert.equal(r.status, 200, r.text);
-    assert.deepEqual(Object.keys(r.body).sort(), ['jobId', 'ok', 'scheduled']);
-    assert.equal(scheduledIds(s).length, before + 1);
-    const sched = s.readJson('scheduled.json').find((x) => x.id === r.body.jobId);
-    assert.equal(sched.params.folder, 'custom-folder');
-    assert.equal(sched.clientId, 'internal');
+    assert.equal(r.status, 403, r.text);
+    assert.deepEqual(r.body, { ok: false, error: 'Not for internal callers' });
+    assert.equal(scheduledIds(s).length, before);
   });
 });
 
@@ -397,12 +418,10 @@ test('route=smart access (D3, characterised; the decision stays with the owner)'
     assert.deepEqual(r.body, { ok: false, error: 'route=smart is only available to the owner.' });
   });
 
-  await t.test('D3: the internal principal is admitted today (spec says owner web UI only)', async () => {
-    // Current behaviour, pinned so a change is deliberate. The desired
-    // behaviour, if the owner decides so, is in test/known-gaps.test.js.
+  await t.test('D3: the internal principal is refused route=smart (owner web UI only)', async () => {
     const r = await s.call(`/api/jobs/start?${smart}`, { headers: s.internal });
-    assert.equal(r.status, 200, r.text);
-    assert.equal(s.readJson('scheduled.json').find((x) => x.id === r.body.jobId).params.route, 'smart');
+    assert.equal(r.status, 403, r.text);
+    assert.deepEqual(r.body, { ok: false, error: 'Not for internal callers' });
   });
 
   await t.test('the shared password is the owner (legacy-shared), not an app', async () => {
@@ -464,13 +483,13 @@ test('synchronous co-hosted endpoints: /api/resolve, /api/download (device=0) an
   await t.test('/api/resolve failures are 422 JSON, never 5xx', async (tt) => {
     const s = await boot(tt);
     for (const url of ['http://127.0.0.1/x', 'http://[::1]/x']) {
-      const r = await s.call(`/api/resolve?url=${encodeURIComponent(url)}`, { headers: s.internal });
+      const r = await s.call(`/api/resolve?url=${encodeURIComponent(url)}`);
       assert.equal(r.status, 422, `${url}: ${r.text}`);
       assert.equal(r.body.ok, false, r.text);
       assert.match(r.body.error, /non-public address/, url);
       assert.deepEqual(Object.keys(r.body).sort(), ['error', 'ok']);
     }
-    const bad = await s.call('/api/resolve?url=notaurl', { headers: s.internal });
+    const bad = await s.call('/api/resolve?url=notaurl');
     assert.equal(bad.status, 400);
     assert.deepEqual(bad.body, { ok: false, error: 'Invalid URL' });
   });

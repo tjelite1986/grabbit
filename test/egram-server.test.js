@@ -130,7 +130,7 @@ async function login(base) {
   return (res.headers.getSetCookie() || []).map((v) => v.split(';')[0]).find((v) => /^grabbit_auth=.+/.test(v));
 }
 
-const config = async (base) => (await fetch(`${base}/api/config`, { headers: { 'X-Grabbit-Token': INTERNAL } })).json();
+const config = async (base) => (await fetch(`${base}/api/config`, { headers: { Cookie: await login(base) } })).json();
 
 // Profiles known to Grabbit only: Elitogram has no idea. `naughty` is 18+ by
 // its alias; the 18+ `shady` profile is known only by the Instagram account
