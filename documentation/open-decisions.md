@@ -1,4 +1,4 @@
-# Open decisions (D3, D4; D1 and D2 closed)
+# Open decisions (D4; D1, D2 and D3 closed)
 
 Four pre-existing discrepancies found by the structure audit and re-checked
 against the application code of commit `73547d3`. They are
@@ -9,7 +9,7 @@ so search by symbol.
 |-----|------|----------------|
 | D1 | Registry recovery | Closed: quarantine, restore newest usable snapshot, never write a reconstruction over the damaged original |
 | D2 | Extractor fetches | Closed: every extractor uses `safeFetch()` |
-| D3 | `route=smart` | Exclude the internal principal, or amend the spec? |
+| D3 | `route=smart` | Closed: owner web UI only; the internal principal is refused |
 | D4 | Routing log | Record a history row for save-only early returns? |
 
 ## D1. Registry rebuilt from capped history after corruption — closed
@@ -38,16 +38,14 @@ curl_cffi fetch the same manual per-hop redirect check, and running
 `assertPublicUrl()` on `enrichJob`'s pageUrl. A guard test pins the empty
 plain-fetch list, so a new extractor cannot reintroduce it unreviewed.
 
-## D3. `route=smart` admits the internal principal
+## D3. `route=smart` admits the internal principal — closed
 
-- The opt-in check is `who.audience !== 'admin'` (`server.js:8615`).
-  `gda.INTERNAL` has `audience: 'admin'` (`gda.js:418`) and `principalOf()`
-  returns it for a valid internal header (`server.js:1421-1423`).
-- So a co-hosted caller presenting `X-Grabbit-Token` can request smart routing
-  on `/api/jobs/start`. The spec says "owner web UI jobs" only. The
-  synchronous `/api/download*` endpoints are unaffected.
-- Decision for the owner: also require `who.kind !== 'internal'`, or amend the
-  spec to allow internal callers?
+Closed by the owner's decision: `route=smart` is owner web UI only. The
+internal token is limited to the synchronous download contract
+(`GET /api/download`, `GET /api/download-all`) at the gate, so it cannot
+reach `/api/jobs/start` at all, and the opt-in check in `startJobFromQuery()`
+also refuses `who.kind === 'internal'` outright, so the rule holds even if
+the gate changes. Pinned by `test/guard-http.test.js`.
 
 ## D4. Smart Routing decision without a history row
 

@@ -1,6 +1,6 @@
 'use strict';
 // KNOWN GAPS. Each test states the protection we would want for an open owner
-// decision (documentation/open-decisions.md, D3, D4; D1 and D2 are closed) and runs it against the
+// decision (documentation/open-decisions.md, D4; D1, D2 and D3 are closed) and runs it against the
 // current code. Current behaviour is pinned separately by the ordinary tests
 // (guard-storage, guard-url, guard-http, guard-jobs).
 //
@@ -43,18 +43,6 @@ function gap(name, decision, fn) {
     t.todo(`GAP CLOSED: ${decision} now behaves as desired; remove this test (see documentation/test-contracts.md)`);
   });
 }
-
-gap('route=smart is refused for the internal principal (owner web UI only)', 'D3', async (t, pre) => {
-  const s = await boot(t);
-  const base = { url: 'https://192.0.2.10/clip/1', dest: 'elite', channel: 'main', device: '0', at: String(FUTURE()) };
-  // The internal principal must still be able to schedule an ordinary job;
-  // otherwise a refusal below would prove nothing about route=smart.
-  const plain = await s.call(`/api/jobs/start?${new URLSearchParams(base)}`, { headers: s.internal });
-  pre(plain.status === 200, `an ordinary internal job start returned ${plain.status}: ${plain.text}`);
-  const r = await s.call(`/api/jobs/start?${new URLSearchParams({ ...base, route: 'smart' })}`, { headers: s.internal });
-  assert.equal(r.status, 400, `internal route=smart: ${r.status} ${r.text}`);
-  assert.deepEqual(r.body, { ok: false, error: 'route=smart is only available to the owner.' });
-});
 
 gap('every smart routing decision has a matching history row', 'D4', async (t, pre) => {
   const s = await boot(t, {

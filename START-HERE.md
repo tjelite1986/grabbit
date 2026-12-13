@@ -119,10 +119,8 @@ See `documentation/feature-map.md` for the full table. Short version:
 
 - **`smart-routing.js`**: pure functions. Decides the destination of a video
   being downloaded now. It is intended for eligible video jobs the owner's web
-  UI starts on `/api/jobs/start` with `route=smart` (opt-in). The check admits
-  any principal with the admin audience, so a co-hosted caller using the
-  internal token can currently request it too (open decision D3 in
-  `documentation/open-decisions.md`). Synchronous `/api/download*` and
+  UI starts on `/api/jobs/start` with `route=smart` (opt-in, owner only: app
+  clients and the internal token are refused, D3 closed). Synchronous `/api/download*` and
   `/api/v1` jobs never take it. Decision order: 18+ first (adult source class or
   adult audience), then the hard-coded `SOURCE_CLASSES` table (an unknown source
   goes to review), then orientation. Portrait rule: a portrait video from a
@@ -189,7 +187,7 @@ are kept on purpose; installed apps and push notifications still use them.
 - Self-hosted Docker images behind a reverse proxy. A cloud or sandbox session
   has no host, live data, `.env` or container logs. Deliver a branch and say
   how to verify live; do not claim production works.
-- Open owner decisions (D3, D4; D1 and D2 are closed) are listed in `documentation/open-decisions.md`.
+- Open owner decisions (D4; D1, D2 and D3 are closed) are listed in `documentation/open-decisions.md`.
 - Do not change the Dockerfile, CI, compose files or secrets as a side effect
   of a code or documentation task.
 - `docs/` is local-only and gitignored. `documentation/` is tracked.
@@ -202,7 +200,7 @@ are kept on purpose; installed apps and push notifications still use them.
 | `documentation/feature-map.md` | Feature to file map, tests |
 | `documentation/storage-map.md` | `DATA_DIR` stores, owner, backup, rollback |
 | `documentation/runtime.md` | Node version truth, external tools |
-| `documentation/open-decisions.md` | D1-D4: the closed D1/D2 decisions and the open D3/D4 ones |
+| `documentation/open-decisions.md` | D1-D4: the closed D1/D2/D3 decisions and the open D4 one |
 | `documentation/music-library-rules.md` | Music and library rules (moved from `CLAUDE.md`) |
 | `documentation/claude-workflow.md` | Token-efficient working method |
 | `documentation/test-contracts.md` | Guard tests: what they protect, how to run them, known gaps |

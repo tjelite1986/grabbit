@@ -9867,7 +9867,7 @@ function startJobFromQuery(query, who, via) {
   if (params.route) {
     // The owner's web UI only: an app names its own target, and a smart route
     // can end in a target the app was never allowed.
-    if (who.audience !== 'admin') return { status: 400, body: { ok: false, error: 'route=smart is only available to the owner.' } };
+    if (who.audience !== 'admin' || who.kind === 'internal') return { status: 400, body: { ok: false, error: 'route=smart is only available to the owner.' } };
     if (params.audio || !['elite', 'server'].includes(params.dest)) {
       return { status: 400, body: { ok: false, error: 'route=smart only routes video saves to Shorts or the server library.' } };
     }

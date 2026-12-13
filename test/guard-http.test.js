@@ -386,7 +386,7 @@ test('job start: parameter validation and response shape', async (t) => {
   });
 });
 
-test('route=smart access (D3, characterised; the decision stays with the owner)', async (t) => {
+test('route=smart access (D3 closed: owner web UI only)', async (t) => {
   const s = await boot(t, {
     seed: (dataDir) => {
       const gda = require('../gda');
