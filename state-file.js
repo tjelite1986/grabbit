@@ -162,7 +162,21 @@ function readJsonState(file, fallback, { backupDir = null, log = console } = {})
 //    holds; set/delete records are absolute per key and replay in order, so
 //    replaying them lands on the same state.
 
+// Fsync a directory so a rename or a new file inside it survives a power
+// cut, not just the file's contents. Best effort: some filesystems refuse,
+// and the write it guards has already happened either way.
+function fsyncDirSync(dir) {
+  let fd;
+  try {
+    fd = fs.openSync(dir, 'r');
+    fs.fsyncSync(fd);
+  } catch { /* best effort */ } finally {
+    if (fd !== undefined) fs.closeSync(fd);
+  }
+}
+
 function appendJournalSync(journalFile, record) {
+  const existed = fs.existsSync(journalFile);
   const fd = fs.openSync(journalFile, 'a');
   try {
     fs.writeSync(fd, JSON.stringify(record) + '\n');
@@ -170,6 +184,9 @@ function appendJournalSync(journalFile, record) {
   } finally {
     fs.closeSync(fd);
   }
+  // The first append creates the journal; make its directory entry durable
+  // too, or a power cut could keep the fsynced contents and lose the name.
+  if (!existed) fsyncDirSync(path.dirname(journalFile));
 }
 
 // The records in a journal file, oldest first. A missing file is an empty
@@ -287,6 +304,7 @@ module.exports = {
   quarantineCorrupt,
   newestSnapshot,
   readJsonState,
+  fsyncDirSync,
   appendJournalSync,
   readJournal,
   applyJournalRecords,

@@ -49,6 +49,7 @@ them.
 
 | Path | Owner | Notes |
 |------|-------|-------|
+| `downloaded.journal.jsonl` | `server.js`, `state-file.js` | Registry marks since the last compaction of `downloaded.json`, one fsynced JSON line each (`{"set":{...}}` / `{"del":[...]}`), replayed at boot and truncated when the registry is compacted (5 s after the first pending mark, at 500 pending, or on shutdown/snapshot/batch drain/manual mark). Not snapshotted: a snapshot compacts first, so it holds the whole registry. Holds source URLs and file names: **treat as sensitive**. |
 | `items.db` | `item-store.js` | SQLite (WAL). Migrations copy the DB first (`VACUUM INTO`). A newer DB than the code is refused. |
 | `dupes.db` | `dupe-store.js` | SQLite for the Duplicate Manager |
 | `dupe-trash/` | `dupe-trash.js` | Duplicates set aside, restorable |
@@ -94,6 +95,11 @@ Exceptions:
   read does not cap it; rows without a URL add nothing, so the seed usually
   holds fewer entries. This is the open decision
   D1 in `documentation/open-decisions.md`; do not rely on it as recovery.
+  Either way, `downloaded.journal.jsonl` is then replayed over the result:
+  journaled marks are newer than the file, a restored snapshot and the
+  history floor alike, and replaying them does not change the recovery
+  decision above. A torn final journal line (a power cut mid-append) is
+  skipped and logged; at most that one mark is lost.
 - `profiles.json` fails closed. After a failed recovery it writes
   `profiles.json.damaged` and refuses every read until the owner repairs the
   kept `.corrupt` file, removes the marker and restarts. The read-only path

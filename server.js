@@ -571,6 +571,9 @@ function readJsonState(file, fallback) {
 // day that already ran is skipped, so a container recreated hourly costs nothing.
 function snapshotState() {
   if (!STATE_BACKUP_DAYS) return null;
+  // The registry journals its marks between compactions; a snapshot must
+  // hold the whole registry, so compact before copying.
+  flushDownloaded();
   const day = new Date().toISOString().slice(0, 10);
   const dir = path.join(STATE_BACKUP_DIR, day);
   try {
@@ -669,9 +672,53 @@ function deleteHistory(id) {
 // ---------------------------------------------------------------------------
 // Downloaded registry: which source videos have already been saved, so
 // playlist views can mark them and "download new" skips them. Unlike the
-// history log this is unbounded (it's the source of truth for dedup).
+// history log this is unbounded (it's the source of truth for dedup), so it
+// is not rewritten whole on every mark any more: each mutation is appended
+// to a journal as one fsynced line (the durability the whole-file write
+// gave, at a fixed small cost) and the whole file is compacted when writes
+// coalesce -- 5 s after the first pending mark, at 500 pending, or on an
+// explicit flush (shutdown, a daily snapshot, the job queue draining, a
+// manual mark/unmark). state-file.js states the crash semantics; in short,
+// a mark that returned survives a power cut via journal replay, and a torn
+// final append loses at most that one mark. The journal is not in
+// STATE_FILES: it is transient, and snapshotState() compacts before copying
+// so a snapshot never needs it.
 const DOWNLOADED_FILE = path.join(DATA_DIR, 'downloaded.json');
+const DOWNLOADED_JOURNAL_FILE = path.join(DATA_DIR, 'downloaded.journal.jsonl');
+const REGISTRY_COMPACT_MS = 5000;
+const REGISTRY_COMPACT_MAX = 500;
 let downloadedCache = null;
+// Bumped on every registry mutation; the profile-stats cache keys on it.
+let downloadedVersion = 0;
+const downloadedWriter = stateFile.createCoalescedWriter({
+  delayMs: REGISTRY_COMPACT_MS,
+  maxPending: REGISTRY_COMPACT_MAX,
+  write: () => {
+    if (!downloadedCache) return;
+    writeJsonAtomic(DOWNLOADED_FILE, downloadedCache);
+    // The rename must be durable before the journal is truncated, or a
+    // power cut could revert the registry and keep the truncation.
+    stateFile.fsyncDirSync(DATA_DIR);
+    stateFile.clearJournalSync(DOWNLOADED_JOURNAL_FILE);
+  },
+  onError: (e) => console.warn('downloaded registry write failed:', e.message),
+});
+function flushDownloaded() {
+  return downloadedWriter.flush();
+}
+// Record one registry mutation durably and arm the compaction. The map in
+// memory is already mutated by the caller; if the journal append itself
+// fails, the compaction still writes the whole map, so the mark is only as
+// exposed as it was when every mark rewrote the file and that write failed.
+function journalDownloaded(record) {
+  downloadedVersion++;
+  try {
+    stateFile.appendJournalSync(DOWNLOADED_JOURNAL_FILE, record);
+  } catch (e) {
+    console.warn('downloaded registry journal write failed:', e.message);
+  }
+  downloadedWriter.note();
+}
 
 // Stable identity for a media URL: YouTube variants (music./www./youtu.be/
 // shorts) collapse to the video id; other URLs drop query/hash noise.
@@ -696,20 +743,32 @@ function readDownloaded() {
     const stored = readJsonState(DOWNLOADED_FILE, null);
     if (stored && typeof stored === 'object' && !Array.isArray(stored)) {
       downloadedCache = stored;
-      return downloadedCache;
+    } else {
+      // Nothing on disk (or nothing recoverable): seed from the history log so a
+      // first run still counts earlier downloads. History is capped at
+      // HISTORY_MAX, so this is a floor, not the real registry — readJsonState
+      // has already kept any damaged file, which is the copy worth repairing.
+      downloadedCache = {};
+      for (const e of readHistory()) {
+        if (e.sourceUrl) downloadedCache[mediaKey(e.sourceUrl)] = { filename: e.filename || null, at: e.time || Date.now() };
+      }
+      try {
+        writeJsonAtomic(DOWNLOADED_FILE, downloadedCache);
+      } catch {
+        /* best effort */
+      }
     }
-    // Nothing on disk (or nothing recoverable): seed from the history log so a
-    // first run still counts earlier downloads. History is capped at
-    // HISTORY_MAX, so this is a floor, not the real registry — readJsonState
-    // has already kept any damaged file, which is the copy worth repairing.
-    downloadedCache = {};
-    for (const e of readHistory()) {
-      if (e.sourceUrl) downloadedCache[mediaKey(e.sourceUrl)] = { filename: e.filename || null, at: e.time || Date.now() };
-    }
-    try {
-      writeJsonAtomic(DOWNLOADED_FILE, downloadedCache);
-    } catch {
-      /* best effort */
+    // Marks journaled since the last compaction are newer than any base
+    // above -- the file, a restored snapshot, or the history floor -- so
+    // replay them over it. This does not change the recovery decision
+    // readJsonState already made (D1 stays the owner's); it only stops
+    // fsynced marks being lost because compaction had not run yet.
+    const { records, torn } = stateFile.readJournal(DOWNLOADED_JOURNAL_FILE);
+    if (torn) console.warn(`downloaded registry journal: skipped ${torn} torn line(s)`);
+    const applied = stateFile.applyJournalRecords(downloadedCache, records);
+    if (applied) {
+      downloadedVersion++;
+      downloadedWriter.note(applied);
     }
   }
   return downloadedCache;
@@ -738,14 +797,11 @@ function markDownloaded(sourceUrl, filename, site, mediaId, channel, job = null,
   }
   const map = readDownloaded();
   const entry = { filename: filename || null, at: Date.now(), channel: channel || null };
-  map[mediaKey(sourceUrl)] = entry;
+  const set = { [mediaKey(sourceUrl)]: entry };
   const key = idKey(site, mediaId);
-  if (key) map[key] = entry;
-  try {
-    writeJsonAtomic(DOWNLOADED_FILE, map);
-  } catch (e) {
-    console.warn('downloaded registry write failed:', e.message);
-  }
+  if (key) set[key] = entry;
+  Object.assign(map, set);
+  journalDownloaded({ set });
 }
 
 function downloadedEntry(sourceUrl, site, mediaId) {
@@ -2538,7 +2594,21 @@ function saveThumbIndex(now = false) {
     if (thumbIndexTimer.unref) thumbIndexTimer.unref();
   }
 }
-process.on('exit', () => saveThumbIndex(true));
+process.on('exit', () => {
+  saveThumbIndex(true);
+  flushDownloaded();
+});
+// A container stop sends SIGTERM, which does not emit 'exit': without this
+// the journal would still replay at the next boot (nothing is lost), but
+// the registry file and thumb index would be left uncompacted for whoever
+// reads them next. Flush both, then exit as a clean stop.
+for (const signal of ['SIGTERM', 'SIGINT']) {
+  process.on(signal, () => {
+    try { saveThumbIndex(true); } catch { /* exiting anyway */ }
+    try { flushDownloaded(); } catch { /* exiting anyway */ }
+    process.exit(0);
+  });
+}
 // The index key of a picture address: a site URL or Grabbit's own frame id.
 function thumbKeyOf(thumbnail) {
   const s = String(thumbnail || '');
@@ -7701,6 +7771,7 @@ app.post('/api/downloaded/mark', (req, res) => {
   const url = req.query.url;
   if (!validUrl(url)) return res.status(400).json({ ok: false, error: 'Invalid URL' });
   markDownloaded(url, null);
+  flushDownloaded();
   res.json({ ok: true });
 });
 
@@ -7709,12 +7780,10 @@ app.post('/api/downloaded/unmark', (req, res) => {
   const url = req.query.url;
   if (!validUrl(url)) return res.status(400).json({ ok: false, error: 'Invalid URL' });
   const map = readDownloaded();
-  delete map[mediaKey(url)];
-  try {
-    writeJsonAtomic(DOWNLOADED_FILE, map);
-  } catch (e) {
-    console.warn('downloaded registry write failed:', e.message);
-  }
+  const key = mediaKey(url);
+  delete map[key];
+  journalDownloaded({ del: [key] });
+  flushDownloaded();
   res.json({ ok: true });
 });
 
@@ -8095,19 +8164,16 @@ app.post('/api/music/edit', express.json(), async (req, res) => {
     // The downloaded registry shows the file name it saved; keep it truthful
     // so a later scan can still tie this file back to its source url.
     const map = readDownloaded();
-    let touched = false;
-    for (const v of Object.values(map)) {
+    const set = {};
+    for (const [k, v] of Object.entries(map)) {
       if (v && v.filename === row.filename) {
         v.filename = target.filename;
-        touched = true;
+        set[k] = v;
       }
     }
-    if (touched) {
-      try {
-        writeJsonAtomic(DOWNLOADED_FILE, map);
-      } catch (e) {
-        console.warn('downloaded registry write failed:', e.message);
-      }
+    if (Object.keys(set).length) {
+      journalDownloaded({ set });
+      flushDownloaded();
     }
   }
 
@@ -9963,6 +10029,7 @@ async function runRetryCycle() {
     }
   } finally {
     retryRunning = false;
+    flushDownloaded();
   }
 }
 setInterval(runRetryCycle, 5 * 60 * 1000).unref();
@@ -10075,6 +10142,8 @@ function scheduleJob(job, params) {
         activeJobs--;
         const next = pendingJobs.shift();
         if (next) next();
+        // The batch is done: compact the registry marks it journaled.
+        else if (!activeJobs) flushDownloaded();
       });
   };
   if (activeJobs < MAX_ACTIVE_JOBS) run();
