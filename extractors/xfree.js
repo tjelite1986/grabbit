@@ -8,7 +8,7 @@
 // video ids; the rest load via a Cloudflare-challenge-gated XHR we can't reach,
 // so whole-profile is limited to the clips present in the page.
 
-const { spawn } = require('child_process');
+const { runBounded } = require('../bounded');
 const { assertPublicUrl } = require('../url-guard');
 
 const UA =
@@ -39,26 +39,23 @@ function isProfile(url) {
 // URL guard, the way safeFetch does, so an open redirect on xfree.com cannot
 // steer the server at an internal address. The python side prints the status
 // and Location header on the first two lines, then the body.
-function impersonateOnce(url) {
-  return new Promise((resolve, reject) => {
-    const code =
-      'import sys\nfrom curl_cffi import requests\n' +
-      'r=requests.get(sys.argv[1],impersonate="chrome124",timeout=30,allow_redirects=False)\n' +
-      'sys.stdout.write(str(r.status_code)+"\\n"+r.headers.get("location","")+"\\n"+r.text)';
-    const p = spawn(PYTHON, ['-c', code, url]);
-    let out = '';
-    let err = '';
-    p.stdout.on('data', (d) => (out += d));
-    p.stderr.on('data', (d) => (err += d));
-    p.on('error', reject);
-    p.on('close', (c) => {
-      if (c !== 0) return reject(new Error(err.trim().split('\n').pop() || `impersonate fetch exited ${c}`));
-      const nl1 = out.indexOf('\n');
-      const nl2 = out.indexOf('\n', nl1 + 1);
-      if (nl1 < 0 || nl2 < 0) return reject(new Error('impersonate fetch returned no status'));
-      resolve({ status: Number(out.slice(0, nl1)), location: out.slice(nl1 + 1, nl2), body: out.slice(nl2 + 1) });
-    });
+async function impersonateOnce(url) {
+  const code =
+    'import sys\nfrom curl_cffi import requests\n' +
+    'r=requests.get(sys.argv[1],impersonate="chrome124",timeout=30,allow_redirects=False)\n' +
+    'sys.stdout.write(str(r.status_code)+"\\n"+r.headers.get("location","")+"\\n"+r.text)';
+  // Bounded on top of the python timeout: a wedged interpreter must not hold
+  // its job slot, and a page body is capped like every other probe.
+  const r = await runBounded(PYTHON, ['-c', code, url], {
+    timeoutMs: 45_000,
+    maxStdoutBytes: 8 * 1024 * 1024,
   });
+  if (r.timedOut) throw new Error('impersonate fetch timed out');
+  if (r.code !== 0) throw new Error(r.err.trim().split('\n').pop() || `impersonate fetch exited ${r.code}`);
+  const nl1 = r.out.indexOf('\n');
+  const nl2 = r.out.indexOf('\n', nl1 + 1);
+  if (nl1 < 0 || nl2 < 0) throw new Error('impersonate fetch returned no status');
+  return { status: Number(r.out.slice(0, nl1)), location: r.out.slice(nl1 + 1, nl2), body: r.out.slice(nl2 + 1) };
 }
 
 async function impersonateFetch(url) {

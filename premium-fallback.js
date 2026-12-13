@@ -6,7 +6,8 @@
 // target in its watch page; when it does not, a plain search for the track
 // usually surfaces a free counterpart. See yt-dlp/yt-dlp#14066.
 
-const { spawn } = require('child_process');
+const { runBounded, readTextCapped } = require('./bounded');
+const { safeFetch } = require('./url-guard');
 
 const YTDLP = process.env.YTDLP_BIN || 'yt-dlp';
 // A browser UA is required for music.youtube.com to serve the real watch page.
@@ -46,13 +47,12 @@ function youtubeVideoId(url) {
 }
 
 async function fetchText(url) {
-  const res = await fetch(url, {
+  const res = await safeFetch(url, {
     headers: { 'user-agent': UA, 'accept-language': 'en' },
-    redirect: 'follow',
     signal: AbortSignal.timeout(15000),
   });
   if (!res.ok) throw new Error(`HTTP ${res.status}`);
-  return res.text();
+  return readTextCapped(res, 8 * 1024 * 1024);
 }
 
 // The music.youtube.com watch page for a locked ID carries the free
@@ -88,30 +88,28 @@ const VARIANT = /\b(remix|nightcore|live|cover|acoustic|akustisk|karaoke|instrum
 
 // Cheap playability probe — a premium/region-locked counterpart must never be
 // returned as the "free" alternate (the redirect target can itself be locked).
-function isPlayable(id) {
-  return new Promise((resolve) => {
-    const p = spawn(YTDLP, ['--simulate', '--no-warnings', '--no-playlist', '-O', '%(id)s', '--', `https://www.youtube.com/watch?v=${id}`]);
-    p.on('close', (code) => resolve(code === 0));
-    p.on('error', () => resolve(false));
-  });
+async function isPlayable(id) {
+  const r = await runBounded(
+    YTDLP,
+    ['--simulate', '--no-warnings', '--no-playlist', '-O', '%(id)s', '--', `https://www.youtube.com/watch?v=${id}`],
+    { timeoutMs: 60_000, maxStdoutBytes: 64 * 1024 }
+  );
+  return r.code === 0;
 }
 
-function flatSearch(query, n = 8) {
-  return new Promise((resolve) => {
-    // stderr discarded — an unread pipe can fill up and block yt-dlp forever.
-    const p = spawn(YTDLP, ['--flat-playlist', '-J', '--no-warnings', '--', `ytsearch${n}:${query}`], { stdio: ['ignore', 'pipe', 'ignore'] });
-    let out = '';
-    p.stdout.on('data', (d) => (out += d));
-    p.on('close', () => {
-      try {
-        const data = JSON.parse(out);
-        resolve(Array.isArray(data.entries) ? data.entries.filter(Boolean) : []);
-      } catch {
-        resolve([]);
-      }
-    });
-    p.on('error', () => resolve([]));
+async function flatSearch(query, n = 8) {
+  // stderr discarded — an unread pipe can fill up and block yt-dlp forever.
+  const r = await runBounded(YTDLP, ['--flat-playlist', '-J', '--no-warnings', '--', `ytsearch${n}:${query}`], {
+    timeoutMs: 60_000,
+    maxStdoutBytes: 8 * 1024 * 1024,
+    stdio: ['ignore', 'pipe', 'ignore'],
   });
+  try {
+    const data = JSON.parse(r.out);
+    return Array.isArray(data.entries) ? data.entries.filter(Boolean) : [];
+  } catch {
+    return [];
+  }
 }
 
 // Search for free uploads of the same track, ranked closest-match first: the

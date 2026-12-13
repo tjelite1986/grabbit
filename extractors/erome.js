@@ -11,6 +11,7 @@
 
 const { cleanTitle } = require('./util');
 const { safeFetch } = require('../url-guard');
+const { readTextCapped } = require('../bounded');
 
 const UA =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36';
@@ -32,9 +33,9 @@ function isProfile(url) {
 }
 
 async function fetchAlbum(url) {
-  const r = await safeFetch(url, { headers: { 'User-Agent': UA } });
+  const r = await safeFetch(url, { headers: { 'User-Agent': UA }, signal: AbortSignal.timeout(20_000) });
   if (!r.ok) throw new Error(`erome HTTP ${r.status}`);
-  return r.text();
+  return readTextCapped(r, 8 * 1024 * 1024);
 }
 
 // The album id from /a/<id> — the grouping key for the whole album.

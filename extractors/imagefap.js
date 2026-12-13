@@ -6,7 +6,7 @@
 // the gallery pages' own thumb URLs, matched to the full URLs by image id. Every
 // download sends a Referer (the CDN is picky on full images).
 
-const { spawn } = require('child_process');
+const { runBounded, readTextCapped } = require('../bounded');
 const fs = require('fs');
 const os = require('os');
 const { safeFetch } = require('../url-guard');
@@ -81,26 +81,23 @@ function extFromUrl(u, fb) {
 }
 
 // Enumerate every full-image URL via gallery-dl -g.
-function galleryUrls(url) {
-  return new Promise((resolve, reject) => {
-    const home =
-      process.env.HOME && fs.existsSync(process.env.HOME) ? process.env.HOME : os.tmpdir();
-    // `--` ends option parsing so the URL can never be read as a flag.
-    const p = spawn(GALLERY_DL, ['-g', '--', url], { env: { ...process.env, HOME: home } });
-    let out = '';
-    let err = '';
-    p.stdout.on('data', (d) => (out += d));
-    p.stderr.on('data', (d) => (err += d));
-    p.on('error', reject);
-    p.on('close', (code) => {
-      const urls = out
-        .split('\n')
-        .map((s) => s.trim())
-        .filter((s) => /^https?:\/\//.test(s));
-      if (urls.length) return resolve(urls);
-      reject(new Error(err.trim().split('\n').pop() || `gallery-dl exited ${code}`));
-    });
+async function galleryUrls(url) {
+  const home =
+    process.env.HOME && fs.existsSync(process.env.HOME) ? process.env.HOME : os.tmpdir();
+  // `--` ends option parsing so the URL can never be read as a flag. Bounded:
+  // a hanging gallery-dl would otherwise hold its job slot until restart.
+  const r = await runBounded(GALLERY_DL, ['-g', '--', url], {
+    timeoutMs: 180_000,
+    maxStdoutBytes: 8 * 1024 * 1024,
+    env: { ...process.env, HOME: home },
   });
+  const urls = r.out
+    .split('\n')
+    .map((s) => s.trim())
+    .filter((s) => /^https?:\/\//.test(s));
+  if (urls.length) return urls;
+  if (r.timedOut) throw new Error('gallery-dl timed out');
+  throw new Error(r.err.trim().split('\n').pop() || `gallery-dl exited ${r.code}`);
 }
 
 // Map image id -> thumb URL by walking the gallery pages (cheap, ~24/page), and
@@ -114,9 +111,12 @@ async function galleryPages(url) {
   for (let page = 0; page < 60; page++) {
     let html;
     try {
-      const r = await safeFetch(`${base}?page=${page}&view=0`, { headers: { 'User-Agent': UA } });
+      const r = await safeFetch(`${base}?page=${page}&view=0`, {
+        headers: { 'User-Agent': UA },
+        signal: AbortSignal.timeout(20_000),
+      });
       if (!r.ok) break;
-      html = await r.text();
+      html = await readTextCapped(r, 8 * 1024 * 1024);
     } catch {
       break;
     }

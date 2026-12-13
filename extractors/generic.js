@@ -4,7 +4,7 @@
 // dedicated extractor claims is downloaded with it. The server runs yt-dlp
 // (see runYtdlp in server.js); here we only probe metadata for a nice filename.
 
-const { spawn } = require('child_process');
+const { runBounded } = require('../bounded');
 const { cleanTitle, titleFrom, parseTrackTitle } = require('./util');
 const { cookieArgs } = require('../cookies');
 const { isRecoverableYoutubeError, isMusicPremiumLock, findFreeAlternate } = require('../premium-fallback');
@@ -17,59 +17,43 @@ function match() {
   return false;
 }
 
-function probe(url) {
+async function probe(url) {
   // `yt-dlp -j` prints a single JSON line with metadata without downloading.
   // Resolves { info, error } — error holds yt-dlp's last stderr line so the
   // caller can react to specific failures (e.g. premium-locked videos).
-  return new Promise((resolve) => {
-    const ck = cookieArgs(url);
-    const args = ['-j', '--no-warnings', '--no-playlist', ...ck.args, '--', url];
-    const p = spawn(YTDLP, args);
-    let out = '';
-    let err = '';
-    p.stdout.on('data', (d) => (out += d));
-    p.stderr.on('data', (d) => (err += d));
-    p.on('close', (code) => {
-      ck.cleanup();
-      if (code !== 0) return resolve({ info: null, error: err.trim().split('\n').pop() || `yt-dlp exited ${code}` });
-      try {
-        resolve({ info: JSON.parse(out.trim().split('\n')[0]), error: null });
-      } catch {
-        resolve({ info: null, error: 'metadata parse failed' });
-      }
-    });
-    p.on('error', (e) => {
-      ck.cleanup();
-      resolve({ info: null, error: e.message });
-    });
-  });
+  const ck = cookieArgs(url);
+  const args = ['-j', '--no-warnings', '--no-playlist', ...ck.args, '--', url];
+  // Bounded: resolve runs in a job slot, so a hanging probe must not hold it.
+  const r = await runBounded(YTDLP, args, { timeoutMs: 90_000, maxStdoutBytes: 16 * 1024 * 1024 });
+  ck.cleanup();
+  if (r.timedOut) return { info: null, error: 'metadata probe timed out' };
+  if (r.code !== 0) return { info: null, error: r.err.trim().split('\n').pop() || `yt-dlp exited ${r.code}` };
+  try {
+    return { info: JSON.parse(r.out.trim().split('\n')[0]), error: null };
+  } catch {
+    return { info: null, error: 'metadata parse failed' };
+  }
 }
 
 // `yt-dlp --flat-playlist -J <url>` -> parsed playlist JSON, or null. Lists a
 // playlist/channel/profile's entries without resolving each (fast).
-function flatPlaylist(url) {
-  return new Promise((resolve) => {
-    const ck = cookieArgs(url);
-    const args = ['--flat-playlist', '-J', '--no-warnings', ...ck.args, '--', url];
-    // stderr must be drained (or discarded) — a paused pipe fills the OS
-    // buffer on chatty channels and blocks yt-dlp, so `close` never fires.
-    const p = spawn(YTDLP, args, { stdio: ['ignore', 'pipe', 'ignore'] });
-    let out = '';
-    p.stdout.on('data', (d) => (out += d));
-    p.on('close', (code) => {
-      ck.cleanup();
-      if (code !== 0) return resolve(null);
-      try {
-        resolve(JSON.parse(out));
-      } catch {
-        resolve(null);
-      }
-    });
-    p.on('error', () => {
-      ck.cleanup();
-      resolve(null);
-    });
+async function flatPlaylist(url) {
+  const ck = cookieArgs(url);
+  const args = ['--flat-playlist', '-J', '--no-warnings', ...ck.args, '--', url];
+  // stderr discarded — a paused pipe fills the OS buffer on chatty channels
+  // and blocks yt-dlp, so `close` never fires.
+  const r = await runBounded(YTDLP, args, {
+    timeoutMs: 120_000,
+    maxStdoutBytes: 32 * 1024 * 1024,
+    stdio: ['ignore', 'pipe', 'ignore'],
   });
+  ck.cleanup();
+  if (r.code !== 0) return null;
+  try {
+    return JSON.parse(r.out);
+  } catch {
+    return null;
+  }
 }
 
 function entryThumb(e) {

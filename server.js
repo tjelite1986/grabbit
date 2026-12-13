@@ -18,6 +18,7 @@ const extractors = require('./extractors');
 const { cleanDescription, parseTrackTitle } = require('./extractors/util');
 const { COOKIES_DIR, cookieArgs, cookieFileFor, sanitizeCookieName, listCookieFiles, saveCookieFile, deleteCookieFile } = require('./cookies');
 const { safeFetch } = require('./url-guard');
+const { readBodyCapped } = require('./bounded');
 const { releaseSha } = require('./release');
 const { isRecoverableYoutubeError, isMusicPremiumLock, findFreeAlternate } = require('./premium-fallback');
 const gda = require('./gda');
@@ -2744,17 +2745,12 @@ function pruneThumbs() {
 async function fetchThumb(url) {
   const referer = thumbReferer(url);
   for (const headers of referer ? [{ Referer: referer }, {}] : [{}]) {
-    const ctrl = new AbortController();
-    const timer = setTimeout(() => ctrl.abort(), 15000);
-    let res;
-    try {
-      res = await safeFetch(url, {
-        headers: { 'User-Agent': THUMB_UA, Accept: 'image/*,*/*;q=0.8', ...headers },
-        signal: ctrl.signal,
-      });
-    } finally {
-      clearTimeout(timer);
-    }
+    // One deadline for headers and body alike: a CDN that trickles the
+    // picture forever must not pin the request.
+    const res = await safeFetch(url, {
+      headers: { 'User-Agent': THUMB_UA, Accept: 'image/*,*/*;q=0.8', ...headers },
+      signal: AbortSignal.timeout(15000),
+    });
     if (res.status === 403 && referer && Object.keys(headers).length) {
       if (res.body) res.body.cancel().catch(() => {});
       continue;
@@ -2775,7 +2771,15 @@ async function fetchThumb(url) {
       err.status = 415;
       throw err;
     }
-    const buf = Buffer.from(await res.arrayBuffer());
+    // Streamed under the cap: arrayBuffer() would buffer an unbounded body
+    // before the size check below ever ran.
+    let buf;
+    try {
+      buf = await readBodyCapped(res, THUMB_MAX_BYTES);
+    } catch (e) {
+      if (e.code !== 'BODY_TOO_LARGE') throw e;
+      buf = Buffer.alloc(0);
+    }
     if (!buf.length || buf.length > THUMB_MAX_BYTES) {
       const err = new Error('image too large or empty');
       err.status = 502;

@@ -9,6 +9,7 @@
 
 const { titleFrom } = require('./util');
 const { safeFetch } = require('../url-guard');
+const { capResponse } = require('../bounded');
 
 const UA =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 ' +
@@ -18,7 +19,9 @@ const REFERER = 'https://onlytik.com/';
 function fetchT(url, opts = {}, ms = 15000) {
   const ctrl = new AbortController();
   const t = setTimeout(() => ctrl.abort(), ms);
-  return safeFetch(url, { ...opts, signal: ctrl.signal }).finally(() => clearTimeout(t));
+  return safeFetch(url, { ...opts, signal: ctrl.signal })
+    .then((res) => capResponse(res))
+    .finally(() => clearTimeout(t));
 }
 
 function match(url) {
