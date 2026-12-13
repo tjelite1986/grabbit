@@ -690,13 +690,23 @@ const DOWNLOADED_JOURNAL_FILE = path.join(DATA_DIR, 'downloaded.journal.jsonl');
 const REGISTRY_COMPACT_MS = 5000;
 const REGISTRY_COMPACT_MAX = 500;
 let downloadedCache = null;
+// Set when the registry on disk was damaged and no snapshot could restore
+// it (D1): { reason, kept }. Reported in the log and on /api/health (the
+// state row and the registry field) until the owner repairs the kept file
+// and restarts. The server runs on an empty registry meanwhile.
+let registryDamaged = null;
+// True when the damaged original could not be moved or copied aside: it is
+// still at downloaded.json, so compaction must not write over it. Marks
+// keep journaling (durable) and replay at the next boot; only the whole-file
+// compaction is held back.
+let registryWriteBlocked = false;
 // Bumped on every registry mutation; the profile-stats cache keys on it.
 let downloadedVersion = 0;
 const downloadedWriter = stateFile.createCoalescedWriter({
   delayMs: REGISTRY_COMPACT_MS,
   maxPending: REGISTRY_COMPACT_MAX,
   write: () => {
-    if (!downloadedCache) return;
+    if (!downloadedCache || registryWriteBlocked) return;
     writeJsonAtomic(DOWNLOADED_FILE, downloadedCache);
     // The rename must be durable before the journal is truncated, or a
     // power cut could revert the registry and keep the truncation.
@@ -742,29 +752,87 @@ function mediaKey(url) {
 
 function readDownloaded() {
   if (!downloadedCache) {
-    const stored = readJsonState(DOWNLOADED_FILE, null);
-    if (stored && typeof stored === 'object' && !Array.isArray(stored)) {
-      downloadedCache = stored;
-    } else {
-      // Nothing on disk (or nothing recoverable): seed from the history log so a
-      // first run still counts earlier downloads. History is capped at
-      // HISTORY_MAX, so this is a floor, not the real registry — readJsonState
-      // has already kept any damaged file, which is the copy worth repairing.
-      downloadedCache = {};
-      for (const e of readHistory()) {
-        if (e.sourceUrl) downloadedCache[mediaKey(e.sourceUrl)] = { filename: e.filename || null, at: e.time || Date.now() };
+    const isRegistry = (v) => !!v && typeof v === 'object' && !Array.isArray(v);
+    const read = stateFile.readJsonStateDetailed(DOWNLOADED_FILE, null, {
+      backupDir: STATE_BACKUP_DIR,
+      validate: isRegistry,
+    });
+    if (read.status === 'ok' || read.status === 'restored') {
+      downloadedCache = read.value;
+      if (read.status === 'restored' && !read.written) {
+        // Restored in memory only: the damaged original is still in place
+        // and could not be preserved elsewhere, so never write over it.
+        registryWriteBlocked = true;
+        registryDamaged = {
+          reason: 'downloaded.json is damaged and could not be moved aside; the registry was restored from a snapshot in memory only and writes to downloaded.json are held back until it is repaired',
+          kept: path.basename(read.kept),
+        };
+        console.error(`downloaded registry: ${registryDamaged.reason}.`);
       }
+    } else if (read.status === 'missing') {
+      // A missing registry next to a kept .corrupt copy is not a fresh
+      // install: it is last boot's damage, still unrepaired. Restore from a
+      // snapshot if one has appeared since; otherwise run empty and report,
+      // never seed a degraded history floor over the owner's repair copy.
+      let corruptCopies = [];
       try {
-        writeJsonAtomic(DOWNLOADED_FILE, downloadedCache);
-      } catch {
-        /* best effort */
+        corruptCopies = fs.readdirSync(DATA_DIR).filter((f) => f.startsWith('downloaded.json.corrupt-')).sort();
+      } catch { /* DATA_DIR unreadable: the seed write below will fail too */ }
+      const restored = corruptCopies.length
+        ? stateFile.restoreFromSnapshots(DOWNLOADED_FILE, { backupDir: STATE_BACKUP_DIR, validate: isRegistry })
+        : null;
+      if (restored) {
+        downloadedCache = restored.value;
+      } else if (corruptCopies.length) {
+        downloadedCache = {};
+        registryDamaged = {
+          reason: `downloaded.json is missing next to the kept damaged copy ${corruptCopies[corruptCopies.length - 1]} and no usable snapshot exists; running with an empty registry`,
+          kept: corruptCopies[corruptCopies.length - 1],
+        };
+        console.error(
+          `downloaded registry: ${registryDamaged.reason}. Repair the kept file and rename it back to ` +
+            'downloaded.json (or remove the .corrupt copies for a fresh start), then restart.'
+        );
+      } else {
+        // Fresh install: seed from the history log so a first run still
+        // counts earlier downloads. History is capped at HISTORY_MAX, so
+        // this is a floor, not the real registry.
+        downloadedCache = {};
+        for (const e of readHistory()) {
+          if (e.sourceUrl) downloadedCache[mediaKey(e.sourceUrl)] = { filename: e.filename || null, at: e.time || Date.now() };
+        }
+        try {
+          writeJsonAtomic(DOWNLOADED_FILE, downloadedCache);
+        } catch {
+          /* best effort */
+        }
       }
+    } else {
+      // 'unrecoverable' or 'unreadable': the damaged bytes are kept (or, when
+      // they could not be moved aside, still in place and write-blocked).
+      // Run empty; never write a history reconstruction over the original.
+      downloadedCache = {};
+      if (read.status === 'unreadable') {
+        console.error(`downloaded.json could not be read (${read.error.message}).`);
+      }
+      if (!read.preserved) registryWriteBlocked = true;
+      registryDamaged = {
+        reason:
+          read.status === 'unreadable'
+            ? 'downloaded.json could not be read and no usable snapshot exists; running with an empty registry'
+            : 'downloaded.json is damaged and no usable snapshot exists; running with an empty registry',
+        kept: read.kept ? path.basename(read.kept) : null,
+      };
+      console.error(
+        `downloaded registry: ${registryDamaged.reason}. Older downloads may look new until ` +
+          `${registryDamaged.kept || 'downloaded.json'} is repaired and Grabbit is restarted.`
+      );
     }
     // Marks journaled since the last compaction are newer than any base
-    // above -- the file, a restored snapshot, or the history floor -- so
-    // replay them over it. This does not change the recovery decision
-    // readJsonState already made (D1 stays the owner's); it only stops
-    // fsynced marks being lost because compaction had not run yet.
+    // above -- the file, a restored snapshot, the fresh-install seed, or the
+    // empty registry after damage -- so replay them over it. Journaled marks
+    // are fsynced facts, not a reconstruction, so replaying them does not
+    // write a degraded registry over the damaged original.
     const { records, torn } = stateFile.readJournal(DOWNLOADED_JOURNAL_FILE);
     if (torn) console.warn(`downloaded registry journal: skipped ${torn} torn line(s)`);
     const applied = stateFile.applyJournalRecords(downloadedCache, records);
@@ -10390,6 +10458,7 @@ function stateRows(name, value) {
 // mtime+size: an unchanged file answers from memory, a changed one re-parses.
 const stateHealthCache = new Map();
 function stateHealth() {
+  readDownloaded(); // so registry damage is known even if nothing read it yet
   return STATE_FILES.map((name) => {
     const file = path.join(DATA_DIR, name);
     const row = { name, bytes: null, rows: null, updatedAt: null, snapshot: null, corrupt: false };
@@ -10414,6 +10483,10 @@ function stateHealth() {
     } catch { /* never written yet */ }
     const snap = newestSnapshot(name);
     if (snap) row.snapshot = path.basename(path.dirname(snap));
+    if (name === 'downloaded.json' && registryDamaged) {
+      row.corrupt = true;
+      row.damaged = registryDamaged.reason;
+    }
     return row;
   });
 }
@@ -10483,6 +10556,7 @@ app.get('/api/health', async (_req, res) => {
       dirHealth('data', DATA_DIR, true),
     ]),
     state: stateHealth(),
+    registry: { damaged: registryDamaged },
     items: ITEM_STORE
       ? { ok: true, file: path.basename(ITEMS_DB_FILE), schema: ITEM_STORE.SCHEMA_VERSION, ...ITEM_STORE.counts() }
       : { ok: false, file: path.basename(ITEMS_DB_FILE), error: ITEM_STORE_ERROR },

@@ -18,10 +18,11 @@
 //  2. Never quietly start over. A file that exists but does not parse is
 //     damage, not a fresh install. It is set aside as `<name>.corrupt-<stamp>`
 //     and, for the server's state files, restored from the newest daily
-//     snapshot when there is one. Whether a degraded reconstruction may be
-//     written back over the original is owner decision D1
-//     (documentation/open-decisions.md); this module only makes that
-//     behaviour testable, it does not change it.
+//     snapshot when there is one, falling back to older snapshots when the
+//     newest is damaged too. A degraded reconstruction is never written
+//     back over the original (owner decision D1, closed): with no usable
+//     snapshot the caller runs on its fallback and the damaged bytes stay
+//     kept for repair.
 //
 // safe-copy.js deliberately does not use this module: copying into another
 // app's tree needs O_EXCL/O_NOFOLLOW opens and descriptor pinning between
@@ -74,18 +75,28 @@ function writeJsonAtomic(file, value, modeOrOpts) {
 function quarantineCorrupt(file, now = new Date()) {
   const kept = `${file}.corrupt-${now.toISOString().replace(/[:.]/g, '-')}`;
   let moved = true;
+  let copied = false;
   try {
     fs.renameSync(file, kept);
   } catch {
     moved = false;
+    // The rename failed (a read-only directory, a cross-device surprise):
+    // copy the bytes aside instead, so they are preserved even though the
+    // original stays in place. Callers must not write over the original
+    // unless moved or copied.
+    try {
+      fs.copyFileSync(file, kept);
+      copied = true;
+    } catch { /* nothing preserved; reported by the caller */ }
   }
-  return { kept, moved };
+  return { kept, moved, copied, preserved: moved || copied };
 }
 
-// The newest daily snapshot of one state file under `backupDir`, or null
-// when none exists. Empty copies are skipped: a snapshot taken while the
-// file was being replaced must not win over an older whole one.
-function newestSnapshot(backupDir, name) {
+// The daily snapshots of one state file under `backupDir`, newest first.
+// Empty copies are skipped: a snapshot taken while the file was being
+// replaced must not win over an older whole one.
+function snapshotCandidates(backupDir, name) {
+  const out = [];
   try {
     const days = fs
       .readdirSync(backupDir)
@@ -95,48 +106,98 @@ function newestSnapshot(backupDir, name) {
     for (const day of days) {
       const file = path.join(backupDir, day, name);
       try {
-        if (fs.statSync(file).size > 0) return file;
+        if (fs.statSync(file).size > 0) out.push({ day, file });
       } catch { /* that day didn't hold this file */ }
     }
   } catch { /* no snapshots yet */ }
+  return out;
+}
+
+// The newest daily snapshot of one state file, or null when none exists.
+function newestSnapshot(backupDir, name) {
+  const [first] = snapshotCandidates(backupDir, name);
+  return first ? first.file : null;
+}
+
+// Restore `file` from its snapshots, newest first, falling back to older
+// ones when the newest is damaged too (D1). A candidate must parse and pass
+// `validate` when given. The restored value is written back to `file`
+// unless `write` is false -- the caller sets that when the damaged original
+// could not be preserved and must not be written over; the value is then
+// restored in memory only. Returns { value, day, written } or null.
+function restoreFromSnapshots(file, { backupDir = null, log = console, validate = null, write = true } = {}) {
+  if (!backupDir) return null;
+  const name = path.basename(file);
+  for (const { day, file: snap } of snapshotCandidates(backupDir, name)) {
+    let restored;
+    try {
+      restored = JSON.parse(fs.readFileSync(snap, 'utf8'));
+      if (validate && !validate(restored)) throw new Error('not a usable value');
+    } catch {
+      log.error(`${name}: the snapshot of ${day} is damaged too.`);
+      continue;
+    }
+    if (write) {
+      try {
+        writeJsonAtomic(file, restored);
+      } catch (e) {
+        log.error(`${name}: restoring the snapshot of ${day} failed (${e.message}).`);
+        continue;
+      }
+    }
+    log.error(`${name} restored from the snapshot of ${day}.`);
+    return { value: restored, day, written: write };
+  }
   return null;
 }
 
-// Read a state file. A missing file is a fresh install and returns
-// `fallback` silently; a file that exists and does not parse is kept,
-// reported loudly and recovered from a snapshot when possible. Without a
-// `backupDir` there is no snapshot to recover from (ads-links.js keeps its
-// own no-restore variant on purpose: a restored login record would bring a
-// revoked link back).
-function readJsonState(file, fallback, { backupDir = null, log = console } = {}) {
+// Read a state file, reporting what happened. A missing file is a fresh
+// install ('missing'); a file that exists but cannot be read is
+// 'unreadable'; a file that does not parse, or parses to a value `validate`
+// refuses, is damage: quarantined as `<name>.corrupt-<stamp>` and restored
+// from the newest usable snapshot ('restored'), falling back to older
+// snapshots. With no usable snapshot the status is 'unrecoverable' and the
+// value is `fallback` -- never a reconstruction written over the original.
+// When the damaged bytes could not be preserved (quarantine rename and copy
+// both failed), nothing is written to `file` at all and `preserved` is
+// false, so the caller can keep writes blocked until the owner repairs it.
+function readJsonStateDetailed(file, fallback, { backupDir = null, log = console, validate = null } = {}) {
   let raw;
   try {
     raw = fs.readFileSync(file, 'utf8');
-  } catch {
-    return fallback;
-  }
-  try {
-    return JSON.parse(raw);
   } catch (e) {
-    const name = path.basename(file);
-    const { kept } = quarantineCorrupt(file);
-    log.error(
-      `${name} did not parse (${e.message}). The damaged file is kept as ${path.basename(kept)}.`
-    );
-    const snap = backupDir ? newestSnapshot(backupDir, name) : null;
-    if (snap) {
-      try {
-        const restored = JSON.parse(fs.readFileSync(snap, 'utf8'));
-        writeJsonAtomic(file, restored);
-        log.error(`${name} restored from the snapshot of ${path.basename(path.dirname(snap))}.`);
-        return restored;
-      } catch {
-        log.error(`${name}: the newest snapshot is damaged too.`);
-      }
-    }
-    log.error(`${name}: no usable snapshot — starting empty. Repair the kept file by hand to recover it.`);
-    return fallback;
+    if (e.code === 'ENOENT') return { value: fallback, status: 'missing' };
+    return { value: fallback, status: 'unreadable', error: e };
   }
+  let parsed;
+  let parseError = null;
+  try {
+    parsed = JSON.parse(raw);
+    if (validate && !validate(parsed)) parseError = new Error('it does not hold a usable value');
+  } catch (e) {
+    parseError = e;
+  }
+  if (!parseError) return { value: parsed, status: 'ok' };
+  const name = path.basename(file);
+  const { kept, preserved } = quarantineCorrupt(file);
+  log.error(
+    `${name} did not parse (${parseError.message}). The damaged file is kept as ${path.basename(kept)}.` +
+      (preserved ? '' : ' It could not be moved or copied aside, so it is left untouched in place.')
+  );
+  const restored = restoreFromSnapshots(file, { backupDir, log, validate, write: preserved });
+  if (restored) {
+    return { value: restored.value, status: 'restored', kept, preserved, snapshotDay: restored.day, written: restored.written };
+  }
+  log.error(`${name}: no usable snapshot — starting empty. Repair the kept file by hand to recover it.`);
+  return { value: fallback, status: 'unrecoverable', kept, preserved };
+}
+
+// readJsonStateDetailed for callers that only want the value. Without a
+// `backupDir` there is no snapshot to recover from (ads-links.js keeps its
+// own no-restore variant on purpose: a restored login record would bring a
+// revoked link back).
+function readJsonState(file, fallback, opts = {}) {
+  return readJsonStateDetailed(file, fallback, opts).value;
 }
 
 // --- Append-only journal + coalesced compaction ---------------------------
@@ -302,7 +363,10 @@ module.exports = {
   writeFileAtomicSync,
   writeJsonAtomic,
   quarantineCorrupt,
+  snapshotCandidates,
   newestSnapshot,
+  restoreFromSnapshots,
+  readJsonStateDetailed,
   readJsonState,
   fsyncDirSync,
   appendJournalSync,

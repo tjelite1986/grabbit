@@ -1,4 +1,4 @@
-# Open decisions (D1, D3, D4; D2 closed)
+# Open decisions (D3, D4; D1 and D2 closed)
 
 Four pre-existing discrepancies found by the structure audit and re-checked
 against the application code of commit `73547d3`. They are
@@ -7,33 +7,29 @@ so search by symbol.
 
 | Ref | Area | Short question |
 |-----|------|----------------|
-| D1 | Registry recovery | Refuse to write a rebuilt registry over a damaged one? |
+| D1 | Registry recovery | Closed: quarantine, restore newest usable snapshot, never write a reconstruction over the damaged original |
 | D2 | Extractor fetches | Closed: every extractor uses `safeFetch()` |
 | D3 | `route=smart` | Exclude the internal principal, or amend the spec? |
 | D4 | Routing log | Record a history row for save-only early returns? |
 
-## D1. Registry rebuilt from capped history after corruption
+## D1. Registry rebuilt from capped history after corruption — closed
 
-- `readJsonState()` (`server.js:647`) returns the same `fallback` for any read
-  error (missing or unreadable, `server.js:649-653`) and for an unparseable
-  file with no usable snapshot. It tries only the
-  newest nonempty snapshot (`newestSnapshot()`, `server.js:627`); if that one
-  does not parse it does not try an older day.
-- `readDownloaded()` (`server.js:809`) treats that result as "nothing on disk",
-  seeds the registry from `readHistory()` (history writes keep at most
-  `HISTORY_MAX` = 200 rows, `server.js:513`, `:765-770`; the read itself does
-  not cap) and writes it with `writeJsonAtomic()` (`server.js:606`).
-- The quarantine rename in `readJsonState()` is best effort (empty `catch`,
-  `server.js:~662`). If it fails, the damaged original is still in place and
-  the seeded write replaces it. That is contrary to the `CLAUDE.md` rule "Never
-  write a degraded reconstruction back over the original."
-- Effect: a corrupt registry with no usable snapshot becomes a floor built
-  from whatever `history.json` holds (normally at most 200 rows, because
-  writes cap it; fewer entries when history rows lack a URL);
-  older downloads look new and may re-download.
-- Decision for the owner: distinguish "missing" from "unrecoverable" in
-  `readJsonState()` and make `readDownloaded()` refuse to write (and fail
-  loudly) in the unrecoverable case?
+Closed by the owner's decision: a damaged `downloaded.json` is quarantined
+as `.corrupt-<stamp>` (copied aside when the rename fails) and restored from
+the newest usable daily snapshot, falling back to older snapshots when the
+newest is damaged too. With no usable snapshot the damaged bytes stay kept,
+no history reconstruction is written over them, the damage is reported in
+the log and on `GET /api/health` (`registry.damaged` plus the state row),
+and the server runs with an empty registry until the owner repairs the kept
+file and restarts. A missing registry next to a kept `.corrupt-*` copy
+counts as unrepaired damage, not a fresh install; only a genuinely missing
+registry is seeded from history. If the damaged original could not be
+preserved elsewhere, compaction writes to `downloaded.json` are held back
+so it is never overwritten (marks keep journaling). Implemented in
+`state-file.js` (`readJsonStateDetailed`, `restoreFromSnapshots`) and
+`readDownloaded()` in `server.js`; pinned by `test/guard-storage.test.js`
+and `test/state-file.test.js`. See `documentation/storage-map.md` for the
+precise recovery rules.
 
 ## D2. Extractors use plain `fetch`, not `safeFetch` — closed
 

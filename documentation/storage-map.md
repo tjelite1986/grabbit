@@ -71,35 +71,42 @@ file starts.
 
 Precisely, from `readJsonState()`:
 
-1. Any error reading the file (missing, but also unreadable) returns the
-   fallback silently, exactly like a fresh install.
-2. An unparseable file is renamed to `<name>.corrupt-<stamp>` (best effort;
-   if the rename fails the original stays in place).
-3. Only the **newest dated folder that holds a nonempty copy** of that file is
-   tried (`newestSnapshot()`). That can be an older folder when newer ones lack
-   the file. If that copy does not parse either, no older day is tried.
+1. A missing file is a fresh install and returns the fallback silently. A
+   file that exists but cannot be read is reported as unreadable, not
+   treated as missing (`readJsonStateDetailed()` in `state-file.js`).
+2. An unparseable file (or one holding a value the caller refuses) is
+   renamed to `<name>.corrupt-<stamp>`; if the rename fails, the bytes are
+   copied there instead. Only when both fail does the original stay in
+   place unpreserved, and then nothing is written over it.
+3. Snapshots are tried newest first, **falling back to older dated folders**
+   when the newest copy is damaged too (empty copies are skipped).
 4. A snapshot that parses is written back to the original path with
    `writeJsonAtomic()` and logged as "restored from the snapshot of
-   YYYY-MM-DD". It only counts as restored when that write succeeds; if the
-   write fails, the server logs that the snapshot is damaged too and falls
-   back. If the quarantine rename failed, this write replaces the damaged
-   original.
-5. With no usable snapshot the fallback is returned ("starting empty").
+   YYYY-MM-DD". If the damaged original could not be preserved, the
+   snapshot is restored in memory only and the file is left untouched.
+5. With no usable snapshot the fallback is returned ("starting empty") and
+   no reconstruction is written over the damaged original (D1, closed).
 
 Exceptions:
 
-- `downloaded.json`: when `readJsonState()` returns the fallback (any read
-  error, or no usable snapshot) or a value that is not an object,
-  `readDownloaded()` seeds the registry from `history.json` and writes it
-  (best effort). History writes keep at most 200 rows (`HISTORY_MAX`), but the
-  read does not cap it; rows without a URL add nothing, so the seed usually
-  holds fewer entries. This is the open decision
-  D1 in `documentation/open-decisions.md`; do not rely on it as recovery.
+- `downloaded.json` (D1, closed): only a genuinely missing registry with no
+  kept `.corrupt-*` copy beside it is a fresh install, seeded from
+  `history.json` (best effort; history writes keep at most 200 rows,
+  `HISTORY_MAX`). A damaged or unreadable registry, or a missing one next
+  to a kept `.corrupt-*` copy, is never replaced by that history floor: the
+  damaged bytes stay kept, the server runs with an empty registry, and the
+  damage is reported in the log and on `GET /api/health`
+  (`registry.damaged`, and the `downloaded.json` state row flagged
+  `corrupt` with a `damaged` reason) until the owner repairs the kept file,
+  renames it back to `downloaded.json` and restarts (or removes the
+  `.corrupt-*` copies for a fresh start). If the damaged original could not
+  be moved or copied aside, compaction writes to `downloaded.json` are held
+  back so it is never overwritten; marks keep journaling.
   Either way, `downloaded.journal.jsonl` is then replayed over the result:
-  journaled marks are newer than the file, a restored snapshot and the
-  history floor alike, and replaying them does not change the recovery
-  decision above. A torn final journal line (a power cut mid-append) is
-  skipped and logged; at most that one mark is lost.
+  journaled marks are fsynced facts, newer than the file, a restored
+  snapshot and the fresh-install seed alike. A torn final journal line (a
+  power cut mid-append) is skipped and logged; at most that one mark is
+  lost.
 - `profiles.json` fails closed. After a failed recovery it writes
   `profiles.json.damaged` and refuses every read until the owner repairs the
   kept `.corrupt` file, removes the marker and restarts. The read-only path
@@ -111,12 +118,11 @@ Exceptions:
 ## After a crash, check first
 
 1. Before restarting, copy the damaged file and any `*.corrupt-*` copy to a
-   safe place outside `DATA_DIR`. If the quarantine rename fails on the next
-   start, the damaged original stays at its path, and it is replaced as soon
-   as a write to that path succeeds: a restored snapshot, or for
-   `downloaded.json` the registry `readDownloaded()` seeds from history (D1).
-   A file that cannot be read at all is never quarantined and is replaced the
-   same way.
+   safe place outside `DATA_DIR`. The damaged bytes are preserved as
+   `.corrupt-<stamp>` (renamed, or copied when the rename fails) and are
+   never written over by a reconstruction; if they could not be preserved
+   at all, writes to that path are held back and the log and
+   `GET /api/health` say so.
 2. `ls DATA_DIR/*.corrupt-* DATA_DIR/*.damaged` (any hit means damage was seen).
 3. `server.log` (and `.1`): search for `did not parse`, `restored from the
    snapshot`, `no usable snapshot`, `snapshot failed`.

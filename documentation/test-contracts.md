@@ -24,8 +24,8 @@ words `not ok` (a known gap prints `not ok ... # TODO`, see below).
 | Command | Expected summary |
 |---------|------------------|
 | `node --test test/guard-*.test.js` | `tests 92`, `pass 92`, `fail 0`, `skipped 0`, `todo 0` |
-| `node --test test/known-gaps.test.js` | `tests 5`, `pass 0`, `fail 0`, `todo 5` |
-| `node --test test/` | `fail 0` and `todo 5`. `skipped` depends on the machine: 1 where `onnxruntime-node` is installed (the ONNX-missing test skips), 0 where it is not |
+| `node --test test/known-gaps.test.js` | `tests 2`, `pass 0`, `fail 0`, `todo 2` |
+| `node --test test/` | `fail 0` and `todo 2`. `skipped` depends on the machine: 1 where `onnxruntime-node` is installed (the ONNX-missing test skips), 0 where it is not |
 
 `todo` is not a failure. `skipped` is not a failure either.
 
@@ -36,10 +36,10 @@ words `not ok` (a known gap prints `not ok ... # TODO`, see below).
 | `guard-http.test.js` | Login cookie flags and `Location: /`; 401 JSON for `/api/*`, redirect for pages; internal secret exact match, ignored behind the proxy (`X-Forwarded-Host`) and when unset; cross-site refusal (`Sec-Fetch-Site`, `Origin`) before the session, also for unauthenticated callers; job start validation and response shape; cancel; 422 on failed synchronous saves and on `/api/resolve`; internal `device=0` JSON shapes (Shorts and server library); `/api/download-all` SSE framing (error and success); rules validation (`sanitizeRules`) over HTTP; `route=smart` access (D3 pinned) | `CLAUDE.md` "Contracts with callers and deployments", "Security" |
 | `guard-ytdlp-args.test.js` | Extra yt-dlp args: accepted and refused tables, token and length caps, template validation, internal principal, real argv (extra args before `--`, URL last) for video, audio and cut jobs, `/api/download` ignores `xargs`, a text scan that the yt-dlp/gallery-dl spawn sites it recognises end with `--` and one operand | `CLAUDE.md` "Security" (allowlist only) |
 | `guard-url.test.js` | Blocked and allowed address ranges (198.18.0.0/15 and mapped IPv4 deliberately allowed), schemes, encoded hosts, hostnames with mixed public and private DNS answers (stubbed DNS), `ALLOW_PRIVATE_ADDRESSES`, `safeFetch` redirect re-checks, extractor load filter, hostname-only `match()`, guard before any extractor, `--` in extractor argv, no extractor uses plain `fetch()` (text scan, `test/helpers/fetch-scan.js`) | `CLAUDE.md` "Security" |
-| `guard-storage.test.js` | Corrupt state file kept as `.corrupt-*` byte for byte, restore from the newest non-empty snapshot, D1 pinned, fresh-install seeding, registry write integrity, no temp leftovers, `/api/health` state rows | `CLAUDE.md` "Writing files safely" |
+| `guard-storage.test.js` | Corrupt state file kept as `.corrupt-*` byte for byte, restore from the newest usable snapshot with fallback to older ones, D1: no history reconstruction over a damaged registry, empty registry plus log and `/api/health` damage signal, fresh-install seeding, registry write integrity, no temp leftovers, `/api/health` state rows | `CLAUDE.md` "Writing files safely" |
 | `guard-jobs.test.js` | Job success and failure paths, failures never marked downloaded, retry queue with backoff, repeat saves skipped, `MAX_ACTIVE_JOBS` cap and FIFO (slots released one at a time), cancel of a queued job, routing log fields, D4 pinned, Shorts roots opt-in, `ELITE_ENABLED` fallback | `CLAUDE.md` "Downloads and extractors" |
 | `guard-test-isolation.test.js` | Every test that boots `server.js` names its own `DATA_DIR`, `DOWNLOAD_DIR` and `YTDLP_BIN`, and does not spread `process.env`. A text check of the test sources, not proof of isolation | `CLAUDE.md` "Data safety" |
-| `known-gaps.test.js` | Desired behaviour for D1-D4, marked `todo` | `documentation/open-decisions.md` |
+| `known-gaps.test.js` | Desired behaviour for the open decisions D3-D4, marked `todo` (D1 and D2 are closed and pinned by ordinary tests) | `documentation/open-decisions.md` |
 
 ## Isolation
 

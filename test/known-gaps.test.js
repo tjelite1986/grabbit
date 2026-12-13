@@ -1,6 +1,6 @@
 'use strict';
 // KNOWN GAPS. Each test states the protection we would want for an open owner
-// decision (documentation/open-decisions.md, D1, D3, D4; D2 is closed) and runs it against the
+// decision (documentation/open-decisions.md, D3, D4; D1 and D2 are closed) and runs it against the
 // current code. Current behaviour is pinned separately by the ordinary tests
 // (guard-storage, guard-url, guard-http, guard-jobs).
 //
@@ -43,57 +43,6 @@ function gap(name, decision, fn) {
     t.todo(`GAP CLOSED: ${decision} now behaves as desired; remove this test (see documentation/test-contracts.md)`);
   });
 }
-
-const CORRUPT = '{"id:tiktok:1": {"filename": "a.mp4"';
-const write = (file, value) => {
-  fs.mkdirSync(path.dirname(file), { recursive: true });
-  fs.writeFileSync(file, typeof value === 'string' ? value : JSON.stringify(value));
-};
-const history = (rows) => rows.map(([url, filename], i) => ({ id: `h${i}`, time: 1_700_000_000_000 + i, sourceUrl: url, filename }));
-const REG_OLD = { 'id:tiktok:1': { filename: 'old_-_a 1.mp4', at: 1 } };
-const corruptCopies = (dataDir) => fs.readdirSync(dataDir).filter((f) => f.startsWith('downloaded.json.corrupt-'));
-
-gap('a damaged newest snapshot falls back to an older usable one', 'D1', async (t, pre) => {
-  const s = await boot(t, {
-    seed: (d) => {
-      write(path.join(d, 'downloaded.json'), CORRUPT);
-      write(path.join(d, 'backups', '2026-11-19', 'downloaded.json'), REG_OLD);
-      write(path.join(d, 'backups', '2026-11-20', 'downloaded.json'), '{broken');
-      write(path.join(d, 'history.json'), history([['https://example.com/h/1', 'h1.mp4']]));
-    },
-  });
-  pre(/downloaded\.json did not parse/.test(s.logs()), `the server never read the corrupt registry:\n${s.logs()}`);
-  assert.deepEqual(s.readJson('downloaded.json'), REG_OLD, 'the registry was not restored from the older valid snapshot');
-});
-
-gap('with no usable snapshot the registry is not replaced by a history floor', 'D1', async (t, pre) => {
-  const s = await boot(t, {
-    seed: (d) => {
-      write(path.join(d, 'downloaded.json'), CORRUPT);
-      write(path.join(d, 'history.json'), history([['https://example.com/h/1', 'h1.mp4']]));
-    },
-  });
-  pre(/downloaded\.json did not parse/.test(s.logs()), `the server never read the corrupt registry:\n${s.logs()}`);
-  // Desired: the damaged bytes are kept (under the real name or as
-  // .corrupt-*), no degraded reconstruction is written under the real name,
-  // and the damage is reported. The exact signal is the owner's choice.
-  const kept = [path.join(s.dataDir, 'downloaded.json'), ...corruptCopies(s.dataDir).map((f) => path.join(s.dataDir, f))]
-    .filter((f) => fs.existsSync(f))
-    .map((f) => fs.readFileSync(f, 'utf8'));
-  assert.ok(kept.includes(CORRUPT), 'the original damaged bytes were not kept anywhere');
-  const live = path.join(s.dataDir, 'downloaded.json');
-  if (fs.existsSync(live)) {
-    const raw = fs.readFileSync(live, 'utf8');
-    let parsed = null;
-    try {
-      parsed = JSON.parse(raw);
-    } catch {
-      /* still the damaged bytes: fine */
-    }
-    assert.ok(!parsed || !('example.com/h/1' in parsed), `a history floor was written as downloaded.json: ${raw}`);
-  }
-  assert.match(s.logs(), /no usable snapshot/, 'the damage is not reported');
-});
 
 gap('route=smart is refused for the internal principal (owner web UI only)', 'D3', async (t, pre) => {
   const s = await boot(t);

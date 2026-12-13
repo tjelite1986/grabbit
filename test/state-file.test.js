@@ -2,10 +2,10 @@
 // state-file.js: the shared atomic JSON writer, corrupt-file quarantine and
 // snapshot restore, the registry journal, and the coalesced writer. These
 // pin the semantics the five former re-implementations each had, so the
-// migration to one module cannot quietly change any of them. The D1 owner
-// decision (whether a degraded reconstruction may overwrite a damaged
-// registry) is not decided here: readJsonState keeps today's behaviour and
-// test/known-gaps.test.js keeps pinning the desired one as todo.
+// migration to one module cannot quietly change any of them. D1 is decided
+// and implemented here: a damaged file is quarantined, restored from the
+// newest usable snapshot (falling back to older ones), and with no usable
+// snapshot the fallback runs and the damaged bytes stay kept.
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('fs');
@@ -55,11 +55,12 @@ test('writeFileAtomicSync uses the caller temp path and cleans it up on failure'
   assert.equal(fs.existsSync(tmp), false);
 });
 
-test('readJsonState: missing is fallback, valid parses, corrupt quarantines and restores the newest usable snapshot', (t) => {
+test('readJsonState: missing is fallback, valid parses, corrupt quarantines and falls back to an older usable snapshot', (t) => {
   const dir = tmpDir(t);
   const backups = path.join(dir, 'backups');
   const file = path.join(dir, 'downloaded.json');
   assert.equal(sf.readJsonState(file, null, { backupDir: backups, log: quiet }), null);
+  assert.equal(sf.readJsonStateDetailed(file, null, { backupDir: backups, log: quiet }).status, 'missing');
   fs.writeFileSync(file, '{"id:x:1":{"filename":"a.mp4","at":1}}');
   assert.deepEqual(sf.readJsonState(file, null, { backupDir: backups, log: quiet }), {
     'id:x:1': { filename: 'a.mp4', at: 1 },
@@ -71,15 +72,52 @@ test('readJsonState: missing is fallback, valid parses, corrupt quarantines and 
   fs.writeFileSync(file, '{corrupt');
   const errors = [];
   const log = { error: (m) => errors.push(m) };
-  // Today's semantics, unchanged by the extraction: the newest snapshot is
-  // the one tried (2026-11-21 is empty and skipped, 2026-11-20 is damaged),
-  // and there is no fall-through to 2026-11-19. That fall-through is D1.
-  assert.equal(sf.readJsonState(file, null, { backupDir: backups, log }), null);
+  // D1: the newest nonempty snapshot (2026-11-20) is damaged, so the older
+  // usable one (2026-11-19) is restored instead of giving up.
+  const read = sf.readJsonStateDetailed(file, null, { backupDir: backups, log });
+  assert.equal(read.status, 'restored');
+  assert.equal(read.snapshotDay, '2026-11-19');
+  assert.deepEqual(read.value, { old: true });
+  assert.deepEqual(JSON.parse(fs.readFileSync(file, 'utf8')), { old: true });
   assert.ok(errors.some((m) => /downloaded\.json did not parse/.test(m)), errors.join('\n'));
-  assert.ok(errors.some((m) => /newest snapshot is damaged too/.test(m)), errors.join('\n'));
+  assert.ok(errors.some((m) => /snapshot of 2026-11-20 is damaged too/.test(m)), errors.join('\n'));
+  assert.ok(errors.some((m) => /restored from the snapshot of 2026-11-19/.test(m)), errors.join('\n'));
   const kept = fs.readdirSync(dir).filter((f) => f.startsWith('downloaded.json.corrupt-'));
   assert.equal(kept.length, 1);
   assert.equal(fs.readFileSync(path.join(dir, kept[0]), 'utf8'), '{corrupt');
+});
+
+test('readJsonStateDetailed: no usable snapshot is unrecoverable, the damaged bytes stay kept, nothing is written over them', (t) => {
+  const dir = tmpDir(t);
+  const backups = path.join(dir, 'backups');
+  fs.mkdirSync(path.join(backups, '2026-11-20'), { recursive: true });
+  fs.writeFileSync(path.join(backups, '2026-11-20', 'downloaded.json'), '{broken');
+  const file = path.join(dir, 'downloaded.json');
+  fs.writeFileSync(file, '{corrupt');
+  const errors = [];
+  const read = sf.readJsonStateDetailed(file, null, { backupDir: backups, log: { error: (m) => errors.push(m) } });
+  assert.equal(read.status, 'unrecoverable');
+  assert.equal(read.value, null);
+  assert.equal(read.preserved, true);
+  // The original was quarantined, not replaced by a reconstruction.
+  assert.equal(fs.existsSync(file), false);
+  assert.equal(fs.readFileSync(read.kept, 'utf8'), '{corrupt');
+  assert.ok(errors.some((m) => /no usable snapshot/.test(m)), errors.join('\n'));
+});
+
+test('readJsonStateDetailed: a value validate refuses is damage; an unreadable file is not a fresh install', (t) => {
+  const dir = tmpDir(t);
+  const file = path.join(dir, 'downloaded.json');
+  fs.writeFileSync(file, '["not","a","registry"]');
+  const isRegistry = (v) => !!v && typeof v === 'object' && !Array.isArray(v);
+  const read = sf.readJsonStateDetailed(file, null, { log: quiet, validate: isRegistry });
+  assert.equal(read.status, 'unrecoverable');
+  assert.equal(fs.readFileSync(read.kept, 'utf8'), '["not","a","registry"]');
+  const asDir = path.join(dir, 'adir.json');
+  fs.mkdirSync(asDir);
+  const unreadable = sf.readJsonStateDetailed(asDir, null, { log: quiet });
+  assert.equal(unreadable.status, 'unreadable');
+  assert.equal(unreadable.value, null);
 });
 
 test('readJsonState restores a usable newest snapshot over the quarantined file', (t) => {

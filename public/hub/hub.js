@@ -1073,6 +1073,9 @@
       h('li', null, h('span', { class: `dot ${badDests.length ? 'warn' : 'ok'}` }), 'Save locations',
         h('span', { class: `v ${badDests.length ? 'warn-t' : 'ok-t'}` }, badDests.length ? `${badDests.length} need attention` : 'all writable')),
       h('li', null, h('span', { class: `dot ${hl.retry && hl.retry.queued ? 'warn' : 'ok'}` }), 'Retry queue', h('span', { class: 'v' }, num(hl.retry && hl.retry.queued))),
+      ...(hl.registry && hl.registry.damaged
+        ? [h('li', null, h('span', { class: 'dot bad' }), 'Downloaded registry', h('span', { class: 'v bad-t' }, 'damaged - see health'))]
+        : []),
     ];
     const st = state.summary && state.summary.storage;
     if (st && st.size) {
