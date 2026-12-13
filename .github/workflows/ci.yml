@@ -23,7 +23,12 @@ jobs:
       # Several suites probe real media; without ffmpeg they skip instead of
       # verifying, so install it rather than accept a hollow green.
       - name: Install ffmpeg
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg
+        run: |
+          for attempt in 1 2 3; do
+            sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg && break
+            sleep 10
+          done
+          ffmpeg -version > /dev/null
       - run: npm ci
       - run: npm test
       - name: Audit (high and above)

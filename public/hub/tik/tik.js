@@ -1938,13 +1938,20 @@
     // exact caption title and creator, as this module's own address. Only
     // the newest pages are searched: a download that just landed is there,
     // and anything older keeps the hub's media viewer rather than guessing.
-    async function resolveClip(sourceUrl, title, creator) {
+    async function resolveClip(sourceUrl, title, creator, sourceId) {
       const norm = (t) => String(t || '').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
+      // Extractor titles end in the stable site id; the caption is the
+      // words alone, and a long title may be truncated in the history.
+      const words = (t) => norm(String(t || '').replace(/#[^\s#]+/g, ' ').replace(/\s+\d{10,}\s*$/, ''));
       const u = String(sourceUrl || '');
-      const sid = (/\/video\/(\d{15,})/.exec(u) || [])[1]
-        || (/[?&]v=([A-Za-z0-9_-]{11})/.exec(u) || [])[1]
-        || (/\/shorts\/([A-Za-z0-9_-]{11})/.exec(u) || [])[1] || null;
-      const want = norm(title);
+      const sid = sourceId
+        || (/\/video\/(\d{10,})/.exec(u) || [])[1]
+        || (/facebook\.com\/(?:watch\/?\?v=|[^?#]*\/videos\/(?:[^/?#]+\/)?)(\d{10,})/i.exec(u) || [])[1]
+        || (/(?:youtube\.com\/(?:watch\?[^#]*\bv=|shorts\/)|youtu\.be\/)([A-Za-z0-9_-]{11})/i.exec(u) || [])[1]
+        || (/\b(\d{10,})\s*$/.exec(String(title || '')) || [])[1] || null;
+      const want = words(title);
+      const byId = [];
+      const byWords = [];
       let cursor = null;
       for (let page = 0; page < 4; page++) {
         const q = new URLSearchParams({ channel: 'main', sort: 'new', limit: '30' });
@@ -1952,15 +1959,24 @@
         const d = await call(`shorts/feed?${q}`).catch(() => null);
         if (!d) return null;
         const items = d.items || [];
-        const hit = items.find((c) => c && Number.isInteger(c.id)
-          && ((sid && String(c.source_id || '') === sid)
-            || (want && norm(String(c.caption || '').replace(/#[^\s#]+/g, ' ')) === want
-              && (!creator || norm(c.profile_name) === norm(creator)))));
-        if (hit) return link('watch', { focus: hit.id });
+        for (const c of items) {
+          if (!c || !Number.isInteger(c.id)) continue;
+          if (sid && String(c.source_id || '') === String(sid)) byId.push(c);
+          const cap = words(c.caption);
+          const creatorOk = !creator || norm(c.profile_name) === norm(creator);
+          // Exact words, or one side truncated: a long shared prefix with
+          // the same creator. Collected, not first-hit: only a unique
+          // candidate ever opens, never a guessed clip.
+          if (want && cap && creatorOk && (cap === want
+            || (Math.min(cap.length, want.length) >= 20
+              && (cap.startsWith(want) || want.startsWith(cap))))) byWords.push(c);
+        }
+        if (byId.length) break;
         cursor = d.nextCursor;
         if (cursor === null || cursor === undefined || !items.length) break;
       }
-      return null;
+      const hit = byId.length === 1 ? byId[0] : (byWords.length === 1 ? byWords[0] : null);
+      return hit ? link('watch', { focus: hit.id }) : null;
     }
 
     return { view, leave, subnav, resolveClip };

@@ -1550,12 +1550,14 @@
     // and the hub keeps its media viewer.
     async function resolveClip(title, creator) {
       const norm = (t) => String(t || '').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
-      const want = norm(title);
+      const words = (t) => norm(String(t || '').replace(/\s+\d{10,}\s*$/, ''));
+      const want = words(title);
       if (!want) return null;
-      const d = await call('search', { method: 'POST', body: { q: String(title).trim().slice(0, 100), limit: 60 } }).catch(() => null);
-      const hit = ((d && d.items) || []).find((c) => c && numId(c.id)
-        && norm(c.title) === want
+      const d = await call('search', { method: 'POST', body: { q: String(title).replace(/\s+\d{10,}\s*$/, '').trim().slice(0, 100), limit: 60 } }).catch(() => null);
+      const hits = ((d && d.items) || []).filter((c) => c && numId(c.id)
+        && words(c.title) === want
         && (!creator || norm(c.creator && c.creator.name) === norm(creator)));
+      const hit = hits.length === 1 ? hits[0] : null;
       return hit ? link('explore', { clip: hit.id }) : null;
     }
 

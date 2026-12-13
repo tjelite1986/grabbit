@@ -5023,7 +5023,7 @@ function withHistory(out) {
     if (mediaViewer.isPlainName(e.filename)) it.historyId = e.id;
     // The history entry's save channel names the app the video belongs to,
     // so the Library opens it in that app's player (player-routing.js).
-    Object.assign(it, playerRouting.playerFields({ kind: it.kind, channel: e.channel, id: e.id, section: it.section }));
+    Object.assign(it, playerRouting.playerFields({ kind: it.kind, channel: e.channel, id: e.id, section: it.section, sourceUrl: e.sourceUrl, title: e.title }));
   }
   // The history holds only the newest rows. Anything older gets a picture
   // made from its own file: the frame already taken, or the lazy maker.
@@ -5857,7 +5857,7 @@ function profileDiskMedia(p, store, adultView) {
             thumbnail: hasPoster ? `/api/hub/media/${e.id}/file?v=${kind === 'video' ? 'poster' : 'original'}&gen=2` : null,
             audience: c.audience,
             profileId: p.id,
-            ...playerRouting.playerFields({ kind, channel, id: e.id }),
+            ...playerRouting.playerFields({ kind, channel, id: e.id, sourceUrl: e.sourceUrl, title: e.title }),
           });
           if (items.length >= DISK_MEDIA_MAX) break;
         }
@@ -6229,7 +6229,7 @@ function mediaListItem(e, store) {
     thumbnail: e.thumbnail || null,
     audience: a.audience,
     profileId: a.profileId,
-    ...playerRouting.playerFields({ kind: mediaViewer.kindOfName(e.filename), channel: e.channel, id: e.id }),
+    ...playerRouting.playerFields({ kind: mediaViewer.kindOfName(e.filename), channel: e.channel, id: e.id, sourceUrl: e.sourceUrl, title: e.title }),
   };
 }
 // ffprobe results by path + size + mtime; a replaced file probes again.

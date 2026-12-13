@@ -1004,7 +1004,7 @@
   // The app modules own their gateways (isolation S5): the hub only asks
   // them to resolve an item, and only in their native mode.
   async function resolveTikshortis(it) {
-    return tikIsNative() && tikNative.resolveClip ? tikNative.resolveClip(it.sourceUrl, it.title, it.creator) : null;
+    return tikIsNative() && tikNative.resolveClip ? tikNative.resolveClip(it.sourceUrl, it.title, it.creator, it.playerSourceId) : null;
   }
   async function resolveAdshortis(it) {
     return adsIsNative() && adsNative.resolveClip ? adsNative.resolveClip(it.title, it.creator) : null;
