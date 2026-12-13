@@ -1544,6 +1544,21 @@
       }
     }
 
-    return { view, leave, reset, subnav, onHash, idle, hasView, link, search };
+    // Player routing (hub): the clip a Grabbit item names, by exact title
+    // and creator, as this module's own address. The words travel in the
+    // search POST body, never in an address (H6). No exact match: null,
+    // and the hub keeps its media viewer.
+    async function resolveClip(title, creator) {
+      const norm = (t) => String(t || '').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
+      const want = norm(title);
+      if (!want) return null;
+      const d = await call('search', { method: 'POST', body: { q: String(title).trim().slice(0, 100), limit: 60 } }).catch(() => null);
+      const hit = ((d && d.items) || []).find((c) => c && numId(c.id)
+        && norm(c.title) === want
+        && (!creator || norm(c.creator && c.creator.name) === norm(creator)));
+      return hit ? link('explore', { clip: hit.id }) : null;
+    }
+
+    return { view, leave, reset, subnav, onHash, idle, hasView, link, search, resolveClip };
   }
 })();

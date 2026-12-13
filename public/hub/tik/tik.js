@@ -1934,6 +1934,35 @@
       return h('div', { class: `tik-root${feed ? ' is-feed' : ''}` }, banner, body, tabBar(r));
     }
 
-    return { view, leave, subnav };
+    // Player routing (hub): the clip a Grabbit item names, by source id or
+    // exact caption title and creator, as this module's own address. Only
+    // the newest pages are searched: a download that just landed is there,
+    // and anything older keeps the hub's media viewer rather than guessing.
+    async function resolveClip(sourceUrl, title, creator) {
+      const norm = (t) => String(t || '').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
+      const u = String(sourceUrl || '');
+      const sid = (/\/video\/(\d{15,})/.exec(u) || [])[1]
+        || (/[?&]v=([A-Za-z0-9_-]{11})/.exec(u) || [])[1]
+        || (/\/shorts\/([A-Za-z0-9_-]{11})/.exec(u) || [])[1] || null;
+      const want = norm(title);
+      let cursor = null;
+      for (let page = 0; page < 4; page++) {
+        const q = new URLSearchParams({ channel: 'main', sort: 'new', limit: '30' });
+        if (cursor != null) q.set('cursor', String(cursor));
+        const d = await call(`shorts/feed?${q}`).catch(() => null);
+        if (!d) return null;
+        const items = d.items || [];
+        const hit = items.find((c) => c && Number.isInteger(c.id)
+          && ((sid && String(c.source_id || '') === sid)
+            || (want && norm(String(c.caption || '').replace(/#[^\s#]+/g, ' ')) === want
+              && (!creator || norm(c.profile_name) === norm(creator)))));
+        if (hit) return link('watch', { focus: hit.id });
+        cursor = d.nextCursor;
+        if (cursor === null || cursor === undefined || !items.length) break;
+      }
+      return null;
+    }
+
+    return { view, leave, subnav, resolveClip };
   }
 })();

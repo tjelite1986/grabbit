@@ -1001,45 +1001,13 @@
   // exact match (source id, or title and creator together); anything else
   // falls back to the media viewer the tile already points at.
   const normTitle = (t) => String(t || '').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
-  const sourceIdOf = (url) => {
-    const u = String(url || '');
-    const tik = /\/video\/(\d{15,})/.exec(u);
-    if (tik) return tik[1];
-    const yt = /[?&]v=([A-Za-z0-9_-]{11})/.exec(u) || /\/shorts\/([A-Za-z0-9_-]{11})/.exec(u);
-    return yt ? yt[1] : null;
-  };
+  // The app modules own their gateways (isolation S5): the hub only asks
+  // them to resolve an item, and only in their native mode.
   async function resolveTikshortis(it) {
-    const sid = sourceIdOf(it.sourceUrl);
-    const title = normTitle(it.title);
-    let cursor = null;
-    for (let page = 0; page < 4; page++) {
-      const q = new URLSearchParams({ channel: 'main', sort: 'new', limit: '30' });
-      if (cursor != null) q.set('cursor', String(cursor));
-      const d = await api(`/api/tik/shorts/feed?${q}`);
-      const items = (d && d.items) || [];
-      const hit = items.find((s) => s && Number.isInteger(s.id)
-        && ((sid && String(s.source_id || '') === sid)
-          || (title && normTitle(String(s.caption || '').replace(/#[^\s#]+/g, ' ')) === title
-            && (!it.creator || normTitle(s.profile_name) === normTitle(it.creator)))));
-      if (hit) return `#/tikshortis/watch?focus=${hit.id}`;
-      cursor = d && d.nextCursor;
-      if (cursor === null || cursor === undefined || !items.length) break;
-    }
-    return null;
+    return tikIsNative() && tikNative.resolveClip ? tikNative.resolveClip(it.sourceUrl, it.title, it.creator) : null;
   }
   async function resolveAdshortis(it) {
-    const title = normTitle(it.title);
-    if (!title) return null;
-    const words = String(it.title).trim().slice(0, 100);
-    const d = await fetch('/api/ads/search', {
-      method: 'POST', credentials: 'same-origin',
-      headers: { accept: 'application/json', 'content-type': 'application/json' },
-      body: JSON.stringify({ q: words, limit: 60 }),
-    }).then((r) => (r.ok ? r.json() : null)).catch(() => null);
-    const hit = ((d && d.items) || []).find((c) => c && Number.isInteger(c.id)
-      && normTitle(c.title) === title
-      && (!it.creator || normTitle(c.creator && c.creator.name) === normTitle(it.creator)));
-    return hit ? `#/adshortis/explore?clip=${hit.id}` : null;
+    return adsIsNative() && adsNative.resolveClip ? adsNative.resolveClip(it.title, it.creator) : null;
   }
   async function resolveAdflix(it) {
     const d = await api('/api/hub/adflix').catch(() => null);
