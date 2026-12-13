@@ -143,6 +143,13 @@ function stubAdapter(o = {}) {
       const n = calls.filter((c) => c[0] === 'hold').length;
       return { id: 200 + n, uid: String(200 + n).padStart(32, '0'), bytes: 1 };
     },
+    async deletePost(rel, sha256, op) {
+      calls.push(['deletePost', rel, sha256]);
+      if (op) ad.ops.push(op);
+      if (o.deletePost) return o.deletePost(rel, sha256);
+      const n = calls.filter((c) => c[0] === 'deletePost').length;
+      return { id: 300 + n, uid: `u${300 + n}`, bytes: 1, postId: 900 + n };
+    },
     async restore(id) { calls.push(['restore', id]); return { id: Number(String(id).split(':')[0]) }; },
     async purge(id) { calls.push(['purge', id]); return { id: Number(String(id).split(':')[0]), bytes: 1 }; },
     async lookup(rels) {
@@ -1644,4 +1651,203 @@ test('a derivative identical to the original is never the exact keeper, and the 
   const w = exactGroup(svc, 'rendition bytes');
   assert.equal(byName(w)['clip.mp4'].recommended, true, 'the original beats its web rendition');
   assert.equal(byName(w)['clip.web.mp4'].recommended, false);
+});
+
+// --- egram post delete ---------------------------------------------------------
+// egram cannot merge posts, so an extra egram copy goes by deleting its
+// post in egram (soft delete, restorable from the trash, purge frees it).
+
+function egramDeleteSetup(t, o = {}) {
+  const adapters = new Map();
+  const ctx = setup(t, { adapters });
+  const ad = stubAdapter({ id: 'egram', app: 'egram', caps: ['lookup', 'cache', 'delete'], ...o });
+  adapters.set(ctx.lib, ad);
+  return { ...ctx, ad };
+}
+
+test('an extra egram copy is offered as a post delete, journaled, restorable and purgeable', async (t) => {
+  const { lib, svc, scan, dx, ad } = egramDeleteSetup(t);
+  const body = 'egram twin bytes';
+  write(path.join(lib, 'keep.jpg'), body, 1000);
+  write(path.join(lib, 'extra.jpg'), body, 2000);
+  await scan();
+  const before = snapshot(lib);
+  const guard = guardWrites(t, [lib]);
+  const g = exactGroup(svc, body);
+  const m = byName(g);
+  assert.equal(g.keepId, m['keep.jpg'].id);
+  assert.equal(m['extra.jpg'].action, 'delete');
+  assert.equal(m['extra.jpg'].state, 'delete');
+  assert.equal(m['extra.jpg'].suggested, false, 'deleting a post is never suggested');
+  assert.equal(m['extra.jpg'].deleteTo, m['keep.jpg'].id);
+  assert.match(m['extra.jpg'].why, /Delete the egram post: the same bytes stay in egram/);
+  assert.match(m['extra.jpg'].fix, /several media files/);
+  // Trash-extras and batch never delete a post as a side effect.
+  assert.deepEqual((await svc.act(g.key, 'trash_extras')).done, []);
+  const batch = await svc.batch({ keys: [g.key], action: 'trash_extras', dryRun: true });
+  assert.equal(batch.files, 0);
+  assert.equal(batch.otherActions, 1);
+  assert.deepEqual(changes(ad), []);
+  const r = await svc.act(g.key, 'delete', { by: 'owner' });
+  assert.equal(r.done.length, 1);
+  assert.equal(r.done[0].deletedPost, true);
+  assert.deepEqual(changes(ad), [['deletePost', 'extra.jpg', sha(body)]]);
+  assert.match(ad.ops[0], /^[0-9a-f]{32}$/, 'the delete carried an op key');
+  assert.deepEqual(dx.opsRecent().map((o) => [o.adapter, o.op, o.state]), [['egram', 'delete-post', 'done']]);
+  const held = dx.appTrashHeld();
+  assert.equal(held.length, 1);
+  assert.equal(held[0].reason, 'Deleted post in the app (duplicate copy)');
+  assert.equal(held[0].keep_rel, 'keep.jpg');
+  const list = svc.trashList({ adult: 'show' });
+  assert.equal(list.items[0].deletedPost, true);
+  assert.equal(list.items[0].merged, false);
+  // Restore goes through the adapter with the held ref.
+  const rr = await svc.trashRestore([list.items[0].id]);
+  assert.equal(rr.done.length, 1);
+  assert.deepEqual(changes(ad)[1], ['restore', '301:u301']);
+  assert.equal(svc.trashList({ adult: 'show' }).total, 0);
+  // Delete again and purge: the keeper is verified before egram is asked.
+  svc.invalidate();
+  await svc.refreshAppRefs({ members: svc.findGroup(g.key).members });
+  const r2 = await svc.act(g.key, 'delete', { by: 'owner' });
+  assert.equal(r2.done.length, 1);
+  const entry = svc.trashList({ adult: 'show' }).items[0];
+  const del = await svc.trashDelete([entry.id], 'owner');
+  assert.equal(del.done, 1);
+  assert.deepEqual(changes(ad).at(-1), ['purge', '302:u302']);
+  assert.equal(svc.trashList({ adult: 'show' }).total, 0);
+  guard.undo();
+  assert.deepEqual(guard.offences, [], 'Grabbit wrote nothing in egram folder');
+  assert.deepEqual(snapshot(lib), before);
+});
+
+test('a multi-media refusal is logged and returned with its fix, and nothing is recorded', async (t) => {
+  const { lib, svc, scan, dx } = egramDeleteSetup(t, {
+    deletePost: () => { throw new AdapterError('The post has several media files', { status: 409, fix: 'Remove the post in egram itself, or split it first.' }); },
+  });
+  const logs = [];
+  svc.log = (msg) => logs.push(msg);
+  const body = 'carousel bytes';
+  write(path.join(lib, 'keep.jpg'), body, 1000);
+  write(path.join(lib, 'extra.jpg'), body, 2000);
+  await scan();
+  const r = await svc.act(exactGroup(svc, body).key, 'delete', { by: 'owner' });
+  assert.equal(r.done.length, 0);
+  assert.equal(r.refused.length, 1);
+  assert.match(r.refused[0].error, /several media/);
+  assert.match(r.refused[0].fix, /split it/);
+  assert.ok(logs.some((l) => /delete refused for extra\.jpg: The post has several media files/.test(l)), logs.join('\n'));
+  assert.deepEqual(dx.appTrashHeld(), []);
+  assert.deepEqual(dx.opsRecent().map((o) => [o.op, o.state]), [['delete-post', 'failed']]);
+});
+
+test('the last live copy can never have its post deleted', async (t) => {
+  const { lib, imp, svc, scan, ad } = egramDeleteSetup(t);
+  // One egram copy and one waiting in the import folder: the import copy
+  // is no survivor, so no delete is offered.
+  write(path.join(lib, 'only.jpg'), 'import twin', 1000);
+  write(path.join(imp, 'only.jpg'), 'import twin', 2000);
+  // Two live copies and one soft-deleted: keeping only the deleted copy
+  // must not delete both live posts.
+  write(path.join(lib, 'a.jpg'), 'trio bytes', 1000);
+  write(path.join(lib, 'b.jpg'), 'trio bytes', 2000);
+  write(path.join(lib, 'gone.jpg'), 'trio bytes', 3000);
+  ad.lookup = async (rels) => new Map(rels.map((r) => [r, {
+    path: r, role: 'media',
+    refs: [{ type: 'post', id: 1, audience: 'general', ...(r === 'gone.jpg' ? { deleted: 1 } : {}) }],
+  }]));
+  await scan();
+  const g1 = exactGroup(svc, 'import twin');
+  assert.equal(byName(g1)['only.jpg'].action, null);
+  assert.deepEqual((await svc.act(g1.key, 'delete')).done, []);
+  const g2 = exactGroup(svc, 'trio bytes');
+  const m2 = byName(g2);
+  assert.equal(m2['gone.jpg'].deleted, true);
+  const r = await svc.act(g2.key, 'keep_selected', { keep: [m2['gone.jpg'].id] });
+  assert.equal(r.done.length, 0);
+  assert.equal(r.refused.length, 2);
+  assert.ok(r.refused.every((x) => /last copy/.test(x.error)), JSON.stringify(r.refused));
+  assert.deepEqual(changes(ad), [], 'no post delete was asked for');
+  // But the owner may keep the newer copy and delete the recommended one.
+  const r2 = await svc.act(g2.key, 'keep_selected', { keep: [m2['b.jpg'].id] });
+  assert.equal(r2.done.length, 1);
+  assert.deepEqual(changes(ad), [['deletePost', 'a.jpg', sha('trio bytes')]]);
+});
+
+test('no post, several posts and no answer each keep the egram copy, with the reason', async (t) => {
+  const answers = {
+    'orphan.jpg': [],
+    'shared.jpg': [{ type: 'post', id: 1 }, { type: 'post', id: 2 }],
+  };
+  const { lib, svc, scan } = egramDeleteSetup(t, {
+    lookup: (rels) => new Map(rels.filter((r) => r !== 'unknown.jpg')
+      .map((r) => [r, { path: r, role: 'media', refs: answers[r] || [{ type: 'post', id: 3 }] }])),
+  });
+  for (const [name, body] of [['orphan.jpg', 'orphan egram'], ['shared.jpg', 'shared egram'], ['unknown.jpg', 'unknown egram']]) {
+    write(path.join(lib, `keep-${name}`), body, 1000);
+    write(path.join(lib, name), body, 2000);
+  }
+  await scan();
+  const orphan = byName(exactGroup(svc, 'orphan egram'))['orphan.jpg'];
+  assert.equal(orphan.action, null);
+  assert.equal(orphan.state, 'orphan');
+  assert.match(orphan.why, /No egram post uses this copy, so there is no post to delete/);
+  const shared = byName(exactGroup(svc, 'shared egram'))['shared.jpg'];
+  assert.equal(shared.action, null);
+  assert.match(shared.why, /egram has 2 posts using this copy/);
+  const unknown = byName(exactGroup(svc, 'unknown egram'))['unknown.jpg'];
+  assert.equal(unknown.action, null);
+  assert.match(unknown.why, /has not said yet which posts use this copy/);
+});
+
+test('a purge refuses when the surviving copy is gone, and goes ahead when it is back', async (t) => {
+  const { lib, svc, scan, ad } = egramDeleteSetup(t);
+  const body = 'purge survivor bytes';
+  write(path.join(lib, 'keep.jpg'), body, 1000);
+  write(path.join(lib, 'extra.jpg'), body, 2000);
+  await scan();
+  await svc.act(exactGroup(svc, body).key, 'delete', { by: 'owner' });
+  const entry = svc.trashList({ adult: 'show' }).items[0];
+  fs.unlinkSync(path.join(lib, 'keep.jpg'));
+  const refused = await svc.trashDelete([entry.id], 'owner');
+  assert.equal(refused.done, 0);
+  assert.match(refused.refused[0].error, /No other copy of this file could be verified/);
+  assert.deepEqual(changes(ad).filter((c) => c[0] === 'purge'), [], 'egram was not asked to purge');
+  assert.equal(svc.trashList({ adult: 'show' }).total, 1, 'the entry stays in the trash');
+  write(path.join(lib, 'keep.jpg'), body, 1000);
+  const del = await svc.trashDelete([entry.id], 'owner');
+  assert.equal(del.done, 1);
+  assert.deepEqual(changes(ad).at(-1), ['purge', '301:u301']);
+});
+
+test('18+ egram posts are deleted explicitly, never merged into a general copy', async (t) => {
+  const adapters = new Map();
+  const mixedDir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'grabbit-dupesvc-mixed-')));
+  t.after(() => fs.rmSync(mixedDir, { recursive: true, force: true }));
+  const ctx = setup(t, { adapters, extra: [{ path: mixedDir, label: 'egram library', owner: 'app', app: 'egram', mixedAudience: true }] });
+  const aud = { 'general.jpg': 'general', 'adult.jpg': 'adult', 'adult-keep.jpg': 'adult', 'general-extra.jpg': 'general' };
+  const ad = stubAdapter({
+    id: 'egram', app: 'egram', caps: ['lookup', 'cache', 'delete'],
+    lookup: (rels) => new Map(rels.map((r) => [r, { path: r, role: 'media', refs: [{ type: 'post', id: 1, audience: aud[r] }] }])),
+  });
+  adapters.set(mixedDir, ad);
+  write(path.join(mixedDir, 'general.jpg'), 'mixed audience bytes', 1000);
+  write(path.join(mixedDir, 'adult.jpg'), 'mixed audience bytes', 2000);
+  write(path.join(mixedDir, 'adult-keep.jpg'), 'adult keeper bytes', 1000);
+  write(path.join(mixedDir, 'general-extra.jpg'), 'adult keeper bytes', 2000);
+  await ctx.scan();
+  await ctx.svc.refreshAppAudience({ fresh: true });
+  const g = exactGroup(ctx.svc, 'mixed audience bytes');
+  const m = byName(g);
+  assert.equal(m['adult.jpg'].audience, 'adult');
+  assert.equal(m['adult.jpg'].action, 'delete');
+  assert.equal(m['adult.jpg'].suggested, false);
+  assert.match(m['adult.jpg'].why, /An 18\+ post in egram: deleting it keeps the general copy/);
+  const g2 = exactGroup(ctx.svc, 'adult keeper bytes');
+  const extra = byName(g2)['general-extra.jpg'];
+  assert.equal(extra.action, 'delete');
+  assert.match(extra.why, /keeps only the 18\+ copy/);
+  const r = await ctx.svc.act(g.key, 'delete', { by: 'owner' });
+  assert.equal(r.done.length, 1);
+  assert.deepEqual(changes(ad), [['deletePost', 'adult.jpg', sha('mixed audience bytes')]]);
 });

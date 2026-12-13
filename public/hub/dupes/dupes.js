@@ -100,6 +100,7 @@
       protected: { icon: 'lock', label: 'Protected / In use' },
       orphan: { icon: 'orphan', label: 'Orphan candidate - needs verification' },
       deleted: { icon: 'trash', label: 'Deleted in the app - purge pending' },
+      delete: { icon: 'trash', label: 'Delete post in app' },
     };
     const copyState = (m) => COPY_STATE[m.state] ? m.state : m.action === 'trash' ? 'trash' : m.action ? 'merge' : 'protected';
 
@@ -332,7 +333,7 @@
       const explain = h('section', { class: 'card dm-card dm-explain' },
         h('h2', null, ic('info'), 'Found versus reclaimable'),
         h('p', null, `${bytes(o.identical.duplicateBytes)} is held in extra identical copies. `,
-          h('b', null, `${bytes(o.identical.reclaimable)}`), ' of it can be freed by Grabbit now (its own folders, and app copies the app can merge). The rest belongs to apps that keep their own copy, or is already stored once (hard links).'),
+          h('b', null, `${bytes(o.identical.reclaimable)}`), ' of it can be freed by Grabbit now (its own folders, and app copies the app can merge or delete). The rest belongs to apps that keep their own copy, or is already stored once (hard links).'),
         o.identical.adultGroups ? h('p', { class: 'muted small' }, `${plural(o.identical.adultGroups, 'group involves', 'groups involve')} 18+ folders; they are hidden in the lists until you choose Show 18+.`) : null,
         h('p', { class: 'muted small' }, `Cache & Thumbnails: ${num(o.cache.files)} generated files (${bytes(o.cache.bytes)}) are kept out of the duplicate lists.`));
 
@@ -460,7 +461,7 @@
               action === 'trash_extras' ? h('li', null, h('b', null, bytes(s.bytes)), ' can be freed once the trash is emptied') : null,
               s.apps.length ? h('li', null, 'Apps: ', s.apps.join(', ')) : null,
               s.similarSkipped ? h('li', null, `${num(s.similarSkipped)} similarity groups left alone: choose those copies yourself`) : null,
-              s.otherActions ? h('li', null, h('b', null, num(s.otherActions)), ' copies need a merge or an app link instead: not included, open the group to do that') : null,
+              s.otherActions ? h('li', null, h('b', null, num(s.otherActions)), ' copies need a merge, an app hold or an app post delete instead: not included, open the group to do that') : null,
               s.blockedTotal ? h('li', null, h('b', null, num(s.blockedTotal)), ' copies stay (blocked)') : null),
             s.blocked.length ? h('details', { class: 'dm-blocked' }, h('summary', null, 'Why some copies stay'),
               h('ul', null, s.blocked.slice(0, 20).map((b) => h('li', null, h('b', null, b.name), ': ', b.why, b.fix ? h('div', { class: 'muted small' }, b.fix) : null)))) : null,
@@ -579,7 +580,7 @@
               try {
                 const out = await post('groups/action', { key: g.key, action, keep: [...keep] });
                 if (out.done || out.refused) {
-                  toast(`${num(out.done.length)} done${out.refused.length ? `, ${num(out.refused.length)} refused: ${out.refused[0].error}` : ''}.`);
+                  toast(`${num(out.done.length)} done${out.refused.length ? `, ${num(out.refused.length)} refused: ${out.refused[0].error}${out.refused[0].fix ? ` ${out.refused[0].fix}` : ''}` : ''}.`);
                 } else toast(`Marked ${STATUS_LABEL[out.status] || out.status}.`);
                 ctx.rerender();
               } catch (err) { toast(err.message); }
@@ -592,7 +593,7 @@
           if (!keep.size) { toast('Choose at least one copy to keep.'); return false; }
           const can = canGo(go);
           return dialog('Keep the selected copies?', [
-            h('p', null, `${plural(keep.size, 'copy stays', 'copies stay')}. ${plural(can.length, 'copy goes', 'copies go')} to the trash or is merged (restorable).`),
+            h('p', null, `${plural(keep.size, 'copy stays', 'copies stay')}. ${plural(can.length, 'copy goes', 'copies go')} to the trash, is merged, or has its app post deleted (restorable until purged).`),
             go.length > can.length ? h('p', { class: 'muted small' }, `${num(go.length - can.length)} other copies cannot be removed here and stay.`) : null,
             g.match !== 'exact' ? h('p', { class: 'dm-warn' }, 'These files are not identical. Check the comparison first: a similar picture can be a different original.') : null,
           ], [{ label: can.length ? `Remove ${plural(can.length, 'copy', 'copies')}` : 'Keep selected', value: true, danger: can.length > 0 }]);
@@ -603,6 +604,9 @@
         // Copies no post uses, which their app can hold in its own trash.
         const holds = g.members.filter((m) => m.action === 'hold');
         const holdApp = holds.length ? holds[0].app || holds[0].rootLabel : '';
+        // Extra app posts the app can delete (never the recommended copy).
+        const deletes = g.members.filter((m) => m.action === 'delete' && !m.recommended);
+        const deleteApp = deletes.length ? deletes[0].app || deletes[0].rootLabel : '';
         const actions = h('div', { class: 'dm-gactions' },
           h('button', { class: 'btn small', type: 'button', onclick: () => compare(g) }, ic('compare', 14), ' Compare side by side'),
           act('keep', 'Keep', { title: 'Keep the recommended copy and mark the group reviewed' }),
@@ -611,6 +615,7 @@
           g.match === 'exact' && hasTrash ? act('trash_extras', 'Move extra copies to Trash', { danger: true, confirm: () => dialog('Move the extra copies to the trash?', [h('p', null, `${plural(extras.filter((m) => m.action === 'trash').length, 'copy moves', 'copies move')} to the trash. The recommended copy stays. You can restore them.`)], [{ label: 'Move to Trash', value: true, danger: true }]) }) : null,
           g.match === 'exact' && hasLink ? act('merge', 'Merge references', { title: 'Every post or library entry keeps working; the file is stored once', confirm: () => dialog('Merge references?', [h('p', null, 'The copies become one stored file with several names. Every post, library entry, like and comment keeps working. The original extra copy is held in the trash until you empty it.')], [{ label: 'Merge', value: true }]) }) : null,
           g.match === 'exact' && holds.length ? act('hold', `Move unused ${holds.length > 1 ? 'copies' : 'copy'} to ${holdApp}'s trash`, { title: 'No post uses these copies; the app keeps them restorable until you empty the trash', confirm: () => dialog(`Move ${plural(holds.length, 'unused copy', 'unused copies')} to ${holdApp}'s trash?`, [h('p', null, `No ${holdApp} post uses ${holds.length > 1 ? 'these copies' : 'this copy'}, and a copy that a post uses has the same bytes. ${holdApp} moves ${holds.length > 1 ? 'them' : 'it'} into its own trash and checks again first. You can restore ${holds.length > 1 ? 'them' : 'it'} from the trash.`)], [{ label: 'Move to trash', value: true, danger: true }]) }) : null,
+          g.match === 'exact' && deletes.length ? act('delete', `Delete ${deletes.length > 1 ? 'posts' : 'post'} in ${deleteApp}`, { danger: true, title: 'The post is deleted in the app; the same bytes stay in the kept copy', confirm: () => dialog(`Delete ${plural(deletes.length, 'post', 'posts')} in ${deleteApp}?`, [h('p', null, `${deleteApp} deletes the ${deletes.length > 1 ? 'posts' : 'post'} using the extra ${deletes.length > 1 ? 'copies' : 'copy'}. The same bytes stay in the kept copy, and ${deleteApp} checks again first. The deleted ${deletes.length > 1 ? 'posts wait' : 'post waits'} in the trash: restore ${deletes.length > 1 ? 'them' : 'it'} there, or delete ${deletes.length > 1 ? 'them' : 'it'} permanently to free the space. A post with several media files is refused.` )], [{ label: `Delete in ${deleteApp}`, value: true, danger: true }]) }) : null,
           act('mark_known', 'Mark known/OK'),
           act('ignore', 'Ignore group'),
           g.status !== 'open' ? act('reopen', 'Open again') : null);
