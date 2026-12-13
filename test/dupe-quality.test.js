@@ -161,3 +161,18 @@ test('a member with no metadata still scores', () => {
   const m = { id: 1, kind: 'other' };
   assert.deepEqual(scoreMember(m, [m]), { score: 0, reasons: [] });
 });
+
+test('a derivative or web rendition is never the keeper while an original is there, under any rule', () => {
+  for (const rule of RULES.filter((r) => r !== 'manual')) {
+    const g = [
+      img(1, { derivative: true, bytes: 9000, mtime_ms: 1, width: 4000, height: 4000 }),
+      img(2, { webOptimized: true, bytes: 8000, mtime_ms: 2, width: 3000, height: 3000 }),
+      img(3, { bytes: 100, mtime_ms: 3, width: 10, height: 10 }),
+    ];
+    assert.equal(choose(g, rule).keepId, 3, rule);
+  }
+  // With no original there, the generated copies still get a keeper.
+  assert.ok([1, 2].includes(choose([img(1, { derivative: true }), img(2, { webOptimized: true })]).keepId));
+  // Manual selection stays the owner's explicit choice.
+  assert.equal(choose([img(1, { derivative: true }), img(2)], 'manual', 1).keepId, 1);
+});

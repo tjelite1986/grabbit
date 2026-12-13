@@ -15,6 +15,7 @@
 const crypto = require('crypto');
 const fs = require('fs');
 const path = require('path');
+const { classify } = require('./dupe-classify');
 
 const HOLD_MS = 30 * 24 * 60 * 60 * 1000;
 
@@ -35,9 +36,25 @@ function canRemoveFrom(member, members, rootOf) {
   return { ok: false, why: `Kept: ${r.app || 'an app'} reads this folder` };
 }
 
-// Best copy to keep among removable copies: linked to an item, then the
-// oldest, then the shortest path.
+// A generated copy (thumbnail, poster, cache, an app's own file) or a
+// web-optimised rendition: never the keeper, and never the surviving copy
+// an original is removed against, while an original is there. The flags
+// come from the caller when it has them; the folder and name decide
+// otherwise, so a bare scan row is judged the same way.
+function generatedOf(member, rootOf) {
+  if (!member) return false;
+  if (member.derivative || member.webOptimized) return true;
+  if (!member.rel) return false;
+  const c = classify((rootOf && rootOf(member.root)) || {}, member.rel);
+  return c.cls !== 'media' || c.webOptimized;
+}
+
+// Best copy to keep among removable copies: an original before a generated
+// copy, linked to an item, then the oldest, then the shortest path.
 function rank(a, b) {
+  const ga = a.generated ? 1 : 0;
+  const gb = b.generated ? 1 : 0;
+  if (ga !== gb) return ga - gb;
   const la = a.link === 'filename' ? 0 : 1;
   const lb = b.link === 'filename' ? 0 : 1;
   if (la !== lb) return la - lb;
@@ -53,21 +70,27 @@ function rank(a, b) {
 // reach stays anyway, so with one of those present every removable copy can
 // go, except a copy that is the only one linked to its item.
 function planGroup(members, rootOf) {
-  const view = members.map((m) => ({ ...m, ...canRemoveFrom(m, members, rootOf) }));
+  const view = members.map((m) => ({ ...m, generated: generatedOf(m, rootOf), ...canRemoveFrom(m, members, rootOf) }));
   const fixed = view.filter((m) => !m.ok);
   const removable = view.filter((m) => m.ok).sort(rank);
   const keep = new Set(fixed.map((m) => m.id));
   // A copy waiting in an import folder is not an anchor: the app may still
   // move, reject or delete it. One copy Grabbit controls stays as well.
-  const anchors = fixed.filter((m) => !isImport(rootOf(m.root)));
+  const anchors = fixed.filter((m) => !isImport(rootOf(m.root))).sort(rank);
   if (!anchors.length && removable.length) keep.add(removable[0].id);
+  // Generated anchors do not stand in for an original: while every anchor
+  // is generated, the best removable original stays too.
+  if (anchors.length && anchors.every((m) => m.generated)) {
+    const original = removable.find((m) => !m.generated);
+    if (original) keep.add(original.id);
+  }
   // An item keeps at least one linked copy.
   for (const m of removable) {
     if (keep.has(m.id) || m.link !== 'filename' || m.item_id == null) continue;
     const linkedKept = view.some((o) => keep.has(o.id) && o.link === 'filename' && o.item_id === m.item_id);
     if (!linkedKept) keep.add(m.id);
   }
-  const keepId = anchors.length ? anchors[0].id : removable.length ? removable[0].id : fixed.length ? fixed[0].id : null;
+  const keepId = (anchors.find((m) => !m.generated) || removable.find((m) => !m.generated) || anchors[0] || removable[0] || fixed[0] || {}).id ?? null;
   return {
     keepId,
     members: view.map((m) => {
@@ -94,6 +117,9 @@ function checkRemoval(member, members, rootOf) {
   if (!c.ok) throw new TrashError(c.why);
   const lasting = members.filter((o) => o.id !== member.id && !isImport(rootOf(o.root)));
   if (!lasting.length) throw new TrashError('Kept: the other copies are only waiting in an import folder');
+  if (!generatedOf(member, rootOf) && lasting.every((o) => generatedOf(o, rootOf))) {
+    throw new TrashError('Kept: the other copies are generated files (thumbnail, poster or cache), not an original');
+  }
   if (member.link === 'filename' && member.item_id != null) {
     const other = members.some((o) => o.id !== member.id && o.link === 'filename' && o.item_id === member.item_id);
     if (!other) throw new TrashError('Kept: the only copy linked to its item');
@@ -528,6 +554,9 @@ class DupeTrash {
     if (!keeper) throw stale();
     const keepRow = this.store.dupeFile(keeper.id);
     if (!keepRow || keepRow.sha256 !== row.sha256) throw new TrashError('The copy that stays is gone');
+    if (!generatedOf(row, this.rootOf) && generatedOf(keepRow, this.rootOf)) {
+      throw new TrashError('Kept: the copy that stays is a generated file, not an original');
+    }
     const kept = realFileOf(keepRow);
     const doomed = realFileOf(row);
     if (doomed.stat.size !== row.bytes || kept.stat.size !== keepRow.bytes) throw new TrashError('A file changed since the scan; scan again first');
@@ -861,6 +890,9 @@ class DupeTrash {
       seen.add(key);
       const r = this.rootOf(c.root);
       if (!r || isImport(r)) continue;
+      // A generated file is no surviving copy for an original: cache
+      // cleanup may take it at any time.
+      if (!generatedOf(t, this.rootOf) && generatedOf(c, this.rootOf)) continue;
       if (++tried > SURVIVOR_TRIES) break;
       let rf;
       try { rf = realFileOf(c); } catch { continue; }

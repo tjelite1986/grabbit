@@ -567,11 +567,19 @@ class DupeService {
           || (rec.scores.get(b.id).score - rec.scores.get(a.id).score) || (a.mtime_ms - b.mtime_ms))[0];
       if (alt) keep = alt;
     }
-    // A soft-deleted copy is never the one to keep while a live copy is
-    // there: keeping it would offer the live copies for removal.
-    if (keep.deleted) {
-      const alt = members.filter((x) => !x.deleted)
-        .sort((a, b) => (rec.scores.get(b.id).score - rec.scores.get(a.id).score) || (a.mtime_ms - b.mtime_ms))[0];
+    // A soft-deleted copy, a generated copy (thumbnail, poster, cache, an
+    // app's own file) and a web-optimised rendition are never the one to
+    // keep while a live original is there: keeping one would offer the
+    // original for removal against a copy that may vanish as cache.
+    // A web-optimised name is a rendition only beside an original: an
+    // app whose clips are all named that way (TikShortis .web.mp4) has
+    // no rendition/original pair in the group.
+    const hasOriginal = members.some((x) => !x.deleted && !x.derivative && !x.webOptimized);
+    const generated = (m) => m.derivative || (m.webOptimized && hasOriginal);
+    if (keep.deleted || generated(keep)) {
+      const alt = members.filter((x) => !x.deleted && !generated(x))
+        .sort((a, b) => (Number(used(b) === true) - Number(used(a) === true))
+          || (rec.scores.get(b.id).score - rec.scores.get(a.id).score) || (a.mtime_ms - b.mtime_ms))[0];
       if (alt) keep = alt;
     }
     for (const m of members) {
@@ -605,6 +613,13 @@ class DupeService {
           : `Purge it in ${app} to free the space. Nothing to do here.`;
         continue;
       }
+      if (generated(m) && m.owner !== 'grabbit') {
+        m.why = m.cls === 'app'
+          ? `The app's own ${m.what} file, not a post copy: it is never the copy to keep`
+          : `A generated ${m.what} copy: it is never the copy to keep and never counts as the surviving copy`;
+        m.fix = m.cls === 'app' ? 'Keep it; the original stays.' : 'Clean it up from Cache & Thumbnails, or keep it; the original stays.';
+        continue;
+      }
       if (m.audience === 'adult' && keep.audience !== 'adult' && keep.owner === 'app') {
         m.why = 'Kept: the other copy sits in a general app; an 18+ copy is never merged into it';
         m.fix = 'Keep both, or remove it in that app.';
@@ -627,7 +642,7 @@ class DupeService {
       }
       if (ad) {
         // Other names of these bytes in the same app (a hard link to this copy is the same file).
-        const peers = members.filter((x) => x.root === m.root && x.id !== m.id && !(x.dev === m.dev && x.ino === m.ino));
+        const peers = members.filter((x) => x.root === m.root && x.id !== m.id && !x.deleted && !generated(x) && !(x.dev === m.dev && x.ino === m.ino));
         if (!peers.length) {
           m.why = `The other copy is outside ${ad.app}: each app keeps its own file`;
           m.fix = 'Keep both, or delete the post in the app that should not have it.';

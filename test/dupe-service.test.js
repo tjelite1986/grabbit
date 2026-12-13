@@ -1616,3 +1616,32 @@ test('a soft-deleted copy is never the keeper, and a live post sharing the file 
   assert.ok(shared, 'a live post uses the shared file, so the group stands');
   assert.equal(byName(shared)['shared.jpg'].deleted, false);
 });
+
+test('a derivative identical to the original is never the exact keeper, and the original is protected', async (t) => {
+  const { own, lib, svc, scan } = setup(t);
+  const body = 'thumb identical bytes';
+  // The thumbnail is the oldest copy, so the app anchor alone would keep it.
+  write(path.join(lib, '_thumbs', 't.jpg'), body, 1000);
+  write(path.join(own, 'original.jpg'), body, 2000);
+  write(path.join(own, 'extra.jpg'), body, 3000);
+  write(path.join(own, 'clip.web.mp4'), 'rendition bytes', 1000);
+  write(path.join(own, 'clip.mp4'), 'rendition bytes', 2000);
+  await scan();
+  const g = exactGroup(svc, body);
+  const m = byName(g);
+  assert.equal(g.keepId, m['original.jpg'].id);
+  assert.equal(m['original.jpg'].recommended, true);
+  assert.equal(m['original.jpg'].action, null);
+  assert.equal(m['t.jpg'].action, null);
+  assert.match(m['t.jpg'].why, /generated thumbnail copy: it is never the copy to keep/);
+  assert.match(m['t.jpg'].fix, /Cache & Thumbnails/);
+  assert.equal(m['extra.jpg'].action, 'trash');
+  // Keep-selected cannot remove the original against the thumbnail either:
+  // keeping only the thumbnail refuses the original with the reason.
+  const r = await svc.act(g.key, 'keep_selected', { keep: [m['t.jpg'].id] });
+  assert.ok(r.refused.some((x) => x.name === 'original.jpg' && /generated|Recommended/.test(x.error)));
+  assert.ok(fs.existsSync(path.join(own, 'original.jpg')));
+  const w = exactGroup(svc, 'rendition bytes');
+  assert.equal(byName(w)['clip.mp4'].recommended, true, 'the original beats its web rendition');
+  assert.equal(byName(w)['clip.web.mp4'].recommended, false);
+});
