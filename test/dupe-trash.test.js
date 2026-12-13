@@ -885,6 +885,111 @@ test('a move into the trash is journaled and closed with its trash row', async (
   assert.deepEqual(calls, [['begin', 'b.mp4'], ['tx'], ['end', 3, true, 1]], 'the journal closes in the same transaction as the trash row');
 });
 
+test('a local merge is journaled before it changes anything and closed after the swap', async () => {
+  const { g, trash, trashDir, t } = mergeFixture();
+  const calls = [];
+  let payload = null;
+  t.onRemoved = (id, row, info) => calls.push(['meta', id, info.reason, info.keep.rel]);
+  t.journal = {
+    begin: (p, by, op) => {
+      payload = p;
+      calls.push(['begin', op, by, p.from, p.keep_rel, fs.existsSync(trashDir), fs.readdirSync(g).sort()]);
+      return 9;
+    },
+    // Recorded before the swap: the live name still holds its own file.
+    tx: (fn) => { calls.push(['tx', fs.statSync(path.join(g, 'b.mp4')).ino === fs.statSync(path.join(g, 'a.mp4')).ino]); return fn(); },
+    note: (id, r) => calls.push(['note', id, r]),
+    // Closed after the swap: the live name is the kept file now.
+    end: (id, ok) => calls.push(['end', id, ok, fs.statSync(path.join(g, 'b.mp4')).ino === fs.statSync(path.join(g, 'a.mp4')).ino, trash.length]),
+  };
+  const id = await t.mergeLocal(2, 1, { by: 'owner' });
+  assert.equal(id, 1);
+  assert.deepEqual(calls, [
+    ['begin', 'merge-local', 'owner', 'b.mp4', 'a.mp4', false, ['a.mp4', 'b.mp4']],
+    ['tx', false],
+    ['meta', 1, 'merged', 'a.mp4'],
+    ['end', 9, true, true, 1],
+  ], 'journaled before the staging link and the held copy, recorded in its transaction, closed after the swap');
+  assert.equal(payload.root, g);
+  assert.equal(payload.keep_root, g);
+  assert.equal(payload.trashName, trash[0].trash_name, 'the journal names the held copy');
+  assert.equal(path.dirname(payload.tmp), fs.realpathSync(g));
+  assert.match(path.basename(payload.tmp), /^\.b\.mp4\.merge-/, 'the journal names the staging file');
+  assert.deepEqual(fs.readdirSync(g).sort(), ['a.mp4', 'b.mp4'], 'no staging file left behind');
+});
+
+test('a merge whose journal cannot be closed after the swap still stands', async () => {
+  const { g, trash, t } = mergeFixture();
+  t.journal = {
+    begin: () => 4,
+    tx: (fn) => fn(),
+    note: () => { throw new Error('must not be noted'); },
+    end: () => { throw new Error('disk I/O error'); },
+  };
+  const id = await quiet(() => t.mergeLocal(2, 1));
+  assert.equal(id, 1, 'the id is still returned; the pending journal row is the truth to check');
+  assert.equal(fs.statSync(path.join(g, 'b.mp4')).ino, fs.statSync(path.join(g, 'a.mp4')).ino, 'the swap happened');
+  assert.equal(trash.length, 1);
+  assert.equal(trash[0].purged_at, undefined, 'the trash entry stands');
+});
+
+test('load-bearing trash metadata failure refuses a merge and cleans up; exact-copy metadata failure only logs', async () => {
+  const { g, trash, trashDir, t } = mergeFixture();
+  const calls = [];
+  t.onRemoved = () => { throw new Error('meta boom'); };
+  t.journal = {
+    begin: (p, by, op) => (calls.push(['begin', op]), 5),
+    tx: (fn) => fn(),
+    note: (id, r) => calls.push(['note', id, r]),
+    end: (id, ok, error) => calls.push(['end', id, ok, error]),
+  };
+  await assert.rejects(t.mergeLocal(2, 1), /meta boom/);
+  assert.notEqual(fs.statSync(path.join(g, 'b.mp4')).ino, fs.statSync(path.join(g, 'a.mp4')).ino, 'the live name was never swapped');
+  assert.deepEqual(fs.readdirSync(g).sort(), ['a.mp4', 'b.mp4'], 'no staging file left behind');
+  assert.deepEqual(fs.readdirSync(trashDir), [], 'the held copy was undone');
+  assert.equal(trash[0].purged_at, 1, 'no trash entry without its merged metadata');
+  assert.deepEqual(calls, [['begin', 'merge-local'], ['end', 5, false, 'meta boom']], 'the journal is closed as failed, nothing left to list');
+
+  // An exact copy needs no metadata to be restored or purged safely, so the
+  // same failure is logged and the entry stands.
+  const exact = mergeFixture();
+  exact.t.store.dupeMembers = () => [1, 2].map((id) => exact.t.store.dupeFile(id));
+  exact.t.onRemoved = () => { throw new Error('meta boom'); };
+  const exactCalls = [];
+  exact.t.journal = {
+    begin: (p, by, op) => (exactCalls.push(['begin', op]), 6),
+    tx: (fn) => fn(),
+    note: (id, r) => exactCalls.push(['note', id, r]),
+    end: (id, ok) => exactCalls.push(['end', id, ok]),
+  };
+  const id = await quiet(() => exact.t.remove(2));
+  assert.equal(id, 1);
+  assert.ok(!fs.existsSync(path.join(exact.g, 'b.mp4')), 'the exact copy still moved to the trash');
+  assert.equal(exact.trash.length, 1);
+  assert.equal(exact.trash[0].purged_at, undefined, 'the trash entry stands');
+  assert.deepEqual(exactCalls, [['begin', 'trash'], ['end', 6, true]]);
+});
+
+test('a merge refused by a writer leaves its held copy listed as unfinished', async () => {
+  const { g, trash, trashDir, t } = mergeFixture();
+  const notes = [];
+  t.journal = {
+    begin: () => 7,
+    tx: (fn) => fn(),
+    end: (id, ok) => notes.push(['end', id, ok]),
+    note: (id, r) => notes.push(['note', id, r]),
+  };
+  const b = path.join(fs.realpathSync(g), 'b.mp4');
+  // lstat 1: realFileOf; 2 and 3: the two intact() looks.
+  await quiet(() => assert.rejects(afterLstat(b, 3, () => writerReplaces(b, 'newer bytes'), () => t.mergeLocal(2, 1)), /changed/));
+  assert.equal(fs.readFileSync(b, 'utf8'), 'newer bytes', "the writer's file was not overwritten");
+  assert.equal(trash[0].purged_at, 1, 'the trash row is closed');
+  const left = fs.readdirSync(trashDir);
+  assert.equal(left.length, 1, 'the held original stays (its live name holds other bytes now)');
+  assert.deepEqual(notes, [['note', 7, { keptCopy: path.join(trashDir, left[0]) }]],
+    'the journal stays pending, naming the kept copy, instead of closing over it');
+});
+
 test('merge puts back a file a writer put at the live name after the last look', async () => {
   const { g, trash, trashDir, t } = mergeFixture();
   const b = path.join(fs.realpathSync(g), 'b.mp4');

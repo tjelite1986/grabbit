@@ -519,8 +519,14 @@ class DupeTrash {
     // keepOf(trashId) -> { keep_root, keep_rel, keep_sha256 } of the copy kept
     // in its place, else null (entries from before 3.0.4 have none).
     this.keepOf = keepOf;
-    // journal: { begin(payload, by) -> id, end(id, ok, error), note(id, result), tx(fn) }
-    // for local moves (optional).
+    // journal: { begin(payload, by, op) -> id, end(id, ok, error),
+    // note(id, result), tx(fn) } for local moves and merges. It (and
+    // onRemoved) is optional only for the legacy exact-copy trash without
+    // dupes.db: the service that offers merges and near-duplicate removals
+    // exists only when dupes.db opened, and server.js then always wires
+    // both. When they are present, a failure to write load-bearing metadata
+    // (record()) or to journal a merge refuses the operation; it is never
+    // silently dropped.
     this.journal = journal;
     this.busy = false;
   }
@@ -631,7 +637,7 @@ class DupeTrash {
     } catch {}
   }
 
-  trashNameFor(row) {
+  ensureTrashDir() {
     // A trash folder made here is a new entry in its parent: that entry is
     // durable before any move can unlink a source into it. Until that sync
     // has succeeded once, every removal retries it (a first attempt that
@@ -653,13 +659,45 @@ class DupeTrash {
       this.dirDurable = true;
       this.syncTop = null;
     }
+  }
+
+  // The name alone, with no filesystem change: a merge journals it (and its
+  // staging name) before the first change it makes.
+  newTrashName(row) {
     return `${this.now()}-${row.id}-${rand()}-${clampName(path.basename(row.rel), 150)}`;
+  }
+
+  trashNameFor(row) {
+    this.ensureTrashDir();
+    return this.newTrashName(row);
   }
 
   record(row, trashName, { by, keepRow, reason }) {
     const id = this.store.trashAdd({ file_id: row.id, root: row.root, rel: row.rel, sha256: row.sha256, bytes: row.bytes, trash_name: trashName, by }, this.now());
     if (this.onRemoved) {
-      try { this.onRemoved(id, row, { keep: keepRow, reason }); } catch {}
+      // The metadata is load-bearing when restore or the permanent-delete
+      // guard reads it back: a merged copy is recognised only by
+      // reason 'merged', and a near duplicate only by a kept sha256 that
+      // differs from the held one. Losing either would silently change what
+      // restore and purge do, so that failure refuses the operation. For an
+      // exact copy the trash row alone is enough, so a metadata failure is
+      // logged and the entry stands.
+      const loadBearing = reason === 'merged'
+        || !!(keepRow && keepRow.sha256 && row.sha256 && keepRow.sha256 !== row.sha256);
+      try {
+        this.onRemoved(id, row, { keep: keepRow, reason });
+      } catch (e) {
+        if (!loadBearing) {
+          console.error(`dupes: trash metadata for ${row.rel} could not be recorded (${e.message}); the trash entry itself stands`);
+          return id;
+        }
+        // No entry without its metadata: close the row just written. Inside
+        // the journal transaction this rolls back with everything else;
+        // without one, the closed row can neither be restored nor purged,
+        // and the journal (when present) is what lists the held copy.
+        try { this.store.trashPurged(id, this.now()); } catch {}
+        throw e;
+      }
     }
     return id;
   }
@@ -670,7 +708,7 @@ class DupeTrash {
   // of a file in the trash folder that nothing lists.
   async moveToTrash(row, doomed, { by, keepRow, reason, kept = null }) {
     const trashName = this.trashNameFor(row);
-    const j = this.journal ? this.journal.begin({ from: row.rel, root: row.root, trashName }, by) : null;
+    const j = this.journal ? this.journal.begin({ from: row.rel, root: row.root, trashName }, by, 'trash') : null;
     try {
       await moveFile(doomed.abs, path.join(this.dir, trashName), row.sha256, doomed.stat, kept);
     } catch (e) {
@@ -682,7 +720,12 @@ class DupeTrash {
       }
       throw e;
     }
-    // The trash row and the journal's close go in one transaction.
+    // The trash row and the journal's close go in one transaction. If
+    // recording load-bearing metadata fails there, both roll back and the
+    // journal stays pending: the copy is in the trash folder under
+    // trashName, listed as an unfinished operation to move back by hand,
+    // with no trash row that could be restored or purged without its
+    // metadata.
     const write = () => {
       const tid = this.record(row, trashName, { by, keepRow, reason });
       if (j != null) this.journal.end(j, true);
@@ -697,6 +740,15 @@ class DupeTrash {
   // one stored file with two names (a hard link), so every library entry that
   // uses either name keeps working. The extra copy's original goes to the
   // trash (restorable); the space comes back when the trash is emptied.
+  //
+  // The merge is journaled as its own operation before its first change,
+  // naming the live name, the kept copy, the held copy's trash name and the
+  // staging name, and closed only after the swap: a crash at any step, or a
+  // copy a refused merge had to leave behind, stays listed as an unfinished
+  // operation instead of an orphan file nothing lists. The trash row and its
+  // metadata are written (in the journal transaction, when there is one)
+  // before the swap, so a metadata failure aborts the merge with the live
+  // name untouched.
   async mergeLocal(dropId, keepId, { by = null } = {}) {
     const row = this.store.dupeFile(dropId);
     const keepRow = this.store.dupeFile(keepId);
@@ -713,37 +765,92 @@ class DupeTrash {
     if (a !== row.sha256 || b !== row.sha256) throw new TrashError('The bytes no longer match; scan again first');
     // The live name is never missing: a link to the kept file waits beside
     // it, the trash gets its own copy of the original (the original stays),
-    // and one rename swaps the name over to the kept file.
+    // and one rename swaps the name over to the kept file. Both names are
+    // chosen first, so the journal can name them before either exists.
     const tmp = path.join(path.dirname(doomed.abs), `.${clampName(path.basename(doomed.abs), 180)}.merge-${rand()}`);
+    const trashName = this.newTrashName(row);
+    const held = path.join(this.dir, trashName);
+    const j = this.journal ? this.journal.begin({
+      from: row.rel, root: row.root, trashName, keep_root: keepRow.root, keep_rel: keepRow.rel, tmp,
+    }, by, 'merge-local') : null;
+    let tmpMade = false;
+    let heldId = null;
+    let placeTried = false;
+    // Undoes the staging and reports what had to stay. The merge temp is a
+    // link to the kept file and can go while it still is that link; the held
+    // copy goes only while the live name still holds the same bytes
+    // (undoCopy), since otherwise it may be their last copy. A held name
+    // whose placing failed part way (its identity never came back) is never
+    // removed blind either. Whatever stays is returned, so the journal can
+    // list it instead of closing over it.
+    const undo = () => {
+      let left = null;
+      if (tmpMade) {
+        let removed = false;
+        let gone = false;
+        try { removed = removeIfSame(tmp, (st) => sameNode(st, kept.stat)); } catch (e) { gone = e.code === 'ENOENT'; }
+        // Not removed and not simply gone: the staging name, or the aside
+        // name it was taken to, is still there to be compared by hand.
+        if (!removed && !gone) left = tmp;
+      }
+      if (heldId) {
+        const at = undoCopy(held, heldId, doomed.abs, doomed.stat, row.rel);
+        if (at) left = at;
+      } else if (placeTried) {
+        let st = null;
+        try { st = fs.lstatSync(held); } catch {}
+        if (st) left = held;
+      }
+      return left;
+    };
+    // A handled failure: undo, close the trash row if one was recorded, and
+    // close the journal only when nothing was left behind. A copy that had
+    // to stay keeps the operation pending, noted with its place.
+    const fail = (err, id = null) => {
+      const left = undo();
+      if (id != null) {
+        try { this.store.trashPurged(id, this.now()); } catch {}
+      }
+      if (j != null) {
+        try {
+          if (left) this.journal.note(j, { keptCopy: left });
+          else this.journal.end(j, false, err.message);
+        } catch (e) {
+          console.error(`dupes: merge of ${row.rel} failed and its journal could not be closed (${e.message}); it stays listed as unfinished`);
+        }
+      }
+      return err;
+    };
+    try {
+      this.ensureTrashDir();
+    } catch (e) {
+      throw fail(e);
+    }
     try {
       fs.linkSync(kept.abs, tmp);
+      tmpMade = true;
     } catch (e) {
-      throw new TrashError(`The files could not share one copy (${e.code || e.message}); nothing changed`);
+      throw fail(new TrashError(`The files could not share one copy (${e.code || e.message}); nothing changed`));
     }
     // The link is made by name: it must be the very file that was hashed,
     // not one a writer put in the keeper's place meanwhile.
     let staged = null;
     try { staged = fs.lstatSync(tmp); } catch {}
     if (!staged || !staged.isFile() || !sameStat(staged, kept.stat)) {
-      try { fs.unlinkSync(tmp); } catch {}
-      throw new TrashError('The copy that stays changed while it was being merged; nothing changed, scan again');
+      // Take the staging name away only while it still holds that file; if
+      // another file has the name now, undo() leaves it and the journal
+      // lists it.
+      if (staged) {
+        try { removeIfSame(tmp, (st) => sameNode(st, staged)); } catch {}
+      }
+      throw fail(new TrashError('The copy that stays changed while it was being merged; nothing changed, scan again'));
     }
-    const trashName = this.trashNameFor(row);
-    const held = path.join(this.dir, trashName);
-    let heldId = null;
+    placeTried = true;
     try {
       heldId = await placeCopy(doomed.abs, held, row.sha256);
     } catch (e) {
-      try { fs.unlinkSync(tmp); } catch {}
-      throw e instanceof TrashError ? e : new TrashError(`The original could not be kept in the trash (${e.code || e.message}); nothing changed`);
+      throw fail(e instanceof TrashError ? e : new TrashError(`The original could not be kept in the trash (${e.code || e.message}); nothing changed`));
     }
-    // Undoes the staging. The merge temp is a link to the kept file and can
-    // always go; the held copy goes only while the live name still holds
-    // the same bytes (undoCopy), since otherwise it may be their last copy.
-    const undo = () => {
-      try { if (sameNode(fs.lstatSync(tmp), kept.stat)) fs.unlinkSync(tmp); } catch {}
-      undoCopy(held, heldId, doomed.abs, doomed.stat, row.rel);
-    };
     // The live drop, the staged link and the held copy must all still be
     // the files this merge hashed and made. Copying to another disk and the
     // database write both take time, so this runs again right before the
@@ -760,34 +867,41 @@ class DupeTrash {
         && !!h && h.isFile() && sameNode(h, heldId) && (!heldId.linked || sameNode(h, doomed.stat));
     };
     const changed = () => new TrashError('The file changed while it was being merged; nothing changed, scan again');
-    if (!intact()) {
-      undo();
-      throw changed();
+    if (!intact()) throw fail(changed());
+    // Recorded before the swap, in the journal transaction when there is
+    // one: a metadata failure rolls the trash row back and aborts here,
+    // with the live name still holding its original file.
+    let id;
+    try {
+      const write = () => this.record(row, trashName, { by, keepRow, reason: 'merged' });
+      id = j != null && this.journal.tx ? this.journal.tx(write) : write();
+    } catch (e) {
+      throw fail(e);
     }
-    const id = this.record(row, trashName, { by, keepRow, reason: 'merged' });
     // The record is written: the last look comes right before the rename.
-    if (!intact()) {
-      undo();
-      this.store.trashPurged(id, this.now());
-      throw changed();
-    }
+    if (!intact()) throw fail(changed(), id);
     // The swap takes the live name aside first: a file a writer put there
     // after the look above goes back instead of being overwritten.
     let swapped = false;
     try {
       swapped = replaceWith(doomed.abs, (st) => sameStat(st, doomed.stat), tmp);
     } catch (e) {
-      undo();
-      this.store.trashPurged(id, this.now());
-      throw new TrashError(`The files could not share one copy (${e.code || e.message}); nothing changed`);
+      throw fail(new TrashError(`The files could not share one copy (${e.code || e.message}); nothing changed`), id);
     }
-    if (!swapped) {
-      undo();
-      this.store.trashPurged(id, this.now());
-      throw changed();
-    }
+    if (!swapped) throw fail(changed(), id);
     try { fsyncDir(path.dirname(doomed.abs)); } catch (e) { console.error(`dupes: merged ${row.rel}, but its folder could not be synced (${e.code || e.message})`); }
     this.seenSame(row, row.rel, doomed.abs);
+    // Closed only now that the swap has happened. If closing fails, the
+    // merge still stands and its id is still the answer: the pending
+    // journal row is the truth the owner checks, not a reason to report a
+    // merge that happened as refused.
+    if (j != null) {
+      try {
+        this.journal.end(j, true);
+      } catch (e) {
+        console.error(`dupes: merged ${row.rel}, but its journal could not be closed (${e.message}); it stays listed as unfinished`);
+      }
+    }
     return id;
   }
 

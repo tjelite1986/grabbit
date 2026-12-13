@@ -46,7 +46,8 @@ function setup(t, { adapters = null, extra = [] } = {}) {
     ...extra,
   ];
   const rootOf = (p) => candidates.find((r) => r.path === p) || null;
-  // Wired as server.js wires it: 3.0.4 metadata beside each trash row.
+  // Wired as server.js wires it: 3.0.4 metadata beside each trash row, and
+  // local moves and merges journaled in dupes.db.
   const trash = new DupeTrash({
     store: s,
     trashDir: path.join(dir, 'trash'),
@@ -54,12 +55,23 @@ function setup(t, { adapters = null, extra = [] } = {}) {
     onRemoved: (id, row, info) => {
       const r = rootOf(row.root) || {};
       const k = info.keep || {};
-      dx.putTrashMeta(id, { reason: info.reason || 'Identical copy', app: r.app || 'Grabbit', kind: kindOf(row.rel), audience: audienceOf(r, null), keep_root: k.root || null, keep_rel: k.rel || null });
+      dx.putTrashMeta(id, {
+        reason: info.reason || 'Identical copy', app: r.app || 'Grabbit', kind: kindOf(row.rel),
+        audience: audienceOf(r, null), keep_root: k.root || null, keep_rel: k.rel || null,
+        keep_sha256: k.sha256 || null,
+      });
+    },
+    journal: {
+      begin: (payload, by, op = 'trash') => dx.opBegin('grabbit', op, payload, by, Date.now()),
+      end: (id, ok, error = null) => dx.opEnd(id, ok, { error }, Date.now()),
+      note: (id, result) => dx.opNote(id, result),
+      tx: (fn) => dx.tx(fn),
     },
     mergeOf: (id) => {
       const m = dx.trashMeta(id);
       return m && m.reason === 'merged' ? m : null;
     },
+    keepOf: (id) => dx.trashMeta(id) || null,
   });
   const svc = new DupeService({ store: s, dx, roots: candidates, rootOf, trash, adapters: adapters || new Map(), log: () => {} });
   const scan = async () => {
@@ -1454,6 +1466,121 @@ test('a local move cut short is listed as an unfinished operation with both plac
   assert.equal(a.what, 'Move clip.mp4 to the trash');
   assert.match(a.check, /in the trash folder as 5-1-ab-clip\.mp4/);
   assert.match(b.check, /extra copy of the earlier file stays at \/trash\/5-2-cd-b\.mp4/);
+});
+
+test('a local merge cut short is listed as an unfinished operation, never as a move to undo by hand', (t) => {
+  const { svc, dx, own } = setup(t);
+  let clock = 1_000_000;
+  svc.now = () => clock;
+  dx.opBegin('grabbit', 'merge-local', {
+    from: 'b.mp4', root: own, trashName: '5-2-ab-b.mp4',
+    keep_root: own, keep_rel: 'a.mp4', tmp: path.join(own, '.b.mp4.merge-ab'),
+  }, 'owner', clock);
+  const kept = dx.opBegin('grabbit', 'merge-local', {
+    from: 'c.mp4', root: own, trashName: '5-3-cd-c.mp4',
+    keep_root: own, keep_rel: 'a.mp4', tmp: path.join(own, '.c.mp4.merge-cd'),
+  }, 'owner', clock);
+  dx.opNote(kept, { keptCopy: '/trash/5-3-cd-c.mp4' });
+  clock += 3 * 60 * 1000;
+  const [a, b] = svc.trashList().unfinished;
+  assert.equal(a.app, 'Grabbit');
+  assert.equal(a.op, 'merge-local');
+  assert.equal(a.what, 'Merge b.mp4 into a.mp4');
+  assert.match(a.check, /holds either its original file or a link to the kept file/);
+  assert.match(a.check, /in the trash folder as 5-2-ab-b\.mp4/);
+  assert.match(a.check, /\.part file in the trash folder may also remain/);
+  assert.match(a.check, /mark this checked; nothing is completed or undone automatically/);
+  assert.doesNotMatch(a.check, /move it back by hand/);
+  assert.equal(b.what, 'Merge c.mp4 into a.mp4');
+  assert.match(b.check, /extra copy stays at \/trash\/5-3-cd-c\.mp4/);
+  assert.match(b.check, /mark this checked/);
+  assert.match(b.check, /Nothing is completed or undone automatically/);
+});
+
+test('a metadata write failure refuses a local merge before the swap and leaves no trash row', async (t) => {
+  const { own, svc, scan, s, dx, trashDir } = setup(t);
+  const body = 'merge meta fails';
+  s.upsert({ key: 'id:x:31', filename: 'a.mp4', creator: 'ann' });
+  s.upsert({ key: 'id:x:32', filename: 'b.mp4', creator: 'bob' });
+  write(path.join(own, 'a.mp4'), body, 1000);
+  write(path.join(own, 'b.mp4'), body, 2000);
+  await scan();
+  const before = snapshot(own);
+  const put = dx.putTrashMeta;
+  let fail = true;
+  dx.putTrashMeta = (...args) => {
+    if (fail) { fail = false; throw new Error('meta boom'); }
+    return put(...args);
+  };
+  const r = await svc.act(exactGroup(svc, body).key, 'merge', { by: 'owner' });
+  assert.equal(r.done.length, 0);
+  assert.equal(r.refused.length, 1);
+  assert.match(r.refused[0].error, /meta boom/);
+  assert.deepEqual(snapshot(own), before, 'both live files are untouched, no staging file left');
+  assert.equal(svc.trashList().total, 0, 'the trash row rolled back with the metadata');
+  assert.equal(dx.allTrashMeta().size, 0);
+  assert.deepEqual(fs.readdirSync(trashDir), [], 'the held copy was undone');
+  const ops = dx.opsRecent();
+  assert.equal(ops.length, 1);
+  assert.equal(ops[0].adapter, 'grabbit');
+  assert.equal(ops[0].op, 'merge-local');
+  assert.equal(ops[0].state, 'failed', 'nothing was left behind, so the journal closes');
+  assert.match(ops[0].error, /meta boom/);
+  const payload = JSON.parse(ops[0].payload);
+  assert.equal(payload.from, 'b.mp4');
+  assert.equal(payload.keep_rel, 'a.mp4');
+  assert.ok(payload.trashName && payload.tmp, 'the journal named the held and staging files');
+  // The failure was once only: the same merge now goes through and its
+  // journal row closes as done.
+  const r2 = await svc.act(exactGroup(svc, body).key, 'merge', { by: 'owner' });
+  assert.equal(r2.done.length, 1);
+  assert.equal(svc.trashList().items[0].merged, true);
+  assert.equal(dx.opsRecent()[0].op, 'merge-local');
+  assert.equal(dx.opsRecent()[0].state, 'done');
+});
+
+test('a metadata write failure refuses a near-duplicate removal with no trash row and a pending journal', async (t) => {
+  const { own, svc, scan, dx, trashDir } = setup(t);
+  write(path.join(own, 'p1.jpg'), 'picture one', 1000);
+  write(path.join(own, 'p2.jpg'), 'picture two', 2000);
+  await scan();
+  dx.replaceGroups('photo', [{ match: 'similar', score: 0.93, members: [{ sha256: sha('picture one'), score: 1 }, { sha256: sha('picture two'), score: 0.93 }] }]);
+  svc.invalidate();
+  const g = svc.list({ tab: 'photos' }).items[0];
+  const keep = g.members.find((m) => m.recommended);
+  const drop = g.members.find((m) => m.id !== keep.id);
+  const keepBody = fs.readFileSync(path.join(own, keep.name), 'utf8');
+  const dropBody = fs.readFileSync(path.join(own, drop.name), 'utf8');
+  const put = dx.putTrashMeta;
+  let fail = true;
+  dx.putTrashMeta = (...args) => {
+    if (fail) { fail = false; throw new Error('meta boom'); }
+    return put(...args);
+  };
+  const r = await svc.act(g.key, 'keep_selected', { keep: [keep.id] });
+  assert.equal(r.done.length, 0);
+  assert.equal(r.refused.length, 1);
+  assert.match(r.refused[0].error, /meta boom/);
+  assert.equal(fs.readFileSync(path.join(own, keep.name), 'utf8'), keepBody, 'the kept copy is untouched');
+  assert.equal(svc.trashList().total, 0, 'no trash row without the near-duplicate metadata');
+  assert.equal(dx.allTrashMeta().size, 0);
+  // The copy had already moved when recording failed: its bytes wait in the
+  // trash folder under the name the pending journal row carries, to be
+  // moved back by hand. It is never an entry that could be purged as an
+  // exact duplicate.
+  const held = fs.readdirSync(trashDir);
+  assert.equal(held.length, 1);
+  assert.equal(fs.readFileSync(path.join(trashDir, held[0]), 'utf8'), dropBody, 'the refused copy is preserved');
+  assert.ok(!fs.existsSync(path.join(own, drop.name)));
+  const ops = dx.opsRecent();
+  assert.equal(ops.length, 1);
+  assert.equal(ops[0].op, 'trash');
+  assert.equal(ops[0].state, 'pending', 'the journal stays open for the owner to check');
+  assert.equal(JSON.parse(ops[0].payload).trashName, held[0]);
+  svc.now = () => Date.now() + 3 * 60 * 1000;
+  const [u] = svc.trashList().unfinished;
+  assert.equal(u.what, `Move ${drop.name} to the trash`);
+  assert.match(u.check, new RegExp(`in the trash folder as ${held[0].replace(/[.*+?^${'$'}{}()|[\]\\]/g, '\\$&')}`));
 });
 
 test('a merge whose answer was lost is resolved by asking the app with its op key', async (t) => {

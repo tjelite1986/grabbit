@@ -189,6 +189,14 @@ class DupeService {
       try { p = JSON.parse(o.payload) || {}; } catch {}
       let res = {};
       try { res = JSON.parse(o.result) || {}; } catch {}
+      if (o.adapter === 'grabbit' && o.op === 'merge-local') {
+        const where = path.join(p.root || '', p.from || '');
+        const keepWhere = path.join(p.keep_root || '', p.keep_rel || '');
+        const check = res.keptCopy
+          ? `The merge was refused because a file changed meanwhile. ${where} was left alone, and an extra copy stays at ${res.keptCopy}; compare it with ${where} and ${keepWhere} by hand, then mark this checked. Nothing is completed or undone automatically.`
+          : `Grabbit stopped while merging ${where} into ${keepWhere}. ${where} holds either its original file or a link to the kept file, and the original copy may be in the trash folder as ${p.trashName} (and may already be listed in the trash); a staging file (${p.tmp}), an .aside- name beside it, or a .part file in the trash folder may also remain. Compare them by hand, then mark this checked; nothing is completed or undone automatically.`;
+        return { id: o.id, app: 'Grabbit', op: o.op, what: `Merge ${p.from} into ${p.keep_rel}`, check, appRef: null, at: o.at };
+      }
       if (o.adapter === 'grabbit' && o.op === 'trash') {
         const where = path.join(p.root || '', p.from || '');
         const check = res.keptCopy

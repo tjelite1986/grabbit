@@ -4014,10 +4014,11 @@ const DUPE_TRASH = ITEM_STORE && ITEM_STORE.trashAdd ? new DupeTrash({
       keep_sha256: k.sha256 || null,
     });
   } : null,
-  // Local moves into the trash are journaled like app operations, so one
-  // cut short by a crash is listed under unfinished operations.
+  // Local moves into the trash and local merges are journaled like app
+  // operations, so one cut short by a crash is listed under unfinished
+  // operations.
   journal: DUPE_DX ? {
-    begin: (payload, by) => DUPE_DX.opBegin('grabbit', 'trash', payload, by, Date.now()),
+    begin: (payload, by, op = 'trash') => DUPE_DX.opBegin('grabbit', op, payload, by, Date.now()),
     end: (id, ok, error = null) => DUPE_DX.opEnd(id, ok, { error }, Date.now()),
     note: (id, result) => DUPE_DX.opNote(id, result),
     tx: (fn) => DUPE_DX.tx(fn),
