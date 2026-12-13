@@ -1390,7 +1390,12 @@
         const s = String(u || '');
         const pt = thumbTokens.get(s);
         if (/^https?:\/\//i.test(s)) return '/api/thumb?url=' + encodeURIComponent(s) + '&v=2' + (pt ? '&pt=' + encodeURIComponent(pt) : '');
-        return /^\/api\/thumb\?id=f-[0-9a-f]{40}$/.test(s) ? s + '&v=2' : s;
+        if (/^\/api\/thumb\?id=f-[0-9a-f]{40}$/.test(s)) return s + '&v=2';
+        if (/^\/api\/library\/thumb\?key=[^&#]+$/.test(s)) return s;
+        if (/^\/api\/hub\/media\/d-[A-Za-z0-9_-]+\/file\?v=(poster|original)&gen=2$/.test(s)) return s;
+        // Anything else is site-supplied: never load it same-origin (a stored
+        // /api/jobs/start?... thumbnail would fire with the cookie attached).
+        return '';
       };
       // Already in a Navidrome library as the same song (artist + title), even
       // though it came from another upload. A title-only ("weak") match is only
