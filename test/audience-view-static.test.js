@@ -119,3 +119,17 @@ test('a Library item that is not general opens the media viewer under its 18+ fi
   assert.match(hub, /href: it\.historyId \? playHref\(it\) : null,/);
   assert.equal(/#\/media\?open=\$\{encodeURIComponent\(it\.historyId\)\}/.test(hub), false, 'no Library link opens the viewer without its audience');
 });
+
+test('duplicate previews ask as an 18+ view when the bytes are adult', () => {
+  const dupes = fs.readFileSync(path.join(PUBLIC, 'hub', 'dupes', 'dupes.js'), 'utf8');
+  // The trash preview: the entry's derived audience decides.
+  assert.match(dupes, /src: `\$\{BASE\}\/trash\/\$\{t\.id\}\/file\$\{t\.audience === 'adult' \? '\?adult=1' : ''\}`/);
+  // The compare preview and the thumbnails: an adult group asks as adult
+  // for every copy, since the gate is on the bytes, not the one copy.
+  assert.match(dupes, /const src = `\/api\/hub\/dupes\/file\/\$\{m\.id\}\$\{g\.adult \|\| m\.audience === 'adult' \? '\?adult=1' : ''\}`;/);
+  assert.match(dupes, /src: `\$\{BASE\}\/thumb\/\$\{m\.id\}\$\{m\.audience === 'adult' \|\| groupAdult \? '\?adult=1' : ''\}`/);
+  // The legacy duplicates page shows every group and labels its previews
+  // the same way.
+  const hub = fs.readFileSync(path.join(PUBLIC, 'hub', 'hub.js'), 'utf8');
+  assert.match(hub, /const src = `\/api\/hub\/dupes\/file\/\$\{m\.id\}\$\{groupAdult \|\| m\.audience === 'adult' \|\| m\.adultFolder \|\| m\.mixedFolder \? '\?adult=1' : ''\}`;/);
+});

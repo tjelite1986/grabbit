@@ -20,7 +20,7 @@
 const path = require('path');
 const fs = require('fs');
 const crypto = require('crypto');
-const { classify, audienceOf, relatedRenditions } = require('./dupe-classify');
+const { classify, audienceOf, stricterAudience, relatedRenditions } = require('./dupe-classify');
 const quality = require('./dupe-quality');
 const { TrashError, replaceWith, isLocalNearTrash } = require('./dupe-trash');
 const { AdapterError, noAdapterReason } = require('./dupe-adapters');
@@ -321,6 +321,133 @@ class DupeService {
   audienceUnverified(r, row) {
     if (!r.mixedAudience) return false;
     return !this.appAnswer(row);
+  }
+
+  // --- the audience of the bytes, from every signal about them -------------
+  // A member's audience (audienceFor) is about that one copy: its folder and
+  // the item it is linked to. A preview or a trash entry serves the bytes
+  // themselves, so it must not leak 18+ content through a copy that merely
+  // sits in a general folder or has no item: adult wins when the copy's root
+  // is 18+, when the item linked to the copy is adult, or when another
+  // present copy of the same bytes is adult (an 18+ root, an adult item, or
+  // a mixed-audience copy the app has not verified as general). Nothing
+  // else changes: unknown stays unknown and is shown, as before, and a
+  // general answer is kept.
+  itemAudience(itemId) {
+    if (itemId == null) return null;
+    const r = this.db.prepare('SELECT audience FROM items WHERE id = ?').get(itemId);
+    return r ? r.audience : null;
+  }
+
+  // One present copy's own audience, looking its item up when the row does
+  // not already carry it (a file_hashes row names the item, not its class).
+  rowAudience(row) {
+    const itemAudience = row.item_audience != null ? row.item_audience : this.itemAudience(row.item_id);
+    return this.audienceFor(this.rootInfo(row.root), { ...row, item_audience: itemAudience });
+  }
+
+  // Which of these contents have a present copy that is adult, by any of
+  // the signals above. Batched, so a whole trash list costs a few queries.
+  adultShas(shas) {
+    const list = [...new Set((shas || []).filter(Boolean).map(String))];
+    const out = new Set();
+    for (let i = 0; i < list.length; i += 500) {
+      const part = list.slice(i, i + 500);
+      const rows = this.db.prepare(`SELECT f.root, f.rel, f.ino, f.mtime_ms, f.sha256, i.audience AS item_audience
+        FROM file_hashes f LEFT JOIN items i ON i.id = f.item_id
+        WHERE f.gone_at IS NULL AND f.sha256 IN (${part.map(() => '?').join(',')})`).all(...part);
+      for (const row of rows) {
+        if (this.audienceFor(this.rootInfo(row.root), row) === 'adult') out.add(row.sha256);
+      }
+    }
+    return out;
+  }
+
+  // The audience to gate a preview of this present copy on (thumbnail,
+  // compare): the copy's own answer, tightened by its identical twins.
+  copyAudience(row) {
+    if (!row) return 'unknown';
+    const own = this.rowAudience(row);
+    if (own === 'adult' || !row.sha256) return own;
+    return this.adultShas([row.sha256]).has(row.sha256) ? 'adult' : own;
+  }
+
+  // The signals a trash list needs, gathered once for all its entries:
+  // which contents are adult somewhere present, the item class behind each
+  // trashed copy (dupe_trash.file_id -> file_hashes.item_id), and the
+  // audience of each recorded keeper copy (by its root and rel; the keeper
+  // row is read whether or not it is still present, so a keeper that has
+  // since gone still names its item).
+  trashAudienceBatch(pairs) {
+    const shas = [];
+    const fileIds = [];
+    const keepRels = new Set();
+    for (const { t, m } of pairs) {
+      shas.push(t.sha256, m.keep_sha256);
+      if (t.file_id != null) fileIds.push(t.file_id);
+      if (m.keep_root && m.keep_rel) keepRels.add(m.keep_rel);
+    }
+    const itemByFileId = new Map();
+    const ids = [...new Set(fileIds)];
+    for (let i = 0; i < ids.length; i += 500) {
+      const part = ids.slice(i, i + 500);
+      const rows = this.db.prepare(`SELECT f.id, i.audience AS item_audience
+        FROM file_hashes f LEFT JOIN items i ON i.id = f.item_id
+        WHERE f.id IN (${part.map(() => '?').join(',')})`).all(...part);
+      for (const row of rows) itemByFileId.set(row.id, row.item_audience);
+    }
+    const keeperByPath = new Map();
+    const rels = [...keepRels];
+    for (let i = 0; i < rels.length; i += 500) {
+      const part = rels.slice(i, i + 500);
+      const rows = this.db.prepare(`SELECT f.root, f.rel, f.ino, f.mtime_ms, f.item_id, i.audience AS item_audience
+        FROM file_hashes f LEFT JOIN items i ON i.id = f.item_id
+        WHERE f.rel IN (${part.map(() => '?').join(',')})`).all(...part);
+      for (const row of rows) keeperByPath.set(`${row.root}\0${row.rel}`, this.rowAudience(row));
+    }
+    return { adultShas: this.adultShas(shas), itemByFileId, keeperByPath };
+  }
+
+  // The audience of a held trash entry: the recorded metadata merged with
+  // every signal still readable now, never softening either side. That
+  // repairs entries recorded before the item was looked up (an adult item
+  // in a general folder was stored as unknown) and entries from before
+  // 3.0.4 with no metadata at all, without rewriting either. The trashed
+  // copy itself is judged by its root and its item, not by a mixed root's
+  // missing app answer: the file is gone, so no answer can be current, and
+  // the recorded class is what the app said when it held the copy. The
+  // keeper and any present twin are judged in full, unverified mixed
+  // copies included. `meta` is the trash_meta row for Grabbit's own trash
+  // (fetched here when not given) and the app_trash row itself for an
+  // app-held entry; `batch` is a trashAudienceBatch result, when listing.
+  trashAudience(t, meta, batch = null) {
+    const m = (meta === undefined ? ('file_id' in t && this.dx && this.dx.trashMeta ? this.dx.trashMeta(t.id) : null) : meta) || {};
+    let aud = stricterAudience(m.audience, audienceOf(this.rootInfo(t.root), null));
+    let itemAud = null;
+    if (t.file_id != null) {
+      if (batch) itemAud = batch.itemByFileId.get(t.file_id) ?? null;
+      else {
+        const row = this.db.prepare(`SELECT i.audience AS item_audience
+          FROM file_hashes f LEFT JOIN items i ON i.id = f.item_id WHERE f.id = ?`).get(t.file_id);
+        itemAud = row ? row.item_audience : null;
+      }
+    }
+    aud = stricterAudience(aud, audienceOf(null, itemAud));
+    if (m.keep_root) {
+      aud = stricterAudience(aud, audienceOf(this.rootInfo(m.keep_root), null));
+      let keepAud = null;
+      if (batch) keepAud = batch.keeperByPath.get(`${m.keep_root}\0${m.keep_rel}`) ?? null;
+      else if (m.keep_rel) {
+        const row = this.db.prepare(`SELECT f.root, f.rel, f.ino, f.mtime_ms, f.item_id, i.audience AS item_audience
+          FROM file_hashes f LEFT JOIN items i ON i.id = f.item_id WHERE f.root = ? AND f.rel = ?`).get(m.keep_root, m.keep_rel);
+        keepAud = row ? this.rowAudience(row) : null;
+      }
+      aud = stricterAudience(aud, keepAud);
+    }
+    const shas = [t.sha256, m.keep_sha256].filter(Boolean);
+    const adult = batch ? batch.adultShas : this.adultShas(shas);
+    if (shas.some((sha) => adult.has(sha))) return 'adult';
+    return aud;
   }
 
   // Asks the mixed-audience apps about every copy of theirs in a group that
@@ -1922,7 +2049,18 @@ class DupeService {
   // --- trash --------------------------------------------------------------------
   trashEntries() {
     const meta = this.dx.allTrashMeta();
-    const own = this.trash ? this.trash.held().map((t) => {
+    const held = this.trash ? this.trash.held() : [];
+    const appHeld = this.dx.appTrashHeld();
+    // Every entry's audience is derived afresh (trashAudience), merged with
+    // what was recorded when the copy was removed and never softened: an
+    // entry recorded as unknown for an adult item in a general folder, or
+    // with no metadata at all, is still hidden as 18+ while the signals
+    // say so. The preview flag follows the same answer in trashList.
+    const batch = this.trashAudienceBatch([
+      ...held.map((t) => ({ t, m: meta.get(t.id) || {} })),
+      ...appHeld.map((t) => ({ t, m: t })),
+    ]);
+    const own = held.map((t) => {
       const m = meta.get(t.id) || {};
       const r = this.rootInfo(t.root);
       const c = classify(r, t.rel);
@@ -1933,18 +2071,18 @@ class DupeService {
       return {
         id: `g${t.id}`, source: 'grabbit', app: m.app || r.app || 'Grabbit', name: path.basename(t.rel), rel: t.rel, rootLabel: r.label || t.root,
         bytes: t.bytes, at: t.at, by: t.by, expiresAt: near ? null : t.purgeAt, reason: m.reason || 'Identical copy (before 3.0.4)', kind: m.kind || c.kind,
-        audience: m.audience || audienceOf(r, null), merged: m.reason === 'merged', near, preview: true,
+        audience: this.trashAudience(t, m, batch), merged: m.reason === 'merged', near, preview: true,
       };
-    }) : [];
+    });
     const days = this.cfg().trashRetentionDays;
-    const apps = this.dx.appTrashHeld().map((t) => {
+    const apps = appHeld.map((t) => {
       const r = this.rootInfo(t.root);
       return {
         id: `a${t.id}`, source: 'app', app: t.app || r.app, name: path.basename(t.rel), rel: t.rel, rootLabel: r.label || t.root,
         // A near entry is never purged by the retention clock (see
         // purgeAppTrash), so it shows no expiry date.
         bytes: t.bytes, at: t.at, by: t.by, expiresAt: days && !isNearAppEntry(t) ? t.at + days * 86400000 : null, reason: t.reason, kind: t.kind,
-        audience: t.audience || audienceOf(r, null),
+        audience: this.trashAudience(t, t, batch),
         merged: t.reason !== APP_HOLD_REASON && t.reason !== APP_DELETE_REASON && !KEEPER_VERIFIED_REASONS.has(t.reason),
         deletedPost: t.reason === APP_DELETE_REASON || t.reason === APP_NEAR_DELETE_REASON,
         heldImport: t.reason === APP_IMPORT_HOLD_REASON || t.reason === APP_IMPORT_NEAR_HOLD_REASON,

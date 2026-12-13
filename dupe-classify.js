@@ -101,4 +101,15 @@ function audienceOf(rootInfo, itemAudience) {
   return 'unknown';
 }
 
-module.exports = { classify, kindOf, extOf, renditionStem, relatedRenditions, audienceOf, CACHE_DIRS };
+// Two audience answers about the same bytes, merged without ever softening
+// one: adult wins over everything (a mixed answer, some copy adult, counts
+// as adult), and a known general answer is kept over an unknown one (both
+// are shown; general is simply the more specific label). Nothing here
+// invents an answer neither side gave.
+function stricterAudience(a, b) {
+  if (a === 'adult' || b === 'adult' || a === 'mixed' || b === 'mixed') return 'adult';
+  if (a === 'general' || b === 'general') return 'general';
+  return 'unknown';
+}
+
+module.exports = { classify, kindOf, extOf, renditionStem, relatedRenditions, audienceOf, stricterAudience, CACHE_DIRS };

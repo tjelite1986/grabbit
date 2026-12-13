@@ -9,9 +9,12 @@ const os = require('os');
 const path = require('path');
 const net = require('net');
 const express = require('express');
+const crypto = require('crypto');
+const itemStore = require('../item-store');
+const dupeStore = require('../dupe-store');
 const { createRouter, KEY_RE, TRASH_ID_RE } = require('../dupe-routes');
-const { DupeError } = require('../dupe-service');
-const { TrashError } = require('../dupe-trash');
+const { DupeService, DupeError } = require('../dupe-service');
+const { DupeTrash, TrashError } = require('../dupe-trash');
 const { AdapterError } = require('../dupe-adapters');
 
 const SHA = 'a'.repeat(64);
@@ -271,6 +274,75 @@ test('thumb and trash file routes take only numeric ids and 404 otherwise', asyn
   };
   const s2 = await mount(t, { trash });
   assert.equal((await s2.get('/trash/g1/file')).status, 404);
+});
+
+// The preview routes serve the bytes themselves, so their gate is the
+// derived audience, not the copy's folder: an adult item's file in a
+// general folder is 404 without ?adult=1 and 200 with it, for the
+// thumbnail and for the held trash copy alike, even when the trash entry
+// was recorded as unknown. An unknown copy is still served as before.
+test('thumb and trash file routes gate an adult item in a general folder on ?adult=1', async (t) => {
+  const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'grabbit-dupe-routes-aud-')));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const s = itemStore.open(path.join(dir, 'items.db'));
+  t.after(() => s.close());
+  const dx = dupeStore.attach(s.raw, path.join(dir, 'dupes.db'));
+  const own = path.join(dir, 'own');
+  fs.mkdirSync(path.join(own, 'sub'), { recursive: true });
+  const candidates = [{ path: own, label: 'Grabbit library', owner: 'grabbit' }];
+  const rootOf = (p) => candidates.find((r) => r.path === p) || null;
+  const trash = new DupeTrash({
+    store: s,
+    trashDir: path.join(dir, 'trash'),
+    rootOf,
+    // Recorded as an entry from before the item was looked up: the routes
+    // must derive the class, not trust this.
+    onRemoved: (id, row, info) => {
+      const k = info.keep || {};
+      dx.putTrashMeta(id, {
+        reason: info.reason || 'Identical copy', app: 'Grabbit', kind: 'image', audience: 'unknown',
+        keep_root: k.root || null, keep_rel: k.rel || null, keep_sha256: k.sha256 || null,
+      });
+    },
+    keepOf: (id) => dx.trashMeta(id) || null,
+  });
+  const svc = new DupeService({ store: s, dx, roots: candidates, rootOf, trash, log: () => {} });
+  const shaOf = (body) => crypto.createHash('sha256').update(body).digest('hex');
+  const thumbDir = path.join(dir, 'thumbs');
+  const seed = (name, body, itemId) => {
+    const ids = [];
+    for (const rel of [name, path.join('sub', name)]) {
+      const abs = path.join(own, rel);
+      fs.writeFileSync(abs, body);
+      const { row } = s.fileSeen(own, rel, fs.statSync(abs));
+      s.fileHashed(row.id, { sha256: shaOf(body), link: itemId ? 'filename' : 'none', itemId });
+      ids.push(row.id);
+    }
+    const sha = shaOf(body);
+    fs.mkdirSync(path.join(thumbDir, sha.slice(0, 2)), { recursive: true });
+    fs.writeFileSync(path.join(thumbDir, sha.slice(0, 2), `${sha}.jpg`), 'jpeg-bytes');
+    return ids;
+  };
+  s.upsert({ key: 'id:x:adult1', filename: 'clip.jpg', creator: 'ann', audience: 'adult', kind: 'image' });
+  const [keepId, extraId] = seed('clip.jpg', 'adult item bytes', s.get('id:x:adult1').id);
+  const [plainKeepId, plainExtraId] = seed('plain.jpg', 'plain bytes', null);
+  const tid = await trash.remove(extraId, { by: 'owner', plannedKeep: keepId, reason: 'Identical copy' });
+  const plainTid = await trash.remove(plainExtraId, { by: 'owner', plannedKeep: plainKeepId, reason: 'Identical copy' });
+  const r = await mount(t, { service: svc, trash, thumbDir, kindOfName: () => 'image' });
+
+  assert.equal((await r.get(`/thumb/${keepId}`)).status, 404, 'adult item thumb without the 18+ view');
+  const thumb = await r.get(`/thumb/${keepId}?adult=1`);
+  assert.equal(thumb.status, 200);
+  assert.equal(thumb.text, 'jpeg-bytes');
+  assert.equal((await r.get(`/trash/g${tid}/file`)).status, 404, 'adult trash copy without the 18+ view');
+  const held = await r.get(`/trash/g${tid}/file?adult=1`);
+  assert.equal(held.status, 200);
+  assert.equal(held.text, 'adult item bytes');
+  // Unknown stays shown, at the routes as in the list.
+  assert.equal((await r.get(`/thumb/${plainKeepId}`)).status, 200);
+  const plainHeld = await r.get(`/trash/g${plainTid}/file`);
+  assert.equal(plainHeld.status, 200);
+  assert.equal(plainHeld.text, 'plain bytes');
 });
 
 // --- the gate in server.js -------------------------------------------------

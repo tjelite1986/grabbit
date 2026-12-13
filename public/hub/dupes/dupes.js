@@ -199,14 +199,14 @@
       });
     }
 
-    function thumb(m, size = 'md') {
+    function thumb(m, size = 'md', groupAdult = false) {
       if (!m.preview) {
         return h('div', { class: `dm-thumb dm-thumb-${size} dm-thumb-hidden`, title: m.audience === 'adult' ? '18+ preview hidden' : 'No preview' },
           m.audience === 'adult' ? h('span', null, '18+') : ic(m.kind === 'video' ? 'video' : m.kind === 'image' ? 'photo' : 'identical', 22));
       }
       if (m.kind === 'audio') return h('div', { class: `dm-thumb dm-thumb-${size} dm-thumb-hidden` }, ic('identical', 22));
       return h('div', { class: `dm-thumb dm-thumb-${size}` },
-        h('img', { src: `${BASE}/thumb/${m.id}${m.audience === 'adult' ? '?adult=1' : ''}`, alt: '', loading: 'lazy', decoding: 'async', 'data-media-bg': '1', onerror: (e) => { e.currentTarget.replaceWith(ic(m.kind === 'video' ? 'video' : 'photo', 22)); } }),
+        h('img', { src: `${BASE}/thumb/${m.id}${m.audience === 'adult' || groupAdult ? '?adult=1' : ''}`, alt: '', loading: 'lazy', decoding: 'async', 'data-media-bg': '1', onerror: (e) => { e.currentTarget.replaceWith(ic(m.kind === 'video' ? 'video' : 'photo', 22)); } }),
         m.kind === 'video' ? h('span', { class: 'dm-thumb-badge' }, m.duration ? fmtDur(m.duration) : ic('play', 12)) : null);
     }
 
@@ -524,7 +524,7 @@
         h('label', { class: 'dm-gselwrap', title: 'Select this group' },
           h('input', { type: 'checkbox', class: 'dm-gsel', value: g.key, checked: selected.has(g.key) ? true : null, 'aria-label': 'Select this group',
             onchange: (e) => { if (e.currentTarget.checked) selected.add(g.key); else selected.delete(g.key); ctx.updateBatch(); } })),
-        h('div', { class: 'dm-gthumbs' }, g.members.slice(0, ctx.view === 'list' ? 2 : 4).map((m) => thumb(m, ctx.view === 'list' ? 'sm' : 'md'))),
+        h('div', { class: 'dm-gthumbs' }, g.members.slice(0, ctx.view === 'list' ? 2 : 4).map((m) => thumb(m, ctx.view === 'list' ? 'sm' : 'md', g.adult))),
         h('div', { class: 'dm-gmain' },
           h('div', { class: 'dm-gtitle' },
             h('span', { class: `dm-match dm-match-${g.match}`, title: MATCH_HELP[g.match] }, MATCH_LABEL[g.match]),
@@ -554,7 +554,7 @@
             onchange: (e) => { if (e.currentTarget.checked) keep.add(m.id); else keep.delete(m.id); } });
           return h('li', { class: `dm-member${m.recommended ? ' dm-rec' : ''}` },
             h('label', { class: 'dm-keep' }, box, h('span', null, 'Keep')),
-            thumb(m, 'md'),
+            thumb(m, 'md', g.adult),
             h('div', { class: 'dm-minfo' },
               h('div', null, m.recommended ? h('span', { class: 'dm-recbadge' }, ic('star', 12), 'Recommended') : null,
                 h('b', { class: 'dm-break' }, m.name)),
@@ -704,7 +704,7 @@
         videos.forEach((v) => { try { v.pause(); } catch {} });
         videos = [];
         fill(panes, pair.map((m) => {
-          const src = `/api/hub/dupes/file/${m.id}`;
+          const src = `/api/hub/dupes/file/${m.id}${g.adult || m.audience === 'adult' ? '?adult=1' : ''}`;
           let media;
           if (isVideo) {
             media = h('video', { src, preload: 'metadata', playsinline: true, muted: true });
@@ -987,7 +987,7 @@
         fill(rowsBox, d.items.map((t) => h('li', { class: 'dm-trow' },
           h('input', { type: 'checkbox', class: 'dm-tsel', 'aria-label': `Select ${t.name}`, onchange: (e) => { if (e.currentTarget.checked) tsel.add(t.id); else tsel.delete(t.id); upd(); } }),
           t.preview && t.kind === 'image' && t.source === 'grabbit'
-            ? h('div', { class: 'dm-thumb dm-thumb-sm' }, h('img', { src: `${BASE}/trash/${t.id}/file`, alt: '', loading: 'lazy', 'data-media-bg': '1' }))
+            ? h('div', { class: 'dm-thumb dm-thumb-sm' }, h('img', { src: `${BASE}/trash/${t.id}/file${t.audience === 'adult' ? '?adult=1' : ''}`, alt: '', loading: 'lazy', 'data-media-bg': '1' }))
             : h('div', { class: 'dm-thumb dm-thumb-sm dm-thumb-hidden' }, t.audience === 'adult' && !t.preview ? h('span', null, '18+') : ic(t.kind === 'video' ? 'video' : t.kind === 'image' ? 'photo' : 'identical', 18)),
           h('div', { class: 'dm-minfo' },
             h('b', { class: 'dm-break' }, t.name),

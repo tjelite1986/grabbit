@@ -312,7 +312,7 @@ test('duplicate preview refuses a row whose path climbs out of its root or whose
   }
 });
 
-test('duplicate preview: an 18+ file is served only to a logged-in owner, and a deep intermediate symlink is refused', async (t) => {
+test('duplicate preview: an 18+ file is served only to a logged-in owner in an 18+ view, and a deep intermediate symlink is refused', async (t) => {
   const s = await boot(t);
   const body = Buffer.alloc(400, 9);
   // Grabbit's own 18+ shelf (the 18+ app's folders are not scanned, D12).
@@ -334,8 +334,15 @@ test('duplicate preview: an 18+ file is served only to a logged-in owner, and a 
   assert.ok(adult, 'the 18+ copy is listed and flagged');
   const url = (id) => `${s.base}/api/hub/dupes/file/${id}`;
 
-  // Owner: served. No session: never the bytes.
-  assert.equal((await fetch(url(adult.id), { headers: s.headers })).status, 200);
+  // Owner in a view that shows 18+: served. Owner without it: refused,
+  // for the 18+ copy and for its identical twin in a general folder alike
+  // (the gate is on the bytes). No session: never the bytes.
+  assert.equal((await fetch(url(adult.id), { headers: s.headers })).status, 404);
+  assert.equal((await fetch(`${url(adult.id)}?adult=1`, { headers: s.headers })).status, 200);
+  const twin = members.find((m) => m.rel.includes('other'));
+  assert.ok(twin && !twin.adultFolder, 'the general-folder twin is listed');
+  assert.equal((await fetch(url(twin.id), { headers: s.headers })).status, 404, 'adult twin in a general folder');
+  assert.equal((await fetch(`${url(twin.id)}?adult=1`, { headers: s.headers })).status, 200);
   for (const h of [{ Accept: 'application/json' }, { Accept: 'image/*' }]) {
     const anon = await fetch(url(adult.id), { headers: h, redirect: 'manual' });
     assert.ok(![200, 206].includes(anon.status), 'anonymous status ' + anon.status);
@@ -350,7 +357,7 @@ test('duplicate preview: an 18+ file is served only to a logged-in owner, and a 
   const ann = path.join(s.dirs.tik, 'main', 'ann');
   fs.renameSync(ann, path.join(s.root, 'ann-moved'));
   fs.symlinkSync(outside, ann);
-  assert.equal((await fetch(url(deep.id), { headers: s.headers })).status, 404, 'intermediate symlink');
+  assert.equal((await fetch(`${url(deep.id)}?adult=1`, { headers: s.headers })).status, 404, 'intermediate symlink');
 });
 
 // --- removing copies: trash, keep rules, restore ------------------------------

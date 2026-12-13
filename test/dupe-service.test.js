@@ -15,7 +15,7 @@ const { DupeScanner, planRoots } = require('../dupe-scan');
 const { DupeTrash } = require('../dupe-trash');
 const { DupeService, DupeError } = require('../dupe-service');
 const { AdapterError } = require('../dupe-adapters');
-const { kindOf, audienceOf } = require('../dupe-classify');
+const { kindOf, audienceOf, stricterAudience } = require('../dupe-classify');
 
 const sha = (body) => crypto.createHash('sha256').update(body).digest('hex');
 const write = (file, body, mtimeSec = null) => {
@@ -55,9 +55,20 @@ function setup(t, { adapters = null, extra = [] } = {}) {
     onRemoved: (id, row, info) => {
       const r = rootOf(row.root) || {};
       const k = info.keep || {};
+      // As server.js records it: adult wins across the removed copy and the
+      // keeper, by folder or by the item each is linked to.
+      const itemAudience = (itemId) => {
+        if (itemId == null) return null;
+        const it = s.raw.prepare('SELECT audience FROM items WHERE id = ?').get(itemId);
+        return it ? it.audience : null;
+      };
+      const audience = stricterAudience(
+        audienceOf(r, itemAudience(row.item_id)),
+        info.keep ? audienceOf(rootOf(k.root) || {}, itemAudience(k.item_id)) : 'unknown',
+      );
       dx.putTrashMeta(id, {
         reason: info.reason || 'Identical copy', app: r.app || 'Grabbit', kind: kindOf(row.rel),
-        audience: audienceOf(r, null), keep_root: k.root || null, keep_rel: k.rel || null,
+        audience, keep_root: k.root || null, keep_rel: k.rel || null,
         keep_sha256: k.sha256 || null,
       });
     },
@@ -2582,4 +2593,54 @@ test('a local near trash entry has no expiry and deletes only with near confirma
   assert.equal(left.length, 1);
   assert.equal(left[0].id, `g${legacyId}`);
   assert.equal(svc.trashSummary().nearFiles, 1);
+});
+
+// An adult item's file in a general folder: the folder says nothing, so the
+// trash entry must take its class from the item (and the keeper), both when
+// it is recorded and when it is listed. Recorded as unknown it was listed
+// in the hide view with a preview of the original bytes.
+test('a trashed copy of an adult item in general folders is hidden as 18+, even with unknown or missing metadata', async (t) => {
+  const { own, svc, scan, s, dx, trash } = setup(t);
+  const body = 'adult item bytes';
+  s.upsert({ key: 'id:x:adult1', filename: 'clip.jpg', creator: 'ann', audience: 'adult', kind: 'image' });
+  write(path.join(own, 'clip.jpg'), body, 1000);
+  write(path.join(own, 'sub', 'clip.jpg'), body, 2000);
+  await scan();
+  const members = s.dupeMembers(sha(body));
+  assert.equal(members.length, 2);
+  assert.ok(members.every((m) => m.item_id != null && m.audience === 'adult'), 'both copies link to the adult item');
+  const tid = await trash.remove(members[1].id, { by: 'owner', plannedKeep: members[0].id, reason: 'Identical copy' });
+  // The write path records the item's class, not the folder's silence.
+  assert.equal(dx.trashMeta(tid).audience, 'adult');
+  const hidden = svc.trashList({ adult: 'hide' });
+  assert.equal(hidden.total, 0);
+  assert.equal(hidden.hiddenAdult, 1);
+  const shown = svc.trashList({ adult: 'show' });
+  assert.equal(shown.total, 1);
+  assert.equal(shown.items[0].id, `g${tid}`);
+  assert.equal(shown.items[0].audience, 'adult');
+  assert.equal(shown.items[0].preview, true, 'the 18+ view may preview it');
+  // An entry recorded before the item was looked up: the listing derives
+  // the class again and still hides it.
+  const meta = dx.trashMeta(tid);
+  dx.putTrashMeta(tid, { ...meta, audience: 'unknown' });
+  assert.equal(svc.trashList({ adult: 'hide' }).total, 0, 'unknown metadata does not soften an adult item');
+  assert.equal(svc.trashList({ adult: 'hide' }).hiddenAdult, 1);
+  // And an entry with no metadata at all (before 3.0.4) is hidden the same.
+  s.raw.prepare('DELETE FROM dx.trash_meta WHERE trash_id = ?').run(tid);
+  assert.equal(svc.trashList({ adult: 'hide' }).total, 0, 'missing metadata does not soften an adult item');
+  assert.equal(svc.trashList({ adult: 'hide' }).hiddenAdult, 1);
+  assert.equal(svc.trashAudience(s.trashGet(tid)), 'adult');
+  // Unknown is still shown: a copy with no item and no adult signal is
+  // listed in the hide view, preview and all, as before.
+  write(path.join(own, 'plain.jpg'), 'plain bytes', 1000);
+  write(path.join(own, 'sub', 'plain.jpg'), 'plain bytes', 2000);
+  await scan();
+  const plain = s.dupeMembers(sha('plain bytes'));
+  await trash.remove(plain[1].id, { by: 'owner', plannedKeep: plain[0].id, reason: 'Identical copy' });
+  const list = svc.trashList({ adult: 'hide' });
+  assert.equal(list.total, 1);
+  assert.equal(list.hiddenAdult, 1);
+  assert.equal(list.items[0].audience, 'unknown');
+  assert.equal(list.items[0].preview, true);
 });

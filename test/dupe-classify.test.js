@@ -2,7 +2,7 @@
 // What a scanned file is, from its folder and name alone.
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { classify, kindOf, extOf, renditionStem, relatedRenditions, audienceOf, CACHE_DIRS } = require('../dupe-classify');
+const { classify, kindOf, extOf, renditionStem, relatedRenditions, audienceOf, stricterAudience, CACHE_DIRS } = require('../dupe-classify');
 
 test('extOf lowercases the extension and ignores a leading dot', () => {
   assert.equal(extOf('Clip.MP4'), 'mp4');
@@ -136,4 +136,14 @@ test('audienceOf: an adult root or item makes adult, nothing else invents genera
   assert.equal(audienceOf({}, 'general'), 'general');
   assert.equal(audienceOf(null, undefined), 'unknown');
   assert.equal(audienceOf({ adult: false }, 'something'), 'unknown');
+});
+
+test('stricterAudience: adult wins, a known general is kept over unknown, nothing is invented', () => {
+  assert.equal(stricterAudience('adult', 'general'), 'adult');
+  assert.equal(stricterAudience('unknown', 'adult'), 'adult');
+  assert.equal(stricterAudience('mixed', 'general'), 'adult');
+  assert.equal(stricterAudience('general', 'unknown'), 'general');
+  assert.equal(stricterAudience(null, 'general'), 'general');
+  assert.equal(stricterAudience('unknown', undefined), 'unknown');
+  assert.equal(stricterAudience(null, null), 'unknown');
 });
