@@ -991,6 +991,46 @@
       acts);
   }
 
+
+  // --- Player routing --------------------------------------------------------
+  // A video opens in its own app's player wherever it was clicked (Recently
+  // downloaded, Media, a profile gallery, the Library). The server names the
+  // player from the save channel (player-routing.js): `playerHref` when the
+  // address already names the item, `playerResolve` when the clip id is the
+  // app's and the hub must look it up first. The lookup only ever opens an
+  // exact match (source id, or title and creator together); anything else
+  // falls back to the media viewer the tile already points at.
+  const normTitle = (t) => String(t || '').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
+  // The app modules own their gateways (isolation S5): the hub only asks
+  // them to resolve an item, and only in their native mode.
+  async function resolveTikshortis(it) {
+    return tikIsNative() && tikNative.resolveClip ? tikNative.resolveClip(it.sourceUrl, it.title, it.creator) : null;
+  }
+  async function resolveAdshortis(it) {
+    return adsIsNative() && adsNative.resolveClip ? adsNative.resolveClip(it.title, it.creator) : null;
+  }
+  async function resolveAdflix(it) {
+    const d = await api('/api/hub/adflix').catch(() => null);
+    const items = (d && d.items) || [];
+    const hit = items.find((f) => f && ((it.filename && f.video && f.video.split('/').pop() === it.filename)
+      || (normTitle(f.title) && normTitle(f.title) === normTitle(it.title)
+        && (!it.creator || normTitle(f.studio) === normTitle(it.creator)))));
+    return hit ? `#/adflix?open=${encodeURIComponent(hit.id)}` : null;
+  }
+  const PLAYER_RESOLVERS = { tikshortis: resolveTikshortis, adshortis: resolveAdshortis, adflix: resolveAdflix };
+  // The click handler for a tile whose player needs a lookup: resolve, then
+  // navigate; on any miss the tile's own media-viewer address is used.
+  function playerClick(it, fallback) {
+    if (!it.playerResolve || !PLAYER_RESOLVERS[it.playerResolve]) return null;
+    return (e) => {
+      if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button) return;
+      e.preventDefault();
+      PLAYER_RESOLVERS[it.playerResolve](it)
+        .catch(() => null)
+        .then((href) => { location.hash = href || fallback; });
+    };
+  }
+
   // A tile opens the media viewer for its history entry. `query` is the Media
   // page's own filter, so next/previous in the viewer walks the same list.
   function tile(it, query) {
@@ -998,7 +1038,8 @@
     const site = hostOf(it.sourceUrl);
     const q = new URLSearchParams(query || '');
     q.set('open', it.id);
-    return h('a', { class: `tile${src ? '' : ' no-thumb'}`, 'data-kind': it.kind || null, href: `#/media?${q}`, title: [it.creator, it.title].filter(Boolean).join(' - ') },
+    const fallback = `#/media?${q}`;
+    return h('a', { class: `tile${src ? '' : ' no-thumb'}`, 'data-kind': it.kind || null, href: it.playerHref || fallback, onclick: playerClick(it, fallback), title: [it.creator, it.title].filter(Boolean).join(' - ') },
       src ? h('img', { src, alt: '', loading: 'lazy', 'data-media-bg': '1', onerror: dropBrokenImg }) : null,
       site ? h('span', { class: 'chip site' }, site) : null,
       it.audience === 'adult' ? h('span', { class: 'chip adult aud' }, '18+') : null,
@@ -1532,6 +1573,7 @@
     // 18+ or unclassified item opens under that filter, or the server answers
     // "No such media entry" to the general view.
     const playHref = (it) => {
+      if (it.playerHref) return it.playerHref;
       const q = new URLSearchParams();
       if (it.audience !== 'general') q.set('aud', it.audience === 'adult' ? 'adult' : 'unknown');
       q.set('open', it.historyId);
@@ -1549,7 +1591,7 @@
           paintBulk();
         } }),
         h(it.historyId ? 'a' : 'span', { class: `lib-thumb${src ? '' : ' no-thumb'}`, 'data-kind': it.kind || '',
-          href: it.historyId ? playHref(it) : null, title: it.historyId ? 'Play in the media viewer' : null },
+          href: it.historyId ? playHref(it) : null, onclick: it.historyId ? playerClick(it, playHref(it)) : null, title: it.historyId ? 'Play' : null },
           src ? h('img', { src, alt: '', loading: 'lazy', 'data-media-bg': '1', onerror: dropBrokenImg }) : null,
           it.historyId ? h('span', { class: 'play', 'aria-hidden': 'true' }, icon('play')) : null),
         h('span', { class: 'lib-meta' },
