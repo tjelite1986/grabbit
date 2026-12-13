@@ -1704,6 +1704,11 @@ app.post('/logout', (req, res) => {
   // Before the auth gate, so it needs its own cross-site check: a sibling
   // site's form must not sign the user out or tear down linked sessions.
   if (isCrossSite(req)) return res.status(403).type('text').send('Cross-site request blocked');
+  // Who is signing out, judged before the session is revoked below: after
+  // revocation principalOf() rightly refuses the same cookie.
+  req.principal = principalOf(req);
+  const adsLogin = adsGateway.readCookie(req, adsGateway.LOGIN_COOKIE);
+  const adsRevoke = !ADS_GATEWAY || ADS_GATEWAY.mayRevoke(req);
   // Revoke the session server-side, not just in this browser: replaying the
   // cookie after logout is refused. Only a verified session is revoked, so
   // a forged cookie cannot end someone else's.
@@ -1720,9 +1725,6 @@ app.post('/logout', (req, res) => {
   // ends the link), then the upstream session, best effort (G2). Only for the
   // owner's own page over https: this route sits before the auth gate, and a
   // sibling site's form or a signed-out browser must not reach the link.
-  const adsLogin = adsGateway.readCookie(req, adsGateway.LOGIN_COOKIE);
-  req.principal = principalOf(req);
-  const adsRevoke = !ADS_GATEWAY || ADS_GATEWAY.mayRevoke(req);
   if (adsLogin && ADS_GATEWAY && adsRevoke) {
     const cur = ADS_GATEWAY.sealOf(req, adsLogin);
     try {
