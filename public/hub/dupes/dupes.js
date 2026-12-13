@@ -101,8 +101,9 @@
       orphan: { icon: 'orphan', label: 'Orphan candidate - needs verification' },
       deleted: { icon: 'trash', label: 'Deleted in the app - purge pending' },
       delete: { icon: 'trash', label: 'Delete post in app' },
+      'hold-import': { icon: 'trash', label: 'Processed import copy' },
     };
-    const copyState = (m) => COPY_STATE[m.state] ? m.state : m.action === 'trash' ? 'trash' : m.action ? 'merge' : 'protected';
+    const copyState = (m) => COPY_STATE[m.state] ? m.state : m.action === 'trash' ? 'trash' : m.action === 'delete' ? 'delete' : m.action === 'hold-import' ? 'hold-import' : m.action ? 'merge' : 'protected';
 
     // --- address state ---------------------------------------------------------
     function tabOf(r) {
@@ -333,7 +334,7 @@
       const explain = h('section', { class: 'card dm-card dm-explain' },
         h('h2', null, ic('info'), 'Found versus reclaimable'),
         h('p', null, `${bytes(o.identical.duplicateBytes)} is held in extra identical copies. `,
-          h('b', null, `${bytes(o.identical.reclaimable)}`), ' of it can be freed by Grabbit now (its own folders, and app copies the app can merge or delete). The rest belongs to apps that keep their own copy, or is already stored once (hard links).'),
+          h('b', null, `${bytes(o.identical.reclaimable)}`), ' of it can be freed by Grabbit now (its own folders, and app copies the app can merge, delete or hold from its processed imports). The rest belongs to apps that keep their own copy, or is already stored once (hard links).'),
         o.identical.adultGroups ? h('p', { class: 'muted small' }, `${plural(o.identical.adultGroups, 'group involves', 'groups involve')} 18+ folders; they are hidden in the lists until you choose Show 18+.`) : null,
         h('p', { class: 'muted small' }, `Cache & Thumbnails: ${num(o.cache.files)} generated files (${bytes(o.cache.bytes)}) are kept out of the duplicate lists.`));
 
@@ -461,7 +462,7 @@
               action === 'trash_extras' ? h('li', null, h('b', null, bytes(s.bytes)), ' can be freed once the trash is emptied') : null,
               s.apps.length ? h('li', null, 'Apps: ', s.apps.join(', ')) : null,
               s.similarSkipped ? h('li', null, `${num(s.similarSkipped)} similarity groups left alone: choose those copies yourself`) : null,
-              s.otherActions ? h('li', null, h('b', null, num(s.otherActions)), ' copies need a merge, an app hold or an app post delete instead: not included, open the group to do that') : null,
+              s.otherActions ? h('li', null, h('b', null, num(s.otherActions)), ' copies need a merge, an app hold, an app post delete or a processed-import removal instead: not included, open the group to do that') : null,
               s.blockedTotal ? h('li', null, h('b', null, num(s.blockedTotal)), ' copies stay (blocked)') : null),
             s.blocked.length ? h('details', { class: 'dm-blocked' }, h('summary', null, 'Why some copies stay'),
               h('ul', null, s.blocked.slice(0, 20).map((b) => h('li', null, h('b', null, b.name), ': ', b.why, b.fix ? h('div', { class: 'muted small' }, b.fix) : null)))) : null,
@@ -592,11 +593,21 @@
           const go = goers();
           if (!keep.size) { toast('Choose at least one copy to keep.'); return false; }
           const can = canGo(go);
-          return dialog('Keep the selected copies?', [
-            h('p', null, `${plural(keep.size, 'copy stays', 'copies stay')}. ${plural(can.length, 'copy goes', 'copies go')} to the trash, is merged, or has its app post deleted (restorable until purged).`),
+          const deletes = can.filter((m) => m.action === 'delete');
+          const imports = can.filter((m) => m.action === 'hold-import');
+          const others = can.length - deletes.length - imports.length;
+          const lines = [
+            h('p', null, `${plural(keep.size, 'copy stays', 'copies stay')}.`),
+            deletes.length ? h('p', null, `${plural(deletes.length, 'copy has its app post deleted', 'copies have their app posts deleted')} (restorable from the trash until purged).`) : null,
+            imports.length ? h('p', null, `${plural(imports.length, 'processed import copy', 'processed import copies')} (${imports.map((m) => m.name).join(', ')}) ${imports.length === 1 ? 'is' : 'are'} held by the app, restorable from the trash until purged.`) : null,
+            others ? h('p', null, `${plural(others, 'copy goes', 'copies go')} to the trash or is merged (restorable until purged).`) : null,
             go.length > can.length ? h('p', { class: 'muted small' }, `${num(go.length - can.length)} other copies cannot be removed here and stay.`) : null,
-            g.match !== 'exact' ? h('p', { class: 'dm-warn' }, 'These files are not identical. Check the comparison first: a similar picture can be a different original.') : null,
-          ], [{ label: can.length ? `Remove ${plural(can.length, 'copy', 'copies')}` : 'Keep selected', value: true, danger: can.length > 0 }]);
+            g.match !== 'exact' ? h('p', { class: 'dm-warn' }, deletes.length || imports.length
+              ? 'These files are not identical: the copy you keep is a different file, not the same bytes. Check the comparison first: a similar picture can be a different original.'
+              : 'These files are not identical. Check the comparison first: a similar picture can be a different original.') : null,
+          ];
+          return dialog('Keep the selected copies?', lines,
+            [{ label: can.length ? `Remove ${plural(can.length, 'copy', 'copies')}` : 'Keep selected', value: true, danger: can.length > 0 }]);
         };
         const extras = g.members.filter((m) => m.suggested && m.action);
         const hasLink = extras.some((m) => m.action === 'link' || m.action === 'merge');

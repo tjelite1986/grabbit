@@ -198,6 +198,14 @@ test('app trash entries end once, restored or purged, never both', (t) => {
   const { dx } = setup(t);
   const id = dx.appTrashAdd({ adapter: 'tikshortis', ref: 41, root: '/tik', rel: 'a.mp4', sha256: 'A', bytes: 10, app: 'TikShortis' }, 5);
   assert.equal(dx.appTrashGet(id).ref, '41');
+  assert.equal(dx.appTrashGet(id).keep_sha256, null);
+  // A near entry records the surviving copy's bytes beside its own.
+  const near = dx.appTrashAdd({
+    adapter: 'egram', ref: '42:u42', root: '/egram', rel: 'extra.jpg', sha256: 'A', bytes: 10,
+    keep_root: '/egram', keep_rel: 'keep.jpg', keep_sha256: 'B', app: 'egram',
+  }, 5);
+  assert.equal(dx.appTrashGet(near).keep_sha256, 'B');
+  assert.equal(dx.appTrashDone(near, 'purged_at', 6), 1);
   assert.throws(() => dx.appTrashAdd({ adapter: 'tikshortis', ref: '41', root: '/tik', rel: 'b.mp4', sha256: 'A', bytes: 10 }), /UNIQUE/);
   assert.deepEqual(dx.appTrashHeld().map((r) => r.id), [id]);
   assert.throws(() => dx.appTrashDone(id, 'at'), dupeStore.DupeStoreError);

@@ -303,7 +303,10 @@ test('a change whose outcome is unknown stays open (stalled): a reset after send
 test('noAdapterReason explains why an app copy cannot go', () => {
   assert.deepEqual(noAdapterReason(null), { why: 'Unknown folder', fix: null });
   assert.equal(noAdapterReason({ owner: 'grabbit' }), null);
-  assert.match(noAdapterReason({ app: 'egram', importFor: 'egram' }).why, /import folder/);
+  assert.match(noAdapterReason({ app: 'egram', importFor: 'egram' }).why, /Waiting in egram's import folder/);
+  const processed = noAdapterReason({ app: 'egram', importFor: 'egram' }, '.processed/post.jpg');
+  assert.match(processed.why, /Already processed by egram/);
+  assert.match(processed.fix, /can be removed here/);
   const r = noAdapterReason({ app: 'TikShortis', owner: 'tikshortis' });
   assert.match(r.why, /TikShortis owns this file/);
   assert.match(noAdapterReason({}).why, /This app owns/);
@@ -467,4 +470,52 @@ test('deletePost surfaces a multi-media refusal with its fix, as a definite refu
   await b.purge('9:u1');
   assert.deepEqual(fetch2.calls.map((c) => [c.url.split('/v1/')[1], c.body]),
     [['restore', { id: 9, uid: 'u1' }], ['purge', { id: 9, uid: 'u1' }]]);
+});
+
+test('deletePost names the surviving copy for a near duplicate', async () => {
+  const sha = 'd'.repeat(64);
+  const keepSha = 'e'.repeat(64);
+  const op = 'f'.repeat(32);
+  const fetchImpl = stubFetch(() => jsonRes(200, { id: 9, uid: 'u1', bytes: 123, postId: 42 }));
+  const a = adapter({ id: 'egram', app: 'egram', caps: ['lookup', 'cache', 'delete', 'hold-import'], fetchImpl });
+  await a.deletePost('creator/extra.jpg', sha, op, { rel: 'creator/keep.jpg', sha256: keepSha });
+  assert.deepEqual(fetchImpl.calls[0].body, {
+    path: 'creator/extra.jpg', sha256: sha, op, survivor: { path: 'creator/keep.jpg', sha256: keepSha },
+  });
+});
+
+test('holdImport sends the processed import path and the survivor, and reads held and alreadyGone answers', async () => {
+  const sha = 'a'.repeat(64);
+  const keepSha = 'b'.repeat(64);
+  const op = 'c'.repeat(32);
+  const held = { ok: true, id: 12, uid: 'i12', bytes: 55, postId: null, state: 'held', kind: 'import', alreadyGone: false, survivor: { path: 'creator/keep.jpg', sha256: keepSha } };
+  const fetchImpl = stubFetch(() => jsonRes(200, held));
+  const a = adapter({ id: 'egram', app: 'egram', caps: ['lookup', 'cache', 'delete', 'hold-import'], fetchImpl });
+  const j = await a.holdImport('.processed/post.jpg', sha, { rel: 'creator/keep.jpg', sha256: keepSha }, op);
+  assert.deepEqual(j, held);
+  assert.equal(fetchImpl.calls[0].url, 'http://tik.internal:3000/api/dedupe/v1/hold-import');
+  assert.deepEqual(fetchImpl.calls[0].body, {
+    path: '.processed/post.jpg', sha256: sha, survivor: { path: 'creator/keep.jpg', sha256: keepSha }, op,
+  });
+  // Already gone, with the survivor verified by the app: no held entry.
+  const goneFetch = stubFetch(() => jsonRes(200, { ok: true, alreadyGone: true, id: null }));
+  const gone = await adapter({ id: 'egram', app: 'egram', caps: ['hold-import'], fetchImpl: goneFetch })
+    .holdImport('.processed/post.jpg', sha, { rel: 'creator/keep.jpg', sha256: keepSha }, op);
+  assert.deepEqual(gone, { ok: true, alreadyGone: true, id: null });
+  // No hold-import cap: never reaches the app.
+  await rejectsAdapter(adapter({ id: 'egram', app: 'egram', caps: ['lookup', 'cache', 'delete'], fetchImpl })
+    .holdImport('.processed/post.jpg', sha, { rel: 'creator/keep.jpg', sha256: keepSha }),
+  { message: /cannot hold a processed import copy/ });
+  assert.equal(fetchImpl.calls.length, 1);
+  // An answer without the promised shape stays pending (the app may
+  // have held the copy).
+  for (const bad of [{ ok: true }, { ok: true, alreadyGone: true, id: 12 },
+    { ok: true, alreadyGone: false, id: 12, bytes: 1, postId: 3, state: 'held', kind: 'import' },
+    { ok: true, alreadyGone: false, id: 12, bytes: 1, postId: null, state: 'held', kind: 'post' },
+    { ok: true, alreadyGone: false, id: 12, bytes: 1, postId: null, state: 'held', kind: 'import' }]) {
+    const badFetch = stubFetch(() => jsonRes(200, bad));
+    await assert.rejects(adapter({ id: 'egram', app: 'egram', caps: ['hold-import'], fetchImpl: badFetch })
+      .holdImport('.processed/post.jpg', sha, { rel: 'creator/keep.jpg', sha256: keepSha }),
+    (e) => e.stalled === true && e.status === 424, JSON.stringify(bad));
+  }
 });
