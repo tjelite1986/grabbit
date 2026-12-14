@@ -173,6 +173,40 @@ function explainVideo(a, b, r) {
   return why;
 }
 
+// Candidate pairs for compareVideos. The band width has to fit the library
+// size: with 8-bit bands (256 values per band) and a dozen-plus hashes per
+// video, every bucket of a several-thousand-video library grows past any
+// sane maxBucket and is dropped whole, so no pair is ever compared and no
+// video group is ever found (measured on a live 8,327-video library: zero
+// candidates). Two narrower nets instead:
+// - the probes (8 hashes at fixed relative positions) in 16-bit bands:
+//   a re-encode's probes sit a few bits apart, so at least one probe
+//   usually shares a whole 16-bit band with its twin;
+// - the keyframes in 32-bit bands: a clip cut from a longer video shares
+//   near-identical keyframes with its source, and the wide band keeps
+//   the pair count small despite the many hashes per video.
+// Common frames (logos, black with a watermark) overflow their bucket and
+// are ignored, as before. On that live library this yields about 230k
+// candidate pairs, which the async grouping compares in slices.
+function videoCandidates(items) {
+  const probes = bandPairs(
+    items.map((f) => ({ hashes: f.probesList.map((x) => x.h).filter((h) => h !== FLAT) })),
+    { bands: 4, maxBucket: 60, maxPairs: MAX_PAIRS },
+  );
+  const frames = bandPairs(
+    items.map((f) => ({ hashes: f.framesList.map((x) => x.h).filter((h) => h !== FLAT) })),
+    { bands: 2, maxBucket: 60, maxPairs: MAX_PAIRS },
+  );
+  const cand = new Set(probes);
+  let capped = Boolean(probes.capped || frames.capped);
+  for (const pair of frames) {
+    if (cand.size >= MAX_PAIRS) { capped = true; break; }
+    cand.add(pair);
+  }
+  cand.capped = capped;
+  return cand;
+}
+
 // features: dx.features rows of kind video. Returns { groups, partials }.
 function groupVideos(features, opts = {}) {
   return runSync(groupVideosGen(features, opts));
@@ -190,10 +224,7 @@ function* groupVideosGen(features, opts = {}) {
   const items = features
     .map((f) => ({ ...f, framesList: unpackFrames(f.frames), probesList: unpackFrames(f.probes) }))
     .filter((f) => f.framesList.length >= 3 && f.duration);
-  // Candidates: videos sharing frame-hash bands (keyframes and probes).
-  // Common frames (logos, black with a watermark) overflow their bucket and
-  // are ignored.
-  const cand = bandPairs(items.map((f) => ({ hashes: f.framesList.concat(f.probesList).map((x) => x.h).filter((h) => h !== FLAT) })), { bands: 8, maxBucket: 60, maxPairs: MAX_PAIRS });
+  const cand = videoCandidates(items);
   const links = new Map();
   const partials = [];
   for (const p of cand) {
@@ -252,4 +283,4 @@ function* groupVideosGen(features, opts = {}) {
   return { groups: groups.concat(partials), compared: items.length, candidates: cand.size, capped: !!cand.capped };
 }
 
-module.exports = { packFrames, packProbes, unpackFrames, compareVideos, groupVideos, groupVideosAsync, coverage, bestOffset, alignedEvidence, FRAME_MATCH, PROBE_AT };
+module.exports = { packFrames, packProbes, unpackFrames, compareVideos, groupVideos, groupVideosAsync, videoCandidates, coverage, bestOffset, alignedEvidence, FRAME_MATCH, PROBE_AT };

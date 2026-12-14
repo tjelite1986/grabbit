@@ -9,7 +9,7 @@ const os = require('os');
 const path = require('path');
 const media = require('../dupe-media');
 const { hashFrame } = require('../dupe-phash');
-const { packFrames, packProbes, unpackFrames, compareVideos, groupVideos, groupVideosAsync, PROBE_AT } = require('../dupe-video');
+const { packFrames, packProbes, unpackFrames, compareVideos, groupVideos, groupVideosAsync, videoCandidates, PROBE_AT } = require('../dupe-video');
 
 const has = (bin) => {
   try { return spawnSync(bin, ['-version'], { stdio: 'ignore', timeout: 5000 }).status === 0; } catch { return false; }
@@ -91,6 +91,31 @@ test('groupVideosAsync yields to the event loop and matches groupVideos', async 
   assert.equal(r.candidates, s.candidates);
   assert.deepEqual(r.groups, s.groups);
   assert.equal(r.groups.length, 12);
+});
+
+// Regression: candidate generation must survive a real library's scale.
+// The old net (every frame and probe hash in 8-bit bands, buckets over 60
+// dropped) produced zero candidate pairs on a live 8,327-video library --
+// every bucket overflowed -- so no video duplicate group was ever found,
+// however many the apps themselves reported.
+test('videoCandidates still finds a duplicate pair among thousands of videos', () => {
+  let seed = 123456789;
+  const rnd = () => {
+    seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+    return seed;
+  };
+  const hash = () => (rnd().toString(16).padStart(8, '0') + rnd().toString(16).padStart(8, '0'));
+  const item = () => ({
+    framesList: Array.from({ length: 8 }, (_, t) => ({ t, h: hash() })),
+    probesList: Array.from({ length: 8 }, (_, t) => ({ t, h: hash() })),
+  });
+  const items = Array.from({ length: 8000 }, item);
+  const twin = item();
+  items.push(twin, { framesList: twin.framesList.map((f) => ({ ...f })), probesList: twin.probesList.map((f) => ({ ...f })) });
+  const cand = videoCandidates(items);
+  assert.ok(cand.size > 0, 'candidate pairs exist at library scale');
+  assert.ok(cand.has('8000|8001'), 'the duplicate pair is a candidate');
+  assert.equal(cand.capped, false);
 });
 
 let fixtures = null;
