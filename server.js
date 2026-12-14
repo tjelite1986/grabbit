@@ -1316,6 +1316,10 @@ app.use((req, res, next) => {
 // /api/ads reads its own body, bounded, after its own checks.
 const urlencodedParser = express.urlencoded({ extended: false });
 const jsonParser = express.json();
+// A batch names up to 2000 duplicate groups twice, in keys and in marks: about
+// 370 kB, more than the default limit of 100 kB.
+const dupeBatchParser = express.json({ limit: '512kb' });
+app.use('/api/hub/dupes/v2/batch', dupeBatchParser);
 app.use((req, res, next) => (adsGateway.isMountPath(req.path) ? next() : urlencodedParser(req, res, next)));
 app.use((req, res, next) => (adsGateway.isMountPath(req.path) ? next() : jsonParser(req, res, next)));
 
