@@ -82,8 +82,8 @@ function createRouter({ service, scanner, analyzer, models, trash, actorOf, kind
     const none = b.keep == null || (Array.isArray(b.keep) && !b.keep.length && b.action !== 'keep_selected');
     const keep = none ? [] : idList(b.keep, /^[1-9][0-9]{0,15}$/, 500).map(Number);
     const note = b.note == null ? null : String(b.note).slice(0, 500);
-    // Without a valid mark a similar group is refused: the number alone does
-    // not say which files the page showed.
+    // Without a valid mark the service refuses a similar group, and any removal:
+    // the key alone does not say which files the page showed.
     const mark = MARK_RE.test(String(b.mark)) ? b.mark : null;
     return service.act(b.key, b.action, { keep, by: who(req), note, mark });
   }));

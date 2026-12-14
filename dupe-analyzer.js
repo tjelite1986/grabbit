@@ -138,6 +138,7 @@ class Analyzer {
     this.dirty = this.storedDirty();
     this.onGrouped = null; // called after new groups are saved
     this.actionRunning = null; // () -> whether a duplicate action is running
+    this.scanRunning = null; // () -> whether a file scan is walking or hashing
     this.lastGroupStats = { photo: null, video: null };
     this.embedder = null;
     this.historyId = null;
@@ -380,8 +381,11 @@ class Analyzer {
       const vecs = new Map();
       if (kind === 'photo' && this.enabled().ai) for (const e of this.dx.embeddings(c.model, ai.versionOf(c.model))) vecs.set(e.sha256, e.vec);
       // Cleared before the work: a change while it runs marks it dirty again.
-      // The stored flag stays until the new groups are saved.
-      this.dirty[kind] = false;
+      // The stored flag stays until the new groups are saved. While a scan
+      // runs, a moved file is gone from its old place and not yet read at the
+      // new one, so these groups may miss it: they are made again afterwards.
+      if (this.scanRunning && this.scanRunning()) this.markDirty(kind);
+      else this.dirty[kind] = false;
       const opts = { decisions, progress: job, between };
       const r = kind === 'photo'
         ? await groupPhotosAsync(feats, vecs, { ...opts, mode: c.mode === 'custom' ? 'balanced' : c.mode, threshold: ai.thresholdFor(c.model, c.sensitivity) })

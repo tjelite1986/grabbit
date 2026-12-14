@@ -124,6 +124,21 @@ test('reviews are keyed on content signatures, so regrouping never drops a decis
   assert.equal(dx.review(sig), undefined);
 });
 
+test('a reopened group is kept apart from the schema version, so an older build still opens the file', (t) => {
+  const { s, dx } = setup(t);
+  const sig = dupeStore.signatureOf('photo', ['a', 'b']);
+  dx.setReview(sig, 'photo', 'ignored', {}, 7);
+  dx.reopen(sig, 8);
+  assert.equal(dx.review(sig), undefined);
+  assert.deepEqual({ ...dx.reviewsFor('photo').get(sig) }, { signature: sig, at: 8, decision: 'open' });
+  dx.setReview(sig, 'photo', 'ignored', {}, 9);
+  assert.equal(dx.reviewsFor('photo').get(sig).decision, 'ignored');
+  dx.reopen(sig, 10);
+  assert.equal(dx.dropReview(sig), 1);
+  assert.equal(dx.reviewsFor('photo').size, 0);
+  assert.equal(s.raw.pragma('dx.user_version', { simple: true }), 3);
+});
+
 test('replaceGroups replaces one engine\'s groups only, and a partial match has its own signature', (t) => {
   const { dx } = setup(t);
   dx.replaceGroups('video', [{ match: 'reencoded', score: 0.8, members: [{ sha256: 'v1' }, { sha256: 'v2' }] }], 1);

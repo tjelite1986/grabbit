@@ -184,6 +184,12 @@ function attach(db, file) {
     })();
   }
 
+  // Groups the owner opened again although a decision about a larger group
+  // covers them. Outside MIGRATIONS on purpose: an older build refuses a newer
+  // schema version but ignores a table it does not know, so a rollback stays an
+  // image swap.
+  db.exec('CREATE TABLE IF NOT EXISTS dx.reopened (signature TEXT PRIMARY KEY, at INTEGER NOT NULL)');
+
   const q = {
     feature: db.prepare('SELECT * FROM dx.features WHERE sha256 = ?'),
     putFeature: db.prepare(`INSERT INTO dx.features (sha256, kind, fversion, width, height, duration, fps, vcodec, acodec, bitrate,
@@ -208,6 +214,8 @@ function attach(db, file) {
       ON CONFLICT (signature) DO UPDATE SET decision = excluded.decision, keep = excluded.keep, note = excluded.note,
         by = excluded.by, at = excluded.at`),
     dropReview: db.prepare('DELETE FROM dx.reviews WHERE signature = ?'),
+    reopen: db.prepare('INSERT INTO dx.reopened (signature, at) VALUES (?, ?) ON CONFLICT (signature) DO UPDATE SET at = excluded.at'),
+    dropReopened: db.prepare('DELETE FROM dx.reopened WHERE signature = ?'),
   };
 
   const api = {
@@ -355,15 +363,23 @@ function attach(db, file) {
       return n;
     },
     review: (sig) => q.review.get(String(sig)),
+    // A reopened group is a row with the decision 'open'. A review wins over
+    // it: only an older build leaves both, and then the review is the newer.
     reviewsFor(prefix) {
       const out = new Map();
+      for (const r of db.prepare('SELECT * FROM dx.reopened WHERE signature LIKE ?').all(`${prefix}:%`)) out.set(r.signature, { ...r, decision: 'open' });
       for (const r of db.prepare('SELECT * FROM dx.reviews WHERE signature LIKE ?').all(`${prefix}:%`)) out.set(r.signature, r);
       return out;
     },
     setReview(sig, kind, decision, { keep = null, note = null, by = null } = {}, now = Date.now()) {
       q.putReview.run(String(sig), kind, decision, keep ? JSON.stringify(keep) : null, note ? String(note).slice(0, 500) : null, by, now);
+      q.dropReopened.run(String(sig));
     },
-    dropReview: (sig) => q.dropReview.run(String(sig)).changes,
+    dropReview: (sig) => q.dropReview.run(String(sig)).changes + q.dropReopened.run(String(sig)).changes,
+    reopen(sig, now = Date.now()) {
+      q.dropReview.run(String(sig));
+      q.reopen.run(String(sig), now);
+    },
 
     // --- trash ------------------------------------------------------------------
     trashMeta: (id) => db.prepare('SELECT * FROM dx.trash_meta WHERE trash_id = ?').get(Number(id)),

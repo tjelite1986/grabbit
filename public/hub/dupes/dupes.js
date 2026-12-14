@@ -29,7 +29,7 @@
     const live = (g) => g === generation;
     let pollTimer = null;
     let adultMode = 'hide'; // per visit only: never stored
-    const selected = new Map(); // group key -> its mark (null for identical files)
+    const selected = new Map(); // group key -> its mark: what the owner saw
 
     const PATHS = {
       overview: 'M4 13h6V4H4zM14 20h6v-9h-6zM4 20h6v-3H4zM14 7h6V4h-6z',
