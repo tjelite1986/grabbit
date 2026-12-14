@@ -50,10 +50,10 @@ function setup(t) {
     return { sha: sha(name), id: row.id, file };
   };
   const an = make();
-  // Ticks every 10 s of fake time for `ms`, then lets a started job finish.
+  // Ticks every 10 s of fake time for `ms`; a started job finishes before the
+  // next tick, so a run that should not repeat gets every chance to.
   const quiet = async (a, ms) => {
-    for (let x = 0; x <= ms; x += 10_000) { a.regrouper.tick(); world.t += 10_000; }
-    await settle(a);
+    for (let x = 0; x <= ms; x += 10_000) { a.regrouper.tick(); await settle(a); world.t += 10_000; }
   };
   const state = () => JSON.parse(s.setting(STATE_KEY) || '{}');
   return { dir, s, dx, root, world, make, an, photo, quiet, state };
@@ -218,6 +218,7 @@ test('cancel in the middle of comparing stops before anything is saved', async (
   g.between = async (job) => { if (job.step === 'comparing') g.cancel('photo'); return between(job); };
   await assert.rejects(an.regroup('photo'), /cancelled/);
   assert.equal(saved, 0);
+  assert.equal(an.dirty.photo, false, 'a run nobody needed leaves no need behind');
 });
 
 test('a failed run, and one that took the server down, are retried after an hour', async (t) => {
