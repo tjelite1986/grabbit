@@ -1410,14 +1410,22 @@ const ownerSession = (req) => SESSIONS.verify(parseCookies(req.headers.cookie)[A
 const isAuthed = (req) => !!ownerSession(req);
 
 // The internal token is a download contract, not an admin session: co-hosted
-// apps call the synchronous save endpoints and nothing else (CLAUDE.md,
-// "Contracts with callers"). Everything else -- the job system, history,
-// config, the gateways -- is the owner's, so a leaked token can queue saves
-// to the destinations the contract already allowed, and no more. Phone apps
+// apps call the synchronous save endpoints, plus the three lookups TikShortis'
+// own grab page needs before a save (site list, link preview, profile listing),
+// and nothing else (CLAUDE.md, "Contracts with callers"). Everything else --
+// the job system, history, config, the gateways -- is the owner's, so a leaked
+// token can look up links and queue saves to the destinations the contract
+// already allowed, and no more. Phone apps
 // never present this token: they sign in with a password (shared or their
 // own GDA client password) or a GDA bearer token, and a request through the
 // reverse proxy cannot be internal at all (X-Forwarded-Host is set).
-const INTERNAL_PATHS = new Set(['/api/download', '/api/download-all']);
+const INTERNAL_PATHS = new Set([
+  '/api/download',
+  '/api/download-all',
+  '/api/sites',
+  '/api/resolve',
+  '/api/profile',
+]);
 function isInternalPath(req) {
   return req.method === 'GET' && INTERNAL_PATHS.has(req.path.toLowerCase());
 }

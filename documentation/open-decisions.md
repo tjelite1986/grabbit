@@ -42,7 +42,8 @@ plain-fetch list, so a new extractor cannot reintroduce it unreviewed.
 
 Closed by the owner's decision: `route=smart` is owner web UI only. The
 internal token is limited to the synchronous download contract
-(`GET /api/download`, `GET /api/download-all`) at the gate, so it cannot
+(`GET /api/download`, `GET /api/download-all`, and the lookups `GET /api/sites`,
+`GET /api/resolve` and `GET /api/profile`) at the gate, so it cannot
 reach `/api/jobs/start` at all, and the opt-in check in `startJobFromQuery()`
 also refuses `who.kind === 'internal'` outright, so the rule holds even if
 the gate changes. Pinned by `test/guard-http.test.js`.

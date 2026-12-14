@@ -37,7 +37,7 @@ Provided by the image (see `Dockerfile`):
 - yt-dlp, installed as `yt-dlp[default]` **unpinned**: the version is whatever
   pip resolves at build time, and the pip layer is cached. Reproduce a site
   failure with a current yt-dlp before changing extractor code.
-- gallery-dl and curl_cffi, installed unconditionally, plus mutagen.
+- gallery-dl, curl_cffi and mutagen, pinned in the `Dockerfile`.
 - ffmpeg and ffprobe, and Python 3.
 
 Outside Docker (`documentation/installation.md`) the tools are installed by

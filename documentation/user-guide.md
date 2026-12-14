@@ -848,7 +848,8 @@ as internal only when it sends
 `GRABBIT_INTERNAL_TOKEN` in an `X-Grabbit-Token` header *and* carries no
 `X-Forwarded-Host` — leave the token unset and there is no bypass at all.
 The internal principal reaches only the synchronous download contract
-(`GET /api/download`, `GET /api/download-all`); the job system, history and
+(`GET /api/download`, `GET /api/download-all`, and the lookups `GET /api/sites`,
+`GET /api/resolve` and `GET /api/profile`); the job system, history and
 the rest of the API are the owner's.
 A request through a reverse proxy counts as external only because the proxy
 sets `X-Forwarded-Host`; Traefik, nginx and Caddy as configured in the

@@ -119,12 +119,25 @@ test('internal principal: recognised only by the exact secret, never by a missin
     }
   });
 
+  await t.test('the lookups TikShortis makes before a save are admitted', async () => {
+    const headers = { 'X-Grabbit-Token': INTERNAL_TOKEN };
+    const sites = await s.call('/api/sites', { headers });
+    assert.equal(sites.status, 200, sites.text);
+    assert.ok(Array.isArray(sites.body.sites));
+    for (const p of ['/api/resolve?url=notaurl', '/api/profile?url=notaurl']) {
+      const r = await s.call(p, { headers });
+      assert.equal(r.status, 400, `${p}: ${r.text}`);
+      assert.deepEqual(r.body, { ok: false, error: 'Invalid URL' }, p);
+    }
+  });
+
   await t.test('the internal token reaches nothing beyond the download contract', async () => {
     const denied = [
       ['GET', '/api/history'],
       ['GET', '/api/config'],
       ['GET', '/api/health'],
-      ['GET', '/api/resolve?url=https%3A%2F%2Fexample.com%2Fx'],
+      ['POST', '/api/resolve?url=notaurl'],
+      ['GET', '/api/search?q=x'],
       ['GET', '/api/v1/whoami'],
       ['GET', '/api/jobs'],
       ['POST', '/api/download?url=notaurl'],

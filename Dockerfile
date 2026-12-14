@@ -5,14 +5,15 @@ FROM node:22-slim
 # yt-dlp (generic video fallback) needs python3 + ffmpeg for merging; the
 # [default] extra bundles yt-dlp-ejs (YouTube JS challenge solver scripts);
 # gallery-dl powers image-gallery extractors (e.g. imagefap); mutagen is
-# Pinned to the versions verified in production: an unpinned pip resolve makes
-# every rebuild a silent upgrade (stale yt-dlp is debugging step 1, but a
-# surprise one is worse). Bump deliberately, one at a time.
 # yt-dlp's tag writer for embedding cover art into opus/ogg audio.
+# yt-dlp is deliberately unpinned: sites change under it, and a weekly job
+# rebuilds this image without cache when PyPI has a newer release. A pin would
+# make that job rebuild every week and never upgrade. The rest is pinned to the
+# versions verified in production; bump those deliberately, one at a time.
 RUN apt-get update \
   && apt-get install -y --no-install-recommends python3 python3-pip ffmpeg ca-certificates \
   && pip3 install --no-cache-dir --break-system-packages \
-      "yt-dlp[default]==2026.12.06" "curl_cffi==0.17.1" "gallery-dl==1.32.22" "mutagen==1.48.1" \
+      "yt-dlp[default]" "curl_cffi==0.17.1" "gallery-dl==1.32.22" "mutagen==1.48.1" \
   && rm -rf /var/lib/apt/lists/*
 
 # Only deno is enabled as a JS runtime by default; point yt-dlp at node for
