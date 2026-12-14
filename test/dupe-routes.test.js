@@ -524,4 +524,6 @@ test('regroup starts in the background and answers at once; cancel needs a runni
   on.photo = false;
   assert.equal((await s.post('/analysis', { action: 'regroup' })).status, 409);
   assert.deepEqual(calls, []);
+  assert.deepEqual((await s.get('/regroup')).body, { ...ok, enabled: { photo: false, video: false } });
+  assert.equal((await (await mount(t)).get('/regroup')).status, 409, 'no analysis on this server');
 });

@@ -219,6 +219,11 @@ function createRouter({ service, scanner, analyzer, models, trash, actorOf, kind
     console.log(`dupes: scan ${a} by ${who(req)}`);
     return { scan: scanner[map[a]]() };
   }));
+  // Progress of a regroup, for the Photos and Videos tabs. Cheap: polled.
+  r.get('/regroup', wrap(() => {
+    if (!analyzer) throw new DupeError('The analysis is not available on this server', 409);
+    return { regroup: analyzer.regrouper.status(), enabled: analyzer.enabled() };
+  }));
   r.post('/analysis', wrap((req) => {
     if (!analyzer) throw new DupeError('The analysis is not available on this server', 409);
     const body = req.body || {};

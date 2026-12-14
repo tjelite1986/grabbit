@@ -50,12 +50,12 @@ these concepts (see `START-HERE.md`).
 
 ## Duplicate Manager
 
-Files `dupe-*.js` (service, scan, store, analyzer, trash, adapters, routes,
+Files `dupe-*.js` (service, scan, store, analyzer, regroup, trash, adapters, routes,
 media, photo, video, phash, ai, classify, group, quality), UI in
 `public/hub/dupes/`. Tests: `dupe-adapters.test.js`, `dupe-ai.test.js`,
 `dupe-analyzer.test.js`, `dupe-classify.test.js`, `dupe-group.test.js`,
 `dupe-media.test.js`, `dupe-phash.test.js`, `dupe-photo.test.js`,
-`dupe-quality.test.js`, `dupe-routes.test.js`, `dupe-scan.test.js`,
+`dupe-quality.test.js`, `dupe-regroup.test.js`, `dupe-routes.test.js`, `dupe-scan.test.js`,
 `dupe-service.test.js`, `dupe-store.test.js`, `dupe-trash.test.js`,
 `dupe-video.test.js` and `meta-dupes-e2e.test.js`.
 Data: `dupes.db`, `dupe-trash/`, `dupe-thumbs/`, `models/`.

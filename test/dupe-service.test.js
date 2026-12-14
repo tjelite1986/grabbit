@@ -2791,3 +2791,58 @@ test('a regroup while a removing action asks the app stops that action', async (
   await assert.rejects(svc.act(shown.key, 'keep_selected', { keep: [shown.members[0].id], mark: shown.mark }), (e) => e.code === 'group_changed');
   assert.deepEqual(snapshot(own), files);
 });
+
+// --- decisions when a regroup changes the files of a group -------------------------
+
+const photoGroup = (svc) => svc.list({ tab: 'photos', status: 'all' }).items[0];
+
+test('a decision follows a group that lost a file, and reopen takes it back', async (t) => {
+  for (const [action, status] of [['keep', 'reviewed'], ['ignore', 'ignored'], ['mark_known', 'reviewed']]) {
+    const { dx, svc, put } = await changedGroup(t);
+    put('a', 'b', 'x');
+    let g = photoGroup(svc);
+    await svc.act(g.key, action, { mark: g.mark });
+    put('a', 'b');
+    g = photoGroup(svc);
+    assert.equal(g.status, status, action);
+    assert.equal(g.earlier, null);
+    await svc.act(g.key, 'reopen', { mark: g.mark });
+    g = photoGroup(svc);
+    assert.equal(g.status, 'open', `${action}: reopened`);
+    assert.equal(dx.reviewsFor('photo').size, 0);
+  }
+});
+
+test('a group with a new file opens again and says it was judged before', async (t) => {
+  const { svc, put } = await changedGroup(t);
+  let g = photoGroup(svc);
+  await svc.act(g.key, 'ignore', { mark: g.mark });
+  put('a', 'b', 'x');
+  g = photoGroup(svc);
+  assert.equal(g.status, 'open');
+  assert.equal(g.earlier.decision, 'ignored');
+  assert.equal(g.earlier.added, 1);
+  put('a', 'b', 'x', 'y');
+  assert.equal(photoGroup(svc).earlier.added, 2);
+  // One shared file says nothing about the others.
+  put('a', 'x');
+  g = photoGroup(svc);
+  assert.equal(g.status, 'open');
+  assert.equal(g.earlier, null);
+  put('a', 'b');
+  assert.equal(photoGroup(svc).status, 'ignored', 'the judged group itself');
+});
+
+test('removing one copy does not judge the copies that stay', async (t) => {
+  const { svc, dx, put } = await changedGroup(t);
+  put('a', 'b', 'x');
+  let g = photoGroup(svc);
+  const keep = g.members.slice(0, 2).map((m) => m.id);
+  const out = await svc.act(g.key, 'keep_selected', { keep, mark: g.mark });
+  assert.equal(out.done.length, 1);
+  assert.equal(dx.reviewsFor('photo').size, 1);
+  g = photoGroup(svc);
+  assert.equal(g.files, 2);
+  assert.equal(g.status, 'open');
+  assert.equal(g.earlier, null);
+});

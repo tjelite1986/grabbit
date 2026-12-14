@@ -85,6 +85,46 @@ const sha256File = (file) => new Promise((resolve, reject) => {
   fs.createReadStream(file).on('error', reject).on('data', (c) => h.update(c)).on('end', () => resolve(h.digest('hex')));
 });
 
+// What a removing action leaves as a note. The copies that stayed were not
+// judged against each other, so this review is for that exact group only.
+const REMOVED_NOTE = 'Copies removed';
+
+// Reviews of one kind, for finding the ones about the same files after a
+// regroup changed which files are in a group.
+class ReviewIndex {
+  constructor(reviews) {
+    this.by = new Map(); // "prefix:sha" -> reviews naming it
+    for (const r of reviews.values()) {
+      if (r.note === REMOVED_NOTE) continue;
+      const cut = r.signature.indexOf(':');
+      const prefix = r.signature.slice(0, cut);
+      const rv = { ...r, shas: new Set(r.signature.slice(cut + 1).split(',')) };
+      for (const sha of rv.shas) {
+        const k = `${prefix}:${sha}`;
+        if (!this.by.has(k)) this.by.set(k, []);
+        this.by.get(k).push(rv);
+      }
+    }
+  }
+
+  // Reviews of a group that held all of these files, newest first: a group
+  // that only lost files is still the judged one.
+  covering(prefix, shas) {
+    return (this.by.get(`${prefix}:${shas[0]}`) || [])
+      .filter((r) => shas.every((x) => r.shas.has(x)))
+      .sort((a, b) => b.at - a.at);
+  }
+
+  // The review that shares the most files (two or more) with a group that
+  // also has files nobody judged: { decision, at, added }, or null.
+  earlier(prefix, shas) {
+    const found = new Map(); // review -> how many of the files it names
+    for (const x of shas) for (const r of this.by.get(`${prefix}:${x}`) || []) found.set(r, (found.get(r) || 0) + 1);
+    const [top] = [...found].map(([r, n]) => ({ r, n })).filter((x) => x.n >= 2).sort((a, b) => b.n - a.n || b.r.at - a.r.at);
+    return top ? { decision: top.r.decision, at: top.r.at, added: shas.length - top.n } : null;
+  }
+}
+
 class DupeService {
   constructor(o) {
     this.store = o.store;
@@ -1367,6 +1407,7 @@ class DupeService {
         bySha.get(f.sha256).push(f);
       }
       const revs = new Map([...this.dx.reviewsFor(kind), ...this.dx.reviewsFor(`${kind}-partial`)]);
+      const index = new ReviewIndex(revs);
       for (const g of sims) {
         const members = [];
         for (const sm of g.members) {
@@ -1394,11 +1435,13 @@ class DupeService {
         }
         if (members.length < 2) continue;
         const plan = this.planSimilar(members, g.match);
-        const sig = signatureOf(g.match === 'partial' ? `${kind}-partial` : kind, members.map((m) => m.sha256));
-        const rv = revs.get(sig);
+        const prefix = g.match === 'partial' ? `${kind}-partial` : kind;
+        const shas = members.map((m) => m.sha256);
+        const sig = signatureOf(prefix, shas);
+        const rv = revs.get(sig) || index.covering(prefix, shas)[0];
         groups.push(this.groupView({
           key: `${kind}:${g.id}`, tab, match: g.match, score: g.score, members, plan, explain: g.explain,
-          status: rv ? rv.decision : 'open', signature: sig,
+          status: rv ? rv.decision : 'open', signature: sig, earlier: rv ? null : index.earlier(prefix, shas),
         }));
       }
     }
@@ -1438,6 +1481,7 @@ class DupeService {
       recommendation: g.plan.recommendation,
       explain: g.explain || null,
       signature: g.signature || null,
+      earlier: g.earlier || null,
       mark: g.signature ? markOf(g.signature) : null,
       members,
     };
@@ -1625,6 +1669,11 @@ class DupeService {
         return { ok: true, status: 'ignored' };
       case 'reopen':
         this.dx.dropReview(sig);
+        // A decision that followed along from a larger group goes too.
+        if (g.match !== 'exact') {
+          const prefix = sig.slice(0, sig.indexOf(':'));
+          for (const r of new ReviewIndex(this.dx.reviewsFor(prefix)).covering(prefix, g.members.map((m) => m.sha256))) this.dx.dropReview(r.signature);
+        }
         if (g.match === 'exact') this.store.unackGroup(g.members[0].sha256);
         else this.dx.undecidePairs(g.members.map((m) => m.sha256));
         this.invalidate();
@@ -1705,7 +1754,7 @@ class DupeService {
         out.refused.push({ id: m.id, name: m.name, error: e.message, fix: e.fix || null });
       }
     }
-    if (out.done.length) this.dx.setReview(g.match === 'exact' ? signatureOf('exact', [g.members[0].sha256]) : g.signature, g.key.split(':')[0], 'reviewed', { keep: [keepId], by });
+    if (out.done.length) this.dx.setReview(g.match === 'exact' ? signatureOf('exact', [g.members[0].sha256]) : g.signature, g.key.split(':')[0], 'reviewed', { keep: [keepId], by, note: REMOVED_NOTE });
     for (const r of out.refused) this.log(`${action} refused for ${r.name}: ${r.error}${r.fix ? ` (${r.fix})` : ''}`);
     this.log(`${action} on ${g.key} by ${by || 'owner'}: ${out.done.length} done, ${out.refused.length} refused`);
     return out;
