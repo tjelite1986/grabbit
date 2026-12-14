@@ -193,7 +193,6 @@ test('scan and analysis report a missing engine as 409 and validate the action',
   const engine = () => {
     const e = {};
     for (const n of ['start', 'pause', 'stop', 'rescan']) e[n] = () => { calls.push(n); return { state: n }; };
-    e.regroup = (k) => k;
     return e;
   };
   const s2 = await mount(t, { scanner: engine(), analyzer: engine() });
@@ -494,4 +493,35 @@ test('a group action and a batch carry the mark of the group the page showed', a
   const [a, b] = s.service.calls.filter((c) => c.name === 'batch').map((c) => c.args[0].marks);
   assert.deepEqual([...a], [['photo:7', mark]]);
   assert.deepEqual([...b], [], 'a page that sends no marks is refused by the service, not trusted');
+});
+
+test('regroup starts in the background and answers at once; cancel needs a running one', async (t) => {
+  quiet(t);
+  const calls = [];
+  let running = 1;
+  const on = { photo: true, video: true };
+  const analyzer = {
+    enabled: () => on,
+    regrouper: {
+      request: (kind, o) => { calls.push([kind, o.allowEmpty]); return { finished: new Promise(() => {}) }; },
+      cancel: (kind) => { calls.push(['cancel', kind]); const n = running; running = 0; return n; },
+      status: () => ({ photo: {}, video: {} }),
+    },
+  };
+  const s = await mount(t, { analyzer });
+  const ok = { ok: true, regroup: { photo: {}, video: {} } };
+  assert.deepEqual((await s.post('/analysis', { action: 'regroup' })).body, ok);
+  assert.deepEqual((await s.post('/analysis', { action: 'regroup', kind: 'video', allowEmpty: true })).body, ok);
+  assert.deepEqual(calls.splice(0), [['photo', false], ['video', false], ['video', true]]);
+  for (const kind of ['both', null, 1, ['video']]) assert.equal((await s.post('/analysis', { action: 'regroup', kind })).status, 400);
+  assert.deepEqual((await s.post('/analysis', { action: 'regroup_cancel' })).body, ok);
+  assert.equal((await s.post('/analysis', { action: 'regroup_cancel', kind: 'photo' })).status, 409);
+  calls.length = 0;
+  on.video = false;
+  assert.equal((await s.post('/analysis', { action: 'regroup', kind: 'video' })).status, 409);
+  assert.equal((await s.post('/analysis', { action: 'regroup' })).status, 200);
+  assert.deepEqual(calls.splice(0), [['photo', false]], 'only what is switched on');
+  on.photo = false;
+  assert.equal((await s.post('/analysis', { action: 'regroup' })).status, 409);
+  assert.deepEqual(calls, []);
 });

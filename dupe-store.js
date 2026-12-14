@@ -298,6 +298,8 @@ function attach(db, file) {
       })();
       return groups.length;
     },
+    // How many groups are saved for a kind, and the run that saved them.
+    groupRun: (kind) => db.prepare('SELECT COUNT(*) AS n, MAX(run) AS run FROM dx.sim_groups WHERE kind = ?').get(kind),
     simGroups(kind) {
       return db.prepare('SELECT * FROM dx.sim_groups WHERE kind = ? ORDER BY score DESC, id').all(kind)
         .map((g) => ({ ...g, members: JSON.parse(g.members), explain: g.explain ? JSON.parse(g.explain) : null }));

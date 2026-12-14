@@ -219,14 +219,30 @@ function createRouter({ service, scanner, analyzer, models, trash, actorOf, kind
     console.log(`dupes: scan ${a} by ${who(req)}`);
     return { scan: scanner[map[a]]() };
   }));
-  r.post('/analysis', wrap(async (req) => {
+  r.post('/analysis', wrap((req) => {
     if (!analyzer) throw new DupeError('The analysis is not available on this server', 409);
-    const a = (req.body || {}).action;
+    const body = req.body || {};
+    const a = body.action;
+    if (body.kind !== undefined && body.kind !== 'photo' && body.kind !== 'video') throw new DupeError('kind must be photo or video');
+    const kinds = body.kind ? [body.kind] : ['photo', 'video'].filter((k) => a !== 'regroup' || analyzer.enabled()[k]);
     if (a === 'regroup') {
-      return { photo: await analyzer.regroup('photo'), video: await analyzer.regroup('video') };
+      if (!kinds.length) throw new DupeError('Similar photos and videos are switched off', 409);
+      // Runs in the background; progress shows in the overview.
+      for (const k of kinds) {
+        if (!analyzer.enabled()[k]) throw new DupeError(`Similar ${k}s are switched off`, 409);
+      }
+      console.log(`dupes: regroup ${kinds.join(' and ')} by ${who(req)}`);
+      for (const k of kinds) analyzer.regrouper.request(k, { by: who(req), allowEmpty: body.allowEmpty === true });
+      return { regroup: analyzer.regrouper.status() };
+    }
+    if (a === 'regroup_cancel') {
+      const n = kinds.reduce((sum, k) => sum + analyzer.regrouper.cancel(k), 0);
+      if (!n) throw new DupeError('No regroup is running', 409);
+      console.log(`dupes: regroup cancelled by ${who(req)}`);
+      return { regroup: analyzer.regrouper.status() };
     }
     const map = { start: 'start', resume: 'start', pause: 'pause', stop: 'stop' };
-    if (typeof a !== 'string' || !Object.hasOwn(map, a)) throw new DupeError('action must be start, pause, resume, stop or regroup');
+    if (typeof a !== 'string' || !Object.hasOwn(map, a)) throw new DupeError('action must be start, pause, resume, stop, regroup or regroup_cancel');
     console.log(`dupes: analysis ${a} by ${who(req)}`);
     service.invalidate();
     return { analysis: analyzer[map[a]]() };

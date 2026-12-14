@@ -325,7 +325,8 @@ test('the background loop analyses everything, survives bad files and stops on r
   assert.ok(media.calls.filter((c) => c.fn === 'readImage').every((c) => c.rgb === false), 'no RGB crop without a model');
   assert.deepEqual(dx.embeddingCounts(), []);
   assert.equal(fs.readdirSync(modelDir).length, 0, 'nothing was downloaded');
-  assert.equal(dx.simGroups('photo').length, 1, 'regrouped when the queue ran dry');
+  assert.equal(dx.simGroups('photo').length, 0, 'the loop leaves grouping to the quiet-time run');
+  assert.equal(an.dirty.photo, true);
   const hist = dx.history();
   assert.equal(hist[0].engine, 'analysis');
   assert.equal(hist[0].outcome, 'up to date');
@@ -458,6 +459,7 @@ test('real media: the loop groups a resized picture with its source and records 
   assert.equal(an.lastError, null);
   assert.ok(dx.feature(bad).error, 'the corrupt picture has an error');
   assert.equal(dx.feature(o).width, 480);
+  await an.regroup('photo');
   const groups = dx.simGroups('photo');
   assert.equal(groups.length, 1);
   assert.deepEqual(groups[0].members.map((m) => m.sha256).sort(), [o, r].sort());

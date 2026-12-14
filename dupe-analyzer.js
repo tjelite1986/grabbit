@@ -18,6 +18,7 @@ const { hashFrame } = require('./dupe-phash');
 const { classify } = require('./dupe-classify');
 const ai = require('./dupe-ai');
 const { groupPhotosAsync } = require('./dupe-photo');
+const { Regrouper } = require('./dupe-regroup');
 const { groupVideosAsync, packFrames, packProbes, PROBE_AT } = require('./dupe-video');
 
 const STATE_KEY = 'dupes.analyze.state';
@@ -117,7 +118,7 @@ function safePath(root, rel) {
 
 class Analyzer {
   // opts: store (item store), dx (dupe store), rootOf(path) -> root candidate,
-  // models (ModelManager), log, now
+  // models (ModelManager), log, now, regroup (options of the Regrouper)
   constructor(opts) {
     this.store = opts.store;
     this.dx = opts.dx;
@@ -136,17 +137,21 @@ class Analyzer {
     // forget a regroup that had not run (or not finished).
     this.dirty = this.storedDirty();
     this.onGrouped = null; // called after new groups are saved
-    this.lastGroupAt = { photo: 0, video: 0 };
+    this.actionRunning = null; // () -> whether a duplicate action is running
     this.lastGroupStats = { photo: null, video: null };
     this.embedder = null;
     this.historyId = null;
+    this.regrouper = new Regrouper(this, opts.regroup);
   }
 
   get state() { return this.store.setting(STATE_KEY) || 'stopped'; }
   cfg() { return readCfg(this.store); }
   running() { return this.state === 'running'; }
 
-  boot() { if (this.state === 'running') this.start(); }
+  boot() {
+    if (this.state === 'running') this.start();
+    this.regrouper.start();
+  }
 
   start() {
     this.store.setSetting(STATE_KEY, 'running');
@@ -223,8 +228,8 @@ class Analyzer {
           continue;
         }
       }
-      // 3. Regroup what changed, then wait for more work.
-      await this.regroupIfDirty(true);
+      // 3. Wait for more work. What changed is regrouped in the background
+      // once the server is quiet (dupe-regroup.js).
       if (this.historyId) {
         // A pass that found nothing to do is not history.
         if (processed) this.dx.historyEnd(this.historyId, { files: processed, outcome: 'up to date' }, this.now());
@@ -237,7 +242,6 @@ class Analyzer {
       for (let i = 0; i < 60 && this.running(); i++) await sleep(1000);
       if (this.running() && this.nextFeatureWork(true)) this.historyId = this.dx.historyStart('analysis', this.now());
     }
-    await this.regroupIfDirty(true).catch(() => {});
     if (this.historyId) {
       this.dx.historyEnd(this.historyId, { files: processed, outcome: this.state }, this.now());
       this.historyId = null;
@@ -248,7 +252,6 @@ class Analyzer {
     const c = this.cfg();
     if (c.pauseMs) await sleep(c.pauseMs);
     else await new Promise((r) => setImmediate(r));
-    await this.regroupIfDirty(false);
   }
 
   // The next content to analyse. Pulled from the database 50 at a time;
@@ -359,58 +362,62 @@ class Analyzer {
     }
   }
 
-  // Regroups an engine whose features changed: at once when `force`, else at
-  // most every 10 minutes while the queue is busy.
-  async regroupIfDirty(force) {
-    for (const kind of ['photo', 'video']) {
-      if (!this.dirty[kind]) continue;
-      if (!force && this.now() - this.lastGroupAt[kind] < 10 * 60 * 1000) continue;
-      await this.regroup(kind);
-    }
-  }
+  // Groups one kind now and waits for the result. See dupe-regroup.js for the
+  // queue, the automatic runs and the status.
+  regroup(kind, opts) { return this.regrouper.request(kind, opts).finished; }
 
-  // Photo grouping hands the event loop back while it works; the previous
-  // groups stay in place until the new ones replace them. One regroup per
-  // kind at a time: a second call waits for the running one.
-  regroup(kind) {
-    this.grouping = this.grouping || {};
-    if (this.grouping[kind]) return this.grouping[kind];
-    const run = this.regroupNow(kind)
-      .catch((e) => { this.markDirty(kind); throw e; })
-      .finally(() => { this.grouping[kind] = null; });
-    this.grouping[kind] = run;
-    return run;
-  }
-
-  async regroupNow(kind) {
+  // The work itself, called by the queue only. `job` carries the progress and
+  // allowEmpty; `between` runs between slices and throws to cancel. Grouping
+  // hands the event loop back while it works; the previous groups stay in
+  // place until the new ones replace them.
+  async regroupNow(kind, job = {}, between = null) {
     const c = this.cfg();
     const t0 = this.now();
-    this.phase = `grouping ${kind}s`;
-    const decisions = this.dx.allDecisions();
-    let r;
-    if (kind === 'photo') {
-      const feats = this.dx.featureRows('image');
-      const en = this.enabled();
+    const wasDirty = this.dirty[kind];
+    try {
+      const decisions = this.dx.allDecisions();
+      const feats = this.dx.featureRows(kind === 'photo' ? 'image' : 'video');
       const vecs = new Map();
-      if (en.ai) for (const e of this.dx.embeddings(c.model, ai.versionOf(c.model))) vecs.set(e.sha256, e.vec);
+      if (kind === 'photo' && this.enabled().ai) for (const e of this.dx.embeddings(c.model, ai.versionOf(c.model))) vecs.set(e.sha256, e.vec);
       // Cleared before the work: a change while it runs marks it dirty again.
       // The stored flag stays until the new groups are saved.
       this.dirty[kind] = false;
-      r = await groupPhotosAsync(feats, vecs, { mode: c.mode === 'custom' ? 'balanced' : c.mode, threshold: ai.thresholdFor(c.model, c.sensitivity), decisions });
-    } else {
-      const feats = this.dx.featureRows('video');
-      // Cleared before the work, as for photos: a change while it runs marks it dirty again.
-      this.dirty[kind] = false;
-      r = await groupVideosAsync(feats, { decisions });
+      const opts = { decisions, progress: job, between };
+      const r = kind === 'photo'
+        ? await groupPhotosAsync(feats, vecs, { ...opts, mode: c.mode === 'custom' ? 'balanced' : c.mode, threshold: ai.thresholdFor(c.model, c.sensitivity) })
+        : await groupVideosAsync(feats, opts);
+      if (between) await between();
+      // Nothing found where groups should still exist is more likely a fault
+      // than an answer: keep the old ones and let the owner decide.
+      const before = r.groups.length || job.allowEmpty ? 0 : this.expectedGroups(kind, feats, decisions);
+      if (before) {
+        if (!this.dirty[kind]) this.storeDirty(kind, false);
+        return { empty: true, before, groups: 0 };
+      }
+      job.step = 'saving';
+      const run = this.now();
+      this.dx.replaceGroups(kind, r.groups, run);
+      if (!this.dirty[kind]) this.storeDirty(kind, false);
+      if (this.onGrouped) this.onGrouped(kind);
+      // A capped candidate set means some similar pairs were not compared.
+      if (r.capped) this.log(`${kind} grouping compared only the first ${r.candidates} candidate pairs (memory limit); some similar copies may be missing`);
+      this.lastGroupStats[kind] = { groups: r.groups.length, compared: r.compared, candidates: r.candidates, capped: !!r.capped, ms: this.now() - t0, at: this.now(), run };
+      return this.lastGroupStats[kind];
+    } catch (e) {
+      // A cancelled run leaves the need as it was; a failed one is tried again.
+      if (!e.cancelled || wasDirty) this.markDirty(kind);
+      throw e;
     }
-    this.dx.replaceGroups(kind, r.groups, this.now());
-    if (!this.dirty[kind]) this.storeDirty(kind, false);
-    if (this.onGrouped) this.onGrouped(kind);
-    this.lastGroupAt[kind] = this.now();
-    // A capped candidate set means some similar pairs were not compared.
-    if (r.capped) this.log(`${kind} grouping compared only the first ${r.candidates} candidate pairs (memory limit); some similar copies may be missing`);
-    this.lastGroupStats[kind] = { groups: r.groups.length, compared: r.compared, candidates: r.candidates, capped: !!r.capped, ms: this.now() - t0, at: this.now() };
-    return this.lastGroupStats[kind];
+  }
+
+  // How many saved groups should be found again: at least two of the files
+  // are still here and the owner has not told them apart.
+  expectedGroups(kind, feats, decisions) {
+    const here = new Set(feats.map((f) => f.sha256));
+    return this.dx.simGroups(kind).filter((g) => {
+      const left = g.members.map((m) => m.sha256).filter((x) => here.has(x)).sort();
+      return left.some((a, i) => left.slice(i + 1).some((b) => !decisions.has(`${a}|${b}`)));
+    }).length;
   }
 
   markDirty(kind) {
@@ -461,6 +468,7 @@ class Analyzer {
       msPerEmbedding: avg('ai'),
       done: this.done,
       grouping: this.lastGroupStats,
+      regroup: this.regrouper.status(),
     };
   }
 }

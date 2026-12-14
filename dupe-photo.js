@@ -66,7 +66,7 @@ function groupPhotos(features, embeddings = new Map(), opts = {}) {
 
 // The same, handing the event loop back while it works (the analyzer's path).
 function groupPhotosAsync(features, embeddings = new Map(), opts = {}) {
-  return runAsync(groupPhotosGen(features, embeddings, opts));
+  return runAsync(groupPhotosGen(features, embeddings, opts), { between: opts.between });
 }
 
 function* groupPhotosGen(features, embeddings = new Map(), opts = {}) {
@@ -91,9 +91,12 @@ function* groupPhotosGen(features, embeddings = new Map(), opts = {}) {
   }
 
   const links = new Map();
+  const progress = opts.progress || {};
+  Object.assign(progress, { step: 'comparing', done: 0, total: cand.size });
   let n = 0;
   for (const p of cand) {
-    if (++n % 512 === 0) yield;
+    progress.done = ++n;
+    if (n % 512 === 0) yield;
     const [i, j] = p.split('|').map(Number);
     const a = items[i];
     const b = items[j];

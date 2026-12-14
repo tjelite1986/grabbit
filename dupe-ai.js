@@ -245,13 +245,14 @@ function runSync(gen) {
     if (r.done) return r.value;
   }
 }
-async function runAsync(gen, { sliceMs = 20 } = {}) {
+async function runAsync(gen, { sliceMs = 20, between = null } = {}) {
   let t = Date.now();
   for (;;) {
     const r = gen.next();
     if (r.done) return r.value;
     if (Date.now() - t >= sliceMs) {
       await new Promise((resolve) => setImmediate(resolve));
+      if (between) await between();
       t = Date.now();
     }
   }

@@ -101,7 +101,10 @@ class DupeService {
     this.now = o.now || Date.now;
     this.cache = null;
     // New groups show at once, not when the cached list runs out.
-    if (this.analyzer) this.analyzer.onGrouped = () => this.invalidate();
+    if (this.analyzer) {
+      this.analyzer.onGrouped = () => this.invalidate();
+      this.analyzer.actionRunning = () => Boolean(this.busy);
+    }
     // What a mixed-audience app (egram) reported for its copies:
     // "root\0rel" -> { aud: 'general' | 'adult', ino, mtime, at }. An answer
     // holds for AUD_TTL_MS only: a post's audience can change in the app

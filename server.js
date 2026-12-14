@@ -4171,7 +4171,17 @@ const DUPE_MODELS = new DupeModels({ dir: path.join(DATA_DIR, 'models') });
 let DUPE_ANALYZER = null;
 let DUPE_SERVICE = null;
 if (DUPE_DX) {
-  DUPE_ANALYZER = new DupeAnalyzer({ store: ITEM_STORE, dx: DUPE_DX, rootOf: dupeRootOf, models: DUPE_MODELS });
+  DUPE_ANALYZER = new DupeAnalyzer({
+    store: ITEM_STORE, dx: DUPE_DX, rootOf: dupeRootOf, models: DUPE_MODELS,
+    // What an automatic regroup waits for, and a running one makes room for.
+    regroup: {
+      activity: () => {
+        if (activeJobs || pendingJobs.length || directDownloads) return 'downloads are running';
+        if (DUPE_SCANNER && ['walking', 'hashing'].includes(DUPE_SCANNER.phase)) return 'the file scan is running';
+        return null;
+      },
+    },
+  });
   const dedupeToken = readDedupeToken(process.env.GRABBIT_DEDUPE_TOKEN_FILE);
   const adapters = new Map();
   const tikUrl = (() => { try { return process.env.TIKSHORTIS_API_URL ? new URL(process.env.TIKSHORTIS_API_URL).origin : null; } catch { return null; } })();
@@ -8440,6 +8450,14 @@ app.post('/api/history/delete', (req, res) => {
 //   web=1 saves a web-optimized .web.mp4 (lands ready; the transcoder skips it).
 //   quality=720|1080|... caps the download resolution (yt-dlp sites only).
 //   audio=1 extracts audio (afmt=m4a|mp3|opus); streamed (elite) or saved (server).
+// Downloads that run inside their request instead of as a job.
+let directDownloads = 0;
+app.use(['/api/download', '/api/download-all'], (req, res, next) => {
+  directDownloads++;
+  res.once('close', () => { directDownloads--; });
+  next();
+});
+
 app.get('/api/download', async (req, res) => {
   const url = req.query.url;
   const dest = parseDest(req.query.dest);
