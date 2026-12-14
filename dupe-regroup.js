@@ -215,7 +215,9 @@ class Regrouper {
     if (this.quietSince == null) this.quietSince = this.now();
     if (this.now() - this.quietSince < QUIET_MS) return undefined;
     idle();
-    for (const k of due) this.request(k, { auto: true });
+    // One at a time: the other kind waits for a quiet moment of its own, since
+    // the server may be busy or the analysis paused when this run is done.
+    this.request(due[0], { auto: true });
     return undefined;
   }
 

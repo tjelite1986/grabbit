@@ -8483,14 +8483,18 @@ app.post('/api/history/delete', (req, res) => {
 //   quality=720|1080|... caps the download resolution (yt-dlp sites only).
 //   audio=1 extracts audio (afmt=m4a|mp3|opus); streamed (elite) or saved (server).
 // Downloads that run inside their request instead of as a job.
+// Counted until the handler is done: the work goes on after the caller left.
 let directDownloads = 0;
-app.use(['/api/download', '/api/download-all'], (req, res, next) => {
+const countDownload = (handler) => async (req, res) => {
   directDownloads++;
-  res.once('close', () => { directDownloads--; });
-  next();
-});
+  try {
+    return await handler(req, res);
+  } finally {
+    directDownloads--;
+  }
+};
 
-app.get('/api/download', async (req, res) => {
+app.get('/api/download', countDownload(async (req, res) => {
   const url = req.query.url;
   const dest = parseDest(req.query.dest);
   if (isAudioLibraryDest(dest)) {
@@ -8657,7 +8661,7 @@ app.get('/api/download', async (req, res) => {
   } finally {
     for (const f of cleanup) fs.rm(f, { force: true }, () => {});
   }
-});
+}));
 
 // GET /api/profile?url=... -> list every clip on a profile (for a preview).
 app.get('/api/profile', async (req, res) => {
@@ -8746,7 +8750,7 @@ async function enrichProfileItem(job) {
 // GET /api/download-all?url=...&channel=main|18plus
 // Streams Server-Sent Events with per-clip progress while saving each clip into
 // the channel's _import folder (skipping clips already in elite-v2).
-app.get('/api/download-all', async (req, res) => {
+app.get('/api/download-all', countDownload(async (req, res) => {
   const url = req.query.url;
   const dest = parseImportDest(req.query.dest);
   const channel = CHANNELS[req.query.channel] || 'main';
@@ -8871,7 +8875,7 @@ app.get('/api/download-all', async (req, res) => {
   }
   send({ type: 'done', saved, skipped, failed });
   res.end();
-});
+}));
 
 // ---------------------------------------------------------------------------
 // Background download jobs. The public web UI runs single downloads as

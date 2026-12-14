@@ -92,6 +92,19 @@ test('a failed lookup rejects with its own error and gives its slot back', async
   assert.equal(await gate.run({}, () => 'ok'), 'ok');
 });
 
+test('work a failed lookup left running is stopped', async () => {
+  // As an extractor that awaits Promise.all and fails in one of the two calls.
+  const gate = createLookupGate();
+  let left = null;
+  await assert.rejects(gate.run({}, () => {
+    left = scopeSignal();
+    return Promise.all([new Promise(() => {}), Promise.reject(new Error('probe failed'))]);
+  }), /probe failed/);
+  await tick();
+  assert.equal(left.aborted, true);
+  assert.equal(gate.stats().active, 0);
+});
+
 test('the time limit answers the caller, but the slot waits for the work', async () => {
   const gate = createLookupGate({ maxActive: 1, maxInternalActive: 1, internalTimeoutMs: 40, ownerTimeoutMs: 5_000 });
   const slow = held();
@@ -156,21 +169,24 @@ test('runBounded: an aborted scope kills the child and starts no new one', async
 
 test('safeFetch: an aborted scope ends a running request and the page loop after it', async (t) => {
   let hits = 0;
+  let onHang = () => {};
   const srv = http.createServer((req, res) => {
     hits++;
-    if (req.url === '/ok') res.end('ok'); // anything else never answers
+    if (req.url === '/ok') res.end('ok');
+    else onHang(); // never answered
   });
   await new Promise((r) => srv.listen(0, '127.0.0.1', r));
   t.after(() => { srv.closeAllConnections(); srv.close(); });
   const base = `http://127.0.0.1:${srv.address().port}`;
   const ctrl = new AbortController();
   await runInScope(ctrl.signal, async () => {
-    setTimeout(() => ctrl.abort(new Error('gone')), 100);
+    onHang = () => ctrl.abort(new Error('gone'));
     // The caller's own timeout signal is combined with the scope, not replaced.
     await assert.rejects(safeFetch(`${base}/hang`, { signal: AbortSignal.timeout(15_000) }), /gone/);
     await assert.rejects(safeFetch(`${base}/ok`), /gone/);
   });
   assert.equal(hits, 1);
+  onHang = () => {};
   await runInScope(new AbortController().signal, () =>
     assert.rejects(safeFetch(`${base}/hang`, { signal: AbortSignal.timeout(100) }), { name: 'TimeoutError' }));
   assert.equal(await (await safeFetch(`${base}/ok`)).text(), 'ok');
@@ -226,19 +242,21 @@ test('HTTP: a flood of internal lookups starts two processes, and hanging up sto
   const save = new AbortController();
   fetch(`${s.base}/api/download?device=0&channel=main&url=${encodeURIComponent('http://127.0.0.1:9/save')}`, { headers: s.internal, signal: save.signal }).catch(() => {});
   await until(() => alive().length === 4, 'the /api/download process');
+  fetch(`${s.base}/api/download-all?channel=main&url=${encodeURIComponent('http://127.0.0.1:9/save-all')}`, { headers: s.internal, signal: save.signal }).catch(() => {});
+  await until(() => alive().length === 5, 'the /api/download-all process');
   save.abort();
 
   flood.forEach((f) => f.hangUp());
   owner.hangUp();
   await Promise.all([...flood, owner].map((f) => f.done));
-  // Only the save survives its caller, as it did before; the queued lookups
+  // Only the saves survive their caller, as they did before; the queued lookups
   // never became processes.
-  await until(() => alive().length === 1, 'the lookups to stop');
-  assert.equal(started().length, 4);
+  await until(() => alive().length === 2, 'the lookups to stop');
+  assert.equal(started().length, 5);
 
   // The gate is usable again.
   const after = open('profile', s.internal);
-  await until(() => alive().length === 2, 'a lookup after the flood');
+  await until(() => alive().length === 3, 'a lookup after the flood');
   after.hangUp();
-  await until(() => alive().length === 1, 'it to stop');
+  await until(() => alive().length === 2, 'it to stop');
 });

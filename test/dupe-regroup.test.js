@@ -80,7 +80,9 @@ test('a kind without a version mark is grouped once, and not again after a resta
   await quiet(an, QUIET_MS - 20_000);
   assert.deepEqual(runs, [], 'not before five quiet minutes');
   await quiet(an, 30_000);
-  assert.deepEqual(runs, ['photo', 'video']);
+  assert.deepEqual(runs, ['photo']);
+  await quiet(an, QUIET_MS + 20_000);
+  assert.deepEqual(runs, ['photo', 'video'], 'the other kind after a quiet time of its own');
   assert.equal(dx.simGroups('photo').length, 1);
   assert.equal(state().photo.version, GROUP_VERSION.photo);
   await quiet(an, 2 * QUIET_MS);
@@ -161,7 +163,22 @@ test('every reason to wait blocks on its own and starts the five minutes over', 
   await quiet(an, QUIET_MS - 30_000);
   assert.deepEqual(runs, [], 'the quiet time started over');
   await quiet(an, MIN);
-  assert.equal(runs.length, 2);
+  assert.equal(runs.length, 1);
+});
+
+test('what changes during an automatic run holds back the next kind', async (t) => {
+  const { an, s, quiet } = setup(t);
+  const runs = counted(an);
+  const real = an.regroupNow;
+  an.regroupNow = (kind, ...rest) => {
+    if (kind === 'photo') s.setSetting(ANALYZE_KEY, 'paused');
+    return real(kind, ...rest);
+  };
+  await quiet(an, 3 * QUIET_MS);
+  assert.deepEqual(runs, ['photo'], 'paused while the photos were grouped');
+  s.setSetting(ANALYZE_KEY, 'running');
+  await quiet(an, QUIET_MS + MIN);
+  assert.deepEqual(runs, ['photo', 'video']);
 });
 
 test('the button does not wait for a quiet moment, and a switched-off engine is never run by itself', async (t) => {
@@ -209,14 +226,23 @@ test('a cancelled run keeps the old groups and is not restarted for a day', asyn
 
 test('cancel in the middle of comparing stops before anything is saved', async (t) => {
   const { an, dx, photo } = setup(t);
-  photo('a', A); photo('b', A);
+  // More pairs than one slice of comparisons, so there is a middle to stop in.
+  for (let i = 0; i < 60; i++) photo(`p${i}`, A);
   let saved = 0;
   const save = dx.replaceGroups;
   dx.replaceGroups = (...a) => { saved++; return save(...a); };
   const g = an.regrouper;
   const between = g.between.bind(g);
-  g.between = async (job) => { if (job.step === 'comparing') g.cancel('photo'); return between(job); };
+  // A slice ends by the clock; this one makes every checkpoint the end of one.
+  let clock = Date.now();
+  t.mock.method(Date, 'now', () => (clock += 25));
+  let at = null;
+  g.between = async (job) => {
+    if (!at && job.step === 'comparing' && job.done > 0) { at = { done: job.done, total: job.total }; g.cancel('photo'); }
+    return between(job);
+  };
   await assert.rejects(an.regroup('photo'), /cancelled/);
+  assert.ok(at && at.done < at.total, `stopped at ${JSON.stringify(at)}`);
   assert.equal(saved, 0);
   assert.equal(an.dirty.photo, false, 'a run nobody needed leaves no need behind');
 });
