@@ -47,6 +47,10 @@ class DupeError extends Error {
 const TABS = ['identical', 'photos', 'videos', 'cache'];
 const SORTS = ['space', 'similarity', 'size', 'newest', 'oldest', 'type'];
 const MAX_BATCH_GROUPS = 2000;
+// A short fingerprint of the files in a similar group. The page sends it with
+// an action, so the action reaches the group the owner saw and no other. The
+// full signature grows with the group, and a batch names up to 2000 of them.
+const markOf = (signature) => crypto.createHash('sha256').update(signature).digest('hex').slice(0, 16);
 // The trash reason for an app copy no post used, held by the app on request.
 const APP_HOLD_REASON = 'Held in the app (no post used it)';
 // The trash reason for a post the app soft-deleted at Grabbit's request.
@@ -96,6 +100,8 @@ class DupeService {
     this.log = o.log || ((m) => console.log(`dupes: ${m}`));
     this.now = o.now || Date.now;
     this.cache = null;
+    // New groups show at once, not when the cached list runs out.
+    if (this.analyzer) this.analyzer.onGrouped = () => this.invalidate();
     // What a mixed-audience app (egram) reported for its copies:
     // "root\0rel" -> { aud: 'general' | 'adult', ino, mtime, at }. An answer
     // holds for AUD_TTL_MS only: a post's audience can change in the app
@@ -1429,6 +1435,7 @@ class DupeService {
       recommendation: g.plan.recommendation,
       explain: g.explain || null,
       signature: g.signature || null,
+      mark: g.signature ? markOf(g.signature) : null,
       members,
     };
   }
@@ -1514,6 +1521,19 @@ class DupeService {
     return g;
   }
 
+  // Refuses an action on a similar group that is not the one the page showed.
+  // An exact group's key is its content, so it needs no mark. `mark` undefined
+  // is a call from inside Grabbit; null is a page that sent none.
+  checkMark(key, g, mark) {
+    if (mark === undefined || String(key).startsWith('exact:')) return;
+    if (!g || g.mark !== mark) throw Object.assign(new DupeError('This group has changed. Refresh the list.', 409), { code: 'group_changed' });
+  }
+
+  findMarked(key, mark) {
+    this.checkMark(key, this.build().groups.find((x) => x.key === String(key)), mark);
+    return this.findGroup(key);
+  }
+
   // --- overview -----------------------------------------------------------------
   overview() {
     const b = this.build();
@@ -1573,8 +1593,9 @@ class DupeService {
   // --- actions on one group -----------------------------------------------------
   // action: keep | keep_both | keep_selected | trash_extras | mark_known |
   //         ignore | reopen | merge | hold | delete
-  async act(key, action, { keep = [], by = null, note = null } = {}) {
-    const g = this.findGroup(key);
+  // mark: see checkMark.
+  async act(key, action, { keep = [], by = null, note = null, mark = undefined } = {}) {
+    const g = this.findMarked(key, mark);
     const kind = g.key.split(':')[0];
     const sig = g.match === 'exact' ? signatureOf('exact', [g.members[0].sha256]) : g.signature;
     switch (action) {
@@ -1611,7 +1632,8 @@ class DupeService {
       case 'delete': {
         // The plan must rest on what the app says now about these copies.
         await this.refreshAppRefs({ members: g.members.filter((m) => this.refsAdapter(m.root)) });
-        const fresh = this.findGroup(key);
+        // It must also still be the same group: a regroup may have run meanwhile.
+        const fresh = this.findMarked(key, g.mark);
         return this.exclusive(`${action} ${fresh.key}`, () => this.applyGroup(fresh, action, { keep, by }));
       }
       case 'trash_extras':
@@ -2013,7 +2035,8 @@ class DupeService {
 
   // --- batch ----------------------------------------------------------------------
   // action: trash_extras | mark_reviewed | ignore | keep_both
-  async batch({ keys = [], filter = null, action, dryRun = true, by = null, expect = null }) {
+  // marks: group key -> mark, for the similar groups in `keys` (see checkMark).
+  async batch({ keys = [], marks = undefined, filter = null, action, dryRun = true, by = null, expect = null }) {
     if (!['trash_extras', 'mark_reviewed', 'ignore', 'keep_both'].includes(action)) throw new DupeError('Unknown batch action');
     // Copies move to the trash only from groups the owner picked one by one
     // and only after confirming the count the summary showed: a filter can
@@ -2025,6 +2048,8 @@ class DupeService {
     let list = filter ? this.matchingKeys(filter) : [...new Set(keys.map(String))];
     if (list.length > MAX_BATCH_GROUPS) throw new DupeError(`At most ${MAX_BATCH_GROUPS} groups at once`);
     const all = new Map(this.build().groups.map((g) => [g.key, g]));
+    // One changed group refuses the whole batch, before anything is done.
+    if (marks !== undefined && !filter) for (const k of list) this.checkMark(k, all.get(k), marks.get(k) ?? null);
     const groups = list.map((k) => all.get(k)).filter(Boolean);
     const summary = { groups: groups.length, files: 0, bytes: 0, apps: new Set(), blocked: [], similarSkipped: 0, otherActions: 0 };
     for (const g of groups) {
@@ -2052,7 +2077,7 @@ class DupeService {
       }
     }
     const pub = { ...summary, apps: [...summary.apps], blocked: summary.blocked.slice(0, 50), blockedTotal: summary.blocked.length };
-    if (dryRun) return { dryRun: true, ...pub, ...(filter ? { keys: groups.map((g) => g.key) } : {}) };
+    if (dryRun) return { dryRun: true, ...pub, ...(filter ? { keys: groups.map((g) => g.key), marks: Object.fromEntries(groups.filter((g) => g.mark).map((g) => [g.key, g.mark])) } : {}) };
     if (action === 'trash_extras' && Number(expect.files) !== pub.files) {
       throw new DupeError('The selection changed since the summary; review it again', 409);
     }

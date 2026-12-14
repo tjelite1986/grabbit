@@ -481,3 +481,17 @@ test('trash delete forwards confirmNear only as the explicit boolean true, and e
   const empty = s.service.calls.find((c) => c.name === 'trashEmpty');
   assert.equal(empty.args.length, 2, 'emptying the trash never carries a near confirmation');
 });
+
+test('a group action and a batch carry the mark of the group the page showed', async (t) => {
+  const s = await mount(t);
+  const mark = 'ab'.repeat(8);
+  for (const [sent, want] of [[mark, mark], [undefined, null], ['', null], ['../x', null], [[mark, mark], null], [{}, null]]) {
+    await s.post('/groups/action', { key: 'photo:7', action: 'ignore', mark: sent });
+    assert.equal(s.service.calls.filter((c) => c.name === 'act').at(-1).args[2].mark, want, JSON.stringify(sent));
+  }
+  await s.post('/batch', { keys: ['photo:7', 'video:8'], marks: { 'photo:7': mark, 'video:8': 'bad', nope: mark }, action: 'ignore' });
+  await s.post('/batch', { keys: ['photo:7'], action: 'ignore' });
+  const [a, b] = s.service.calls.filter((c) => c.name === 'batch').map((c) => c.args[0].marks);
+  assert.deepEqual([...a], [['photo:7', mark]]);
+  assert.deepEqual([...b], [], 'a page that sends no marks is refused by the service, not trusted');
+});

@@ -29,7 +29,7 @@
     const live = (g) => g === generation;
     let pollTimer = null;
     let adultMode = 'hide'; // per visit only: never stored
-    const selected = new Set();
+    const selected = new Map(); // group key -> its mark (null for identical files)
 
     const PATHS = {
       overview: 'M4 13h6V4H4zM14 20h6v-9h-6zM4 20h6v-3H4zM14 7h6V4h-6z',
@@ -434,25 +434,26 @@
 
       const batchBar = h('div', { class: 'dm-batch', hidden: true });
       const updateBatch = () => {
-        const n = [...selected].filter((k) => k.startsWith(tab === 'photos' ? 'photo:' : tab === 'videos' ? 'video:' : 'exact:')).length;
+        const n = [...selected.keys()].filter((k) => k.startsWith(tab === 'photos' ? 'photo:' : tab === 'videos' ? 'video:' : 'exact:')).length;
         batchBar.hidden = !n;
         const count = batchBar.querySelector('.dm-batch-n');
         if (count) count.textContent = `${num(n)} selected`;
       };
-      const keysHere = () => [...selected].filter((k) => k.startsWith(tab === 'photos' ? 'photo:' : tab === 'videos' ? 'video:' : 'exact:'));
+      const keysHere = () => [...selected.keys()].filter((k) => k.startsWith(tab === 'photos' ? 'photo:' : tab === 'videos' ? 'video:' : 'exact:'));
       // Selects every group the filter matches (not only this page). Moving
       // copies still goes through "Move selected to Trash" and its summary.
       async function selectMatching() {
         try {
           const s = await post('batch', { filter: { ...q, limit: undefined, offset: undefined }, action: 'mark_reviewed', dryRun: true });
-          (s.keys || []).forEach((k) => selected.add(k));
+          (s.keys || []).forEach((k) => selected.set(k, (s.marks || {})[k] || null));
           list.querySelectorAll('.dm-gsel').forEach((c) => { c.checked = selected.has(c.value); });
           updateBatch();
           toast(`${num((s.keys || []).length)} groups selected`);
         } catch (e) { toast(e.message); }
       }
       async function runBatch(action) {
-        const payload = { keys: keysHere(), action };
+        const keys = keysHere();
+        const payload = { keys, marks: Object.fromEntries(keys.filter((k) => selected.get(k)).map((k) => [k, selected.get(k)])), action };
         try {
           const s = await post('batch', { ...payload, dryRun: true });
           const lines = [
@@ -475,7 +476,11 @@
           toast(action === 'trash_extras' ? `${num(out.done)} copies moved to the trash${out.refused && out.refused.length ? `; ${num(out.refused.length)} refused` : ''}.` : `${num(out.done)} groups updated.`);
           selected.clear();
           viewGroups(body, generation, tab, r);
-        } catch (e) { toast(e.message); }
+        } catch (e) {
+          toast(e.message);
+          // The selection names groups that are no longer the ones shown.
+          if (e.code === 'group_changed') { selected.clear(); viewGroups(body, generation, tab, r); }
+        }
         return null;
       }
       fill(batchBar,
@@ -485,9 +490,9 @@
         h('button', { class: 'btn small ghost', type: 'button', onclick: () => { selected.clear(); list.querySelectorAll('.dm-gsel').forEach((c) => { c.checked = false; }); updateBatch(); } }, 'Clear'));
 
       const selectBar = h('div', { class: 'dm-selectbar' },
-        h('button', { class: 'btn small ghost', type: 'button', onclick: () => { d.items.forEach((g) => selected.add(g.key)); list.querySelectorAll('.dm-gsel').forEach((c) => { c.checked = true; }); updateBatch(); } }, 'Select all visible'),
+        h('button', { class: 'btn small ghost', type: 'button', onclick: () => { d.items.forEach((g) => selected.set(g.key, g.mark)); list.querySelectorAll('.dm-gsel').forEach((c) => { c.checked = true; }); updateBatch(); } }, 'Select all visible'),
         tab === 'identical' || tab === 'cache' ? h('button', { class: 'btn small ghost', type: 'button', onclick: () => selectMatching() }, `Select all matching filter (${num(d.total)})`) : null,
-        tab === 'identical' || tab === 'cache' ? h('button', { class: 'btn small ghost', type: 'button', onclick: () => { d.items.filter((g) => g.deletable).forEach((g) => selected.add(g.key)); list.querySelectorAll('.dm-gsel').forEach((c) => { c.checked = selected.has(c.value); }); updateBatch(); } }, 'Select recommended extras') : null,
+        tab === 'identical' || tab === 'cache' ? h('button', { class: 'btn small ghost', type: 'button', onclick: () => { d.items.filter((g) => g.deletable).forEach((g) => selected.set(g.key, g.mark)); list.querySelectorAll('.dm-gsel').forEach((c) => { c.checked = selected.has(c.value); }); updateBatch(); } }, 'Select recommended extras') : null,
         h('span', { class: 'muted small' }, `${num(d.total)} groups`, d.reclaim ? `, ${bytes(d.reclaim)} reclaimable` : '', d.hiddenAdult ? ` - ${num(d.hiddenAdult)} 18+ hidden` : ''));
 
       const list = h('div', { class: `dm-groups dm-${f.view}` });
@@ -523,7 +528,7 @@
       const head = h('div', { class: 'dm-ghead' },
         h('label', { class: 'dm-gselwrap', title: 'Select this group' },
           h('input', { type: 'checkbox', class: 'dm-gsel', value: g.key, checked: selected.has(g.key) ? true : null, 'aria-label': 'Select this group',
-            onchange: (e) => { if (e.currentTarget.checked) selected.add(g.key); else selected.delete(g.key); ctx.updateBatch(); } })),
+            onchange: (e) => { if (e.currentTarget.checked) selected.set(g.key, g.mark); else selected.delete(g.key); ctx.updateBatch(); } })),
         h('div', { class: 'dm-gthumbs' }, g.members.slice(0, ctx.view === 'list' ? 2 : 4).map((m) => thumb(m, ctx.view === 'list' ? 'sm' : 'md', g.adult))),
         h('div', { class: 'dm-gmain' },
           h('div', { class: 'dm-gtitle' },
@@ -579,12 +584,15 @@
             }
             await busyBtn(btn, async () => {
               try {
-                const out = await post('groups/action', { key: g.key, action, keep: [...keep] });
+                const out = await post('groups/action', { key: g.key, mark: g.mark, action, keep: [...keep] });
                 if (out.done || out.refused) {
                   toast(`${num(out.done.length)} done${out.refused.length ? `, ${num(out.refused.length)} refused: ${out.refused[0].error}${out.refused[0].fix ? ` ${out.refused[0].fix}` : ''}` : ''}.`);
                 } else toast(`Marked ${STATUS_LABEL[out.status] || out.status}.`);
                 ctx.rerender();
-              } catch (err) { toast(err.message); }
+              } catch (err) {
+                toast(err.message);
+                if (err.code === 'group_changed') { selected.delete(g.key); ctx.rerender(); }
+              }
             });
           } }, label);
         const goers = () => g.members.filter((m) => !keep.has(m.id));

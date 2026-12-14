@@ -17,6 +17,7 @@ const { AdapterError } = require('./dupe-adapters');
 const { MODELS } = require('./dupe-ai');
 
 const KEY_RE = /^(exact:[0-9a-f]{64}|photo:[1-9][0-9]{0,12}|video:[1-9][0-9]{0,12})$/;
+const MARK_RE = /^[0-9a-f]{16}$/;
 const TRASH_ID_RE = /^[ga][1-9][0-9]{0,15}$/;
 const GROUP_ACTIONS = ['keep', 'keep_both', 'keep_selected', 'trash_extras', 'mark_known', 'ignore', 'reopen', 'merge', 'hold', 'delete'];
 
@@ -81,14 +82,18 @@ function createRouter({ service, scanner, analyzer, models, trash, actorOf, kind
     const none = b.keep == null || (Array.isArray(b.keep) && !b.keep.length && b.action !== 'keep_selected');
     const keep = none ? [] : idList(b.keep, /^[1-9][0-9]{0,15}$/, 500).map(Number);
     const note = b.note == null ? null : String(b.note).slice(0, 500);
-    return service.act(b.key, b.action, { keep, by: who(req), note });
+    // Without a valid mark a similar group is refused: the number alone does
+    // not say which files the page showed.
+    const mark = MARK_RE.test(String(b.mark)) ? b.mark : null;
+    return service.act(b.key, b.action, { keep, by: who(req), note, mark });
   }));
   r.post('/batch', wrap(async (req) => {
     const b = req.body || {};
     const keys = b.filter ? [] : idList(b.keys, KEY_RE);
+    const marks = new Map(Object.entries(b.marks && typeof b.marks === 'object' ? b.marks : {}).filter(([k, v]) => KEY_RE.test(k) && MARK_RE.test(String(v))));
     const filter = b.filter && typeof b.filter === 'object' ? listQuery(b.filter) : null;
     const expect = b.expect && typeof b.expect === 'object' ? { files: Number(b.expect.files) } : null;
-    return service.batch({ keys, filter, action: String(b.action), dryRun: b.dryRun !== false, by: who(req), expect });
+    return service.batch({ keys, marks, filter, action: String(b.action), dryRun: b.dryRun !== false, by: who(req), expect });
   }));
 
   // --- trash

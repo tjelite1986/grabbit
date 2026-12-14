@@ -21,6 +21,7 @@ const { groupPhotosAsync } = require('./dupe-photo');
 const { groupVideosAsync, packFrames, packProbes, PROBE_AT } = require('./dupe-video');
 
 const STATE_KEY = 'dupes.analyze.state';
+const DIRTY_KEY = 'dupes.regroup_needed';
 const CFG_KEY = 'dupes.cfg';
 // Bump when what a feature row holds changes; older rows are redone.
 const FVERSION = { image: 1, video: 1 };
@@ -131,7 +132,10 @@ class Analyzer {
     this.lastError = null;
     this.done = { image: 0, video: 0, embed: 0 };
     this.rate = [];
-    this.dirty = { photo: false, video: false };
+    // Kinds whose groups are out of date. Stored, so a restart does not
+    // forget a regroup that had not run (or not finished).
+    this.dirty = this.storedDirty();
+    this.onGrouped = null; // called after new groups are saved
     this.lastGroupAt = { photo: 0, video: 0 };
     this.lastGroupStats = { photo: null, video: null };
     this.embedder = null;
@@ -311,7 +315,7 @@ class Analyzer {
           }
         }
         this.done.image++;
-        this.dirty.photo = true;
+        this.markDirty('photo');
       } else {
         const frames = await this.media.readVideoFrames(file);
         const packed = packFrames(frames);
@@ -322,7 +326,7 @@ class Analyzer {
           sharpness: packed.sharpness, frames: packed.buf, probes, error: packed.count < 3 ? 'too few distinct frames' : null,
         }, this.now());
         this.done.video++;
-        this.dirty.video = true;
+        this.markDirty('video');
       }
       this.rate.push({ at: this.now(), kind: t.kind, ms: this.now() - t0 });
       if (this.rate.length > 50) this.rate.shift();
@@ -347,7 +351,7 @@ class Analyzer {
       const [v] = await emb.embed(img.rgb);
       this.dx.putEmbedding(sha, c.model, ai.versionOf(c.model), v, null, this.now());
       this.done.embed++;
-      this.dirty.photo = true;
+      this.markDirty('photo');
       this.rate.push({ at: this.now(), kind: 'ai', ms: this.now() - t0 });
       if (this.rate.length > 50) this.rate.shift();
     } catch (e) {
@@ -372,7 +376,7 @@ class Analyzer {
     this.grouping = this.grouping || {};
     if (this.grouping[kind]) return this.grouping[kind];
     const run = this.regroupNow(kind)
-      .catch((e) => { this.dirty[kind] = true; throw e; })
+      .catch((e) => { this.markDirty(kind); throw e; })
       .finally(() => { this.grouping[kind] = null; });
     this.grouping[kind] = run;
     return run;
@@ -390,6 +394,7 @@ class Analyzer {
       const vecs = new Map();
       if (en.ai) for (const e of this.dx.embeddings(c.model, ai.versionOf(c.model))) vecs.set(e.sha256, e.vec);
       // Cleared before the work: a change while it runs marks it dirty again.
+      // The stored flag stays until the new groups are saved.
       this.dirty[kind] = false;
       r = await groupPhotosAsync(feats, vecs, { mode: c.mode === 'custom' ? 'balanced' : c.mode, threshold: ai.thresholdFor(c.model, c.sensitivity), decisions });
     } else {
@@ -399,6 +404,8 @@ class Analyzer {
       r = await groupVideosAsync(feats, { decisions });
     }
     this.dx.replaceGroups(kind, r.groups, this.now());
+    if (!this.dirty[kind]) this.storeDirty(kind, false);
+    if (this.onGrouped) this.onGrouped(kind);
     this.lastGroupAt[kind] = this.now();
     // A capped candidate set means some similar pairs were not compared.
     if (r.capped) this.log(`${kind} grouping compared only the first ${r.candidates} candidate pairs (memory limit); some similar copies may be missing`);
@@ -406,7 +413,25 @@ class Analyzer {
     return this.lastGroupStats[kind];
   }
 
-  markDirty(kind) { if (kind) this.dirty[kind] = true; else { this.dirty.photo = true; this.dirty.video = true; } }
+  markDirty(kind) {
+    for (const k of kind ? [kind] : ['photo', 'video']) {
+      this.dirty[k] = true;
+      this.storeDirty(k, true);
+    }
+  }
+
+  storedDirty() {
+    let raw;
+    try { raw = JSON.parse(this.store.setting(DIRTY_KEY) || '{}') || {}; } catch { raw = {}; }
+    return { photo: raw.photo === true, video: raw.video === true };
+  }
+
+  // Written only when it changes: every analysed file marks its kind.
+  storeDirty(kind, on) {
+    const cur = this.storedDirty();
+    if (cur[kind] === on) return;
+    this.store.setSetting(DIRTY_KEY, JSON.stringify({ ...cur, [kind]: on }), this.now());
+  }
 
   status() {
     const counts = this.dx.featureCounts();
@@ -440,4 +465,4 @@ class Analyzer {
   }
 }
 
-module.exports = { Analyzer, readCfg, sanitizeCfg, DEFAULT_CFG, CFG_KEY, STATE_KEY, flags, safePath, FVERSION, RETENTION };
+module.exports = { Analyzer, readCfg, sanitizeCfg, DEFAULT_CFG, CFG_KEY, STATE_KEY, DIRTY_KEY, flags, safePath, FVERSION, RETENTION };

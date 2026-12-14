@@ -281,3 +281,53 @@ test('snapshotTo writes a consistent copy of dupes.db and leaves no .part behind
     copy.close();
   }
 });
+
+// --- group numbers across a regroup ----------------------------------------------
+
+const grp = (...shas) => ({ match: 'near', score: 0.9, members: shas.map((sha256) => ({ sha256 })) });
+const numbers = (dx, kind) => Object.fromEntries(dx.simGroups(kind).map((g) => [g.members.map((m) => m.sha256).join(''), g.id]));
+
+test('a regroup keeps the number of an unchanged group and never hands out a retired one', (t) => {
+  const { dx } = setup(t);
+  dx.replaceGroups('video', [grp('a', 'b'), grp('c', 'd')], 1);
+  const first = numbers(dx, 'video');
+  // a+b is gone, c+d is unchanged (listed in another order), x+y is new.
+  dx.replaceGroups('video', [grp('x', 'y'), grp('d', 'c')], 2);
+  const second = numbers(dx, 'video');
+  assert.equal(second.dc, first.cd);
+  assert.ok(![first.ab, first.cd].includes(second.xy), 'a new group gets a new number');
+  // The highest number retires, and then every group does.
+  dx.replaceGroups('video', [grp('c', 'd')], 3);
+  dx.replaceGroups('video', [], 4);
+  dx.replaceGroups('photo', [grp('p', 'q')], 5);
+  dx.replaceGroups('video', [grp('a', 'b')], 6);
+  const used = new Set([...Object.values(first), ...Object.values(second)]);
+  for (const id of [numbers(dx, 'photo').pq, numbers(dx, 'video').ab]) {
+    assert.ok(!used.has(id), `${id} was used before`);
+    used.add(id);
+  }
+});
+
+test('retired group numbers stay retired after a reopen, and an older database starts above its own', (t) => {
+  const { s, dx, itemsFile, dupesFile, close } = setup(t);
+  // Rows an older Grabbit wrote: no stored high-water mark.
+  s.raw.prepare(`INSERT INTO dx.sim_groups (id, kind, match, score, signature, members, run, at)
+    VALUES (41, 'photo', 'near', 1, 'photo:o,p', '[{"sha256":"o"},{"sha256":"p"}]', 1, 1)`).run();
+  dx.replaceGroups('photo', [grp('a', 'b')], 2);
+  assert.equal(numbers(dx, 'photo').ab, 42);
+  dx.replaceGroups('photo', [], 3);
+  close();
+  const s2 = itemStore.open(itemsFile);
+  t.after(() => s2.close());
+  const dx2 = dupeStore.attach(s2.raw, dupesFile);
+  dx2.replaceGroups('photo', [grp('e', 'f')], 4);
+  assert.equal(numbers(dx2, 'photo').ef, 43);
+});
+
+test('a failed replace leaves the old groups and their numbers', (t) => {
+  const { dx } = setup(t);
+  dx.replaceGroups('video', [grp('a', 'b')], 1);
+  const before = numbers(dx, 'video');
+  assert.throws(() => dx.replaceGroups('video', [grp('x', 'y'), { match: 'bogus', score: 1, members: [{ sha256: 'z' }] }], 2));
+  assert.deepEqual(numbers(dx, 'video'), before);
+});

@@ -163,6 +163,9 @@ const MIGRATIONS = [
 class DupeStoreError extends Error {}
 
 const pairKey = (x, y) => (x < y ? [x, y] : [y, x]);
+// The highest group number ever given out, in items.db's settings table: the
+// sim_groups table alone forgets a number once its row is gone.
+const GROUP_SEQ_KEY = 'dupes.group_seq';
 const signatureOf = (kind, shas) => `${kind}:${[...new Set(shas)].sort().join(',')}`;
 
 // Attaches dupes.db to the item store's connection and migrates it.
@@ -269,16 +272,28 @@ function attach(db, file) {
     embeddingCounts: () => db.prepare('SELECT model, version, COUNT(*) AS n, SUM(vec IS NOT NULL) AS ok FROM dx.embeddings GROUP BY model, version').all(),
 
     // --- similar groups ---------------------------------------------------------
-    // Replaces one engine's groups with a new run, in one transaction.
+    // Replaces one engine's groups with a new run, in one transaction. A
+    // group with the same members keeps its number, and a number whose group
+    // is gone is never given to another one: a page that was open during the
+    // run still names the group it shows, or none.
     replaceGroups(kind, groups, now = Date.now()) {
       const run = now;
       db.transaction(() => {
+        const ids = new Map(db.prepare('SELECT id, signature FROM dx.sim_groups WHERE kind = ?').all(kind).map((r) => [r.signature, r.id]));
+        const stored = db.prepare('SELECT value FROM main.settings WHERE name = ?').get(GROUP_SEQ_KEY);
+        // MAX(id) covers a database no run has numbered this way yet.
+        const before = Number(stored && stored.value) || 0;
+        let seq = Math.max(before, db.prepare('SELECT COALESCE(MAX(id), 0) AS n FROM dx.sim_groups').get().n);
         db.prepare('DELETE FROM dx.sim_groups WHERE kind = ?').run(kind);
-        const ins = db.prepare(`INSERT INTO dx.sim_groups (kind, match, score, signature, members, explain, run, at)
-          VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (signature) DO NOTHING`);
+        const ins = db.prepare(`INSERT INTO dx.sim_groups (id, kind, match, score, signature, members, explain, run, at)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (signature) DO NOTHING`);
         for (const g of groups) {
-          ins.run(kind, g.match, g.score, signatureOf(g.match === 'partial' ? `${kind}-partial` : kind, g.members.map((m) => m.sha256)),
-            JSON.stringify(g.members), JSON.stringify(g.explain || null), run, now);
+          const sig = signatureOf(g.match === 'partial' ? `${kind}-partial` : kind, g.members.map((m) => m.sha256));
+          ins.run(ids.get(sig) || ++seq, kind, g.match, g.score, sig, JSON.stringify(g.members), JSON.stringify(g.explain || null), run, now);
+        }
+        if (seq !== before) {
+          db.prepare(`INSERT INTO main.settings (name, value, updated_at) VALUES (?, ?, ?)
+            ON CONFLICT (name) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`).run(GROUP_SEQ_KEY, String(seq), now);
         }
       })();
       return groups.length;
