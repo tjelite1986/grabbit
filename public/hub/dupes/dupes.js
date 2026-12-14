@@ -199,14 +199,14 @@
       });
     }
 
-    function thumb(m, size = 'md') {
+    function thumb(m, size = 'md', groupAdult = false) {
       if (!m.preview) {
         return h('div', { class: `dm-thumb dm-thumb-${size} dm-thumb-hidden`, title: m.audience === 'adult' ? '18+ preview hidden' : 'No preview' },
           m.audience === 'adult' ? h('span', null, '18+') : ic(m.kind === 'video' ? 'video' : m.kind === 'image' ? 'photo' : 'identical', 22));
       }
       if (m.kind === 'audio') return h('div', { class: `dm-thumb dm-thumb-${size} dm-thumb-hidden` }, ic('identical', 22));
       return h('div', { class: `dm-thumb dm-thumb-${size}` },
-        h('img', { src: `${BASE}/thumb/${m.id}${m.audience === 'adult' ? '?adult=1' : ''}`, alt: '', loading: 'lazy', decoding: 'async', 'data-media-bg': '1', onerror: (e) => { e.currentTarget.replaceWith(ic(m.kind === 'video' ? 'video' : 'photo', 22)); } }),
+        h('img', { src: `${BASE}/thumb/${m.id}${m.audience === 'adult' || groupAdult ? '?adult=1' : ''}`, alt: '', loading: 'lazy', decoding: 'async', 'data-media-bg': '1', onerror: (e) => { e.currentTarget.replaceWith(ic(m.kind === 'video' ? 'video' : 'photo', 22)); } }),
         m.kind === 'video' ? h('span', { class: 'dm-thumb-badge' }, m.duration ? fmtDur(m.duration) : ic('play', 12)) : null);
     }
 
@@ -524,7 +524,7 @@
         h('label', { class: 'dm-gselwrap', title: 'Select this group' },
           h('input', { type: 'checkbox', class: 'dm-gsel', value: g.key, checked: selected.has(g.key) ? true : null, 'aria-label': 'Select this group',
             onchange: (e) => { if (e.currentTarget.checked) selected.add(g.key); else selected.delete(g.key); ctx.updateBatch(); } })),
-        h('div', { class: 'dm-gthumbs' }, g.members.slice(0, ctx.view === 'list' ? 2 : 4).map((m) => thumb(m, ctx.view === 'list' ? 'sm' : 'md'))),
+        h('div', { class: 'dm-gthumbs' }, g.members.slice(0, ctx.view === 'list' ? 2 : 4).map((m) => thumb(m, ctx.view === 'list' ? 'sm' : 'md', g.adult))),
         h('div', { class: 'dm-gmain' },
           h('div', { class: 'dm-gtitle' },
             h('span', { class: `dm-match dm-match-${g.match}`, title: MATCH_HELP[g.match] }, MATCH_LABEL[g.match]),
@@ -554,7 +554,7 @@
             onchange: (e) => { if (e.currentTarget.checked) keep.add(m.id); else keep.delete(m.id); } });
           return h('li', { class: `dm-member${m.recommended ? ' dm-rec' : ''}` },
             h('label', { class: 'dm-keep' }, box, h('span', null, 'Keep')),
-            thumb(m, 'md'),
+            thumb(m, 'md', g.adult),
             h('div', { class: 'dm-minfo' },
               h('div', null, m.recommended ? h('span', { class: 'dm-recbadge' }, ic('star', 12), 'Recommended') : null,
                 h('b', { class: 'dm-break' }, m.name)),
@@ -704,7 +704,7 @@
         videos.forEach((v) => { try { v.pause(); } catch {} });
         videos = [];
         fill(panes, pair.map((m) => {
-          const src = `/api/hub/dupes/file/${m.id}`;
+          const src = `/api/hub/dupes/file/${m.id}${g.adult || m.audience === 'adult' ? '?adult=1' : ''}`;
           let media;
           if (isVideo) {
             media = h('video', { src, preload: 'metadata', playsinline: true, muted: true });
@@ -931,20 +931,34 @@
       async function doDelete(ids) {
         const list = d.items.filter((t) => ids.includes(t.id));
         const sum = list.reduce((n, t) => n + t.bytes, 0);
-        const ok = await dialog('Delete permanently?', [h('p', null, `${plural(ids.length, 'file', 'files')} (${bytes(sum)}) will be deleted for good. This cannot be undone.`)], [{ label: 'Delete permanently', value: true, danger: true }]);
+        // A near duplicate rests on a different kept file: deleting it
+        // removes the last exact copy. That needs its own explicit
+        // confirmation here, and only this dialog sends confirmNear.
+        const near = list.filter((t) => t.near).length;
+        const lines = [h('p', null, `${plural(ids.length, 'file', 'files')} (${bytes(sum)}) will be deleted for good. This cannot be undone.`)];
+        if (near) {
+          lines.push(h('p', { class: 'dm-warn' }, `${plural(near, 'near-duplicate copy is', 'near-duplicate copies are')} included: the copy kept in its place is a different file, not the same bytes. Deleting ${near === 1 ? 'it' : 'them'} removes the last exact copy, and only the different kept file remains.`));
+        }
+        const ok = await dialog('Delete permanently?', lines, [{ label: 'Delete permanently', value: true, danger: true }]);
         if (!ok) return;
         try {
-          const out = await post('trash/delete', { ids });
+          const out = await post('trash/delete', near ? { ids, confirmNear: true } : { ids });
           toast(`${num(out.done)} deleted, ${bytes(out.bytes)} freed${out.refused.length ? `; ${num(out.refused.length)} refused: ${out.refused[0].error}` : ''}.`);
           viewTrash(body, generation, r);
         } catch (e) { toast(e.message); }
       }
       async function doEmpty() {
         const s = (await get('trash?limit=1')).summary;
-        const ok = await dialog('Empty the trash?', [
+        const lines = [
           h('p', null, h('b', null, plural(s.files, 'file', 'files')), ' - ', h('b', null, bytes(s.bytes)), ' will be deleted permanently.'),
           h('p', { class: 'muted small' }, 'This includes 18+ entries hidden in the list. App-held copies are deleted by their app. This cannot be undone.'),
-        ], [{ label: `Delete ${num(s.files)} files`, value: true, danger: true }]);
+        ];
+        // Emptying never deletes Grabbit's own near duplicates: those go
+        // only through a confirmed delete of their own.
+        if (s.nearFiles) {
+          lines.push(h('p', { class: 'dm-warn' }, `${plural(s.nearFiles, 'near-duplicate copy', 'near-duplicate copies')} in Grabbit's trash will not be deleted by emptying: the copy kept in its place is a different file, so a near duplicate is deleted only on its own, after its own confirmation.`));
+        }
+        const ok = await dialog('Empty the trash?', lines, [{ label: `Delete ${num(s.files)} files`, value: true, danger: true }]);
         if (!ok) return;
         try {
           const out = await post('trash/empty', { expect: { files: s.files, bytes: s.bytes, fingerprint: s.fingerprint } });
@@ -973,12 +987,12 @@
         fill(rowsBox, d.items.map((t) => h('li', { class: 'dm-trow' },
           h('input', { type: 'checkbox', class: 'dm-tsel', 'aria-label': `Select ${t.name}`, onchange: (e) => { if (e.currentTarget.checked) tsel.add(t.id); else tsel.delete(t.id); upd(); } }),
           t.preview && t.kind === 'image' && t.source === 'grabbit'
-            ? h('div', { class: 'dm-thumb dm-thumb-sm' }, h('img', { src: `${BASE}/trash/${t.id}/file`, alt: '', loading: 'lazy', 'data-media-bg': '1' }))
+            ? h('div', { class: 'dm-thumb dm-thumb-sm' }, h('img', { src: `${BASE}/trash/${t.id}/file${t.audience === 'adult' ? '?adult=1' : ''}`, alt: '', loading: 'lazy', 'data-media-bg': '1' }))
             : h('div', { class: 'dm-thumb dm-thumb-sm dm-thumb-hidden' }, t.audience === 'adult' && !t.preview ? h('span', null, '18+') : ic(t.kind === 'video' ? 'video' : t.kind === 'image' ? 'photo' : 'identical', 18)),
           h('div', { class: 'dm-minfo' },
             h('b', { class: 'dm-break' }, t.name),
             h('div', { class: 'muted small dm-break' }, `${t.app} - ${t.rootLabel}/${t.rel}`),
-            h('div', { class: 'small' }, `${bytes(t.bytes)} - removed ${date(t.at)}`, t.expiresAt ? ` - deleted ${date(t.expiresAt)}` : ' - kept until you empty it', ` - ${t.reason}`)),
+            h('div', { class: 'small' }, `${bytes(t.bytes)} - removed ${date(t.at)}`, t.expiresAt ? ` - deleted ${date(t.expiresAt)}` : t.near ? ' - never deleted automatically' : ' - kept until you empty it', ` - ${t.reason}`)),
           h('div', { class: 'dm-tact' },
             h('button', { class: 'btn small ghost', type: 'button', onclick: () => doRestore([t.id]) }, ic('restore', 14), ' Restore'),
             h('button', { class: 'btn small ghost danger', type: 'button', onclick: () => doDelete([t.id]) }, 'Delete')))));

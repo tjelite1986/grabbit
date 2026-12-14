@@ -20,9 +20,9 @@
 const path = require('path');
 const fs = require('fs');
 const crypto = require('crypto');
-const { classify, audienceOf, relatedRenditions } = require('./dupe-classify');
+const { classify, audienceOf, stricterAudience, relatedRenditions } = require('./dupe-classify');
 const quality = require('./dupe-quality');
-const { TrashError, replaceWith } = require('./dupe-trash');
+const { TrashError, replaceWith, isLocalNearTrash, credibleLinked } = require('./dupe-trash');
 const { AdapterError, noAdapterReason } = require('./dupe-adapters');
 const { signatureOf } = require('./dupe-store');
 const { hashFrame, hamming } = require('./dupe-phash');
@@ -125,7 +125,9 @@ class DupeService {
     const shorter = next.trashRetentionDays && (!before.trashRetentionDays || next.trashRetentionDays < before.trashRetentionDays);
     if (shorter && !confirmRetention) {
       const cut = this.now() - next.trashRetentionDays * 86400000;
-      const due = this.trashEntries().filter((t) => t.at < cut);
+      // Near entries are never deleted by the retention clock, so they are
+      // not part of what a shorter hold time would delete.
+      const due = this.trashEntries().filter((t) => !t.near && t.at < cut);
       const size = sizeText(due.reduce((n, t) => n + t.bytes, 0));
       throw new DupeError(`Keeping removed copies for ${next.trashRetentionDays} days deletes ${due.length} held ${due.length === 1 ? 'copy' : 'copies'} (${size}) within the hour. Confirm the shorter time to save it.`, 409);
     }
@@ -189,6 +191,14 @@ class DupeService {
       try { p = JSON.parse(o.payload) || {}; } catch {}
       let res = {};
       try { res = JSON.parse(o.result) || {}; } catch {}
+      if (o.adapter === 'grabbit' && o.op === 'merge-local') {
+        const where = path.join(p.root || '', p.from || '');
+        const keepWhere = path.join(p.keep_root || '', p.keep_rel || '');
+        const check = res.keptCopy
+          ? `The merge was refused because a file changed meanwhile. ${where} was left alone, and an extra copy stays at ${res.keptCopy}; compare it with ${where} and ${keepWhere} by hand, then mark this checked. Nothing is completed or undone automatically.`
+          : `Grabbit stopped while merging ${where} into ${keepWhere}. ${where} holds either its original file or a link to the kept file, and the original copy may be in the trash folder as ${p.trashName} (and may already be listed in the trash); a staging file (${p.tmp}), an .aside- name beside it, or a .part file in the trash folder may also remain. Compare them by hand, then mark this checked; nothing is completed or undone automatically.`;
+        return { id: o.id, app: 'Grabbit', op: o.op, what: `Merge ${p.from} into ${p.keep_rel}`, check, appRef: null, at: o.at };
+      }
       if (o.adapter === 'grabbit' && o.op === 'trash') {
         const where = path.join(p.root || '', p.from || '');
         const check = res.keptCopy
@@ -311,6 +321,133 @@ class DupeService {
   audienceUnverified(r, row) {
     if (!r.mixedAudience) return false;
     return !this.appAnswer(row);
+  }
+
+  // --- the audience of the bytes, from every signal about them -------------
+  // A member's audience (audienceFor) is about that one copy: its folder and
+  // the item it is linked to. A preview or a trash entry serves the bytes
+  // themselves, so it must not leak 18+ content through a copy that merely
+  // sits in a general folder or has no item: adult wins when the copy's root
+  // is 18+, when the item linked to the copy is adult, or when another
+  // present copy of the same bytes is adult (an 18+ root, an adult item, or
+  // a mixed-audience copy the app has not verified as general). Nothing
+  // else changes: unknown stays unknown and is shown, as before, and a
+  // general answer is kept.
+  itemAudience(itemId) {
+    if (itemId == null) return null;
+    const r = this.db.prepare('SELECT audience FROM items WHERE id = ?').get(itemId);
+    return r ? r.audience : null;
+  }
+
+  // One present copy's own audience, looking its item up when the row does
+  // not already carry it (a file_hashes row names the item, not its class).
+  rowAudience(row) {
+    const itemAudience = row.item_audience != null ? row.item_audience : this.itemAudience(row.item_id);
+    return this.audienceFor(this.rootInfo(row.root), { ...row, item_audience: itemAudience });
+  }
+
+  // Which of these contents have a present copy that is adult, by any of
+  // the signals above. Batched, so a whole trash list costs a few queries.
+  adultShas(shas) {
+    const list = [...new Set((shas || []).filter(Boolean).map(String))];
+    const out = new Set();
+    for (let i = 0; i < list.length; i += 500) {
+      const part = list.slice(i, i + 500);
+      const rows = this.db.prepare(`SELECT f.root, f.rel, f.ino, f.mtime_ms, f.sha256, i.audience AS item_audience
+        FROM file_hashes f LEFT JOIN items i ON i.id = f.item_id
+        WHERE f.gone_at IS NULL AND f.sha256 IN (${part.map(() => '?').join(',')})`).all(...part);
+      for (const row of rows) {
+        if (this.audienceFor(this.rootInfo(row.root), row) === 'adult') out.add(row.sha256);
+      }
+    }
+    return out;
+  }
+
+  // The audience to gate a preview of this present copy on (thumbnail,
+  // compare): the copy's own answer, tightened by its identical twins.
+  copyAudience(row) {
+    if (!row) return 'unknown';
+    const own = this.rowAudience(row);
+    if (own === 'adult' || !row.sha256) return own;
+    return this.adultShas([row.sha256]).has(row.sha256) ? 'adult' : own;
+  }
+
+  // The signals a trash list needs, gathered once for all its entries:
+  // which contents are adult somewhere present, the item class behind each
+  // trashed copy (dupe_trash.file_id -> file_hashes.item_id), and the
+  // audience of each recorded keeper copy (by its root and rel; the keeper
+  // row is read whether or not it is still present, so a keeper that has
+  // since gone still names its item).
+  trashAudienceBatch(pairs) {
+    const shas = [];
+    const fileIds = [];
+    const keepRels = new Set();
+    for (const { t, m } of pairs) {
+      shas.push(t.sha256, m.keep_sha256);
+      if (t.file_id != null) fileIds.push(t.file_id);
+      if (m.keep_root && m.keep_rel) keepRels.add(m.keep_rel);
+    }
+    const itemByFileId = new Map();
+    const ids = [...new Set(fileIds)];
+    for (let i = 0; i < ids.length; i += 500) {
+      const part = ids.slice(i, i + 500);
+      const rows = this.db.prepare(`SELECT f.id, i.audience AS item_audience
+        FROM file_hashes f LEFT JOIN items i ON i.id = f.item_id
+        WHERE f.id IN (${part.map(() => '?').join(',')})`).all(...part);
+      for (const row of rows) itemByFileId.set(row.id, row.item_audience);
+    }
+    const keeperByPath = new Map();
+    const rels = [...keepRels];
+    for (let i = 0; i < rels.length; i += 500) {
+      const part = rels.slice(i, i + 500);
+      const rows = this.db.prepare(`SELECT f.root, f.rel, f.ino, f.mtime_ms, f.item_id, i.audience AS item_audience
+        FROM file_hashes f LEFT JOIN items i ON i.id = f.item_id
+        WHERE f.rel IN (${part.map(() => '?').join(',')})`).all(...part);
+      for (const row of rows) keeperByPath.set(`${row.root}\0${row.rel}`, this.rowAudience(row));
+    }
+    return { adultShas: this.adultShas(shas), itemByFileId, keeperByPath };
+  }
+
+  // The audience of a held trash entry: the recorded metadata merged with
+  // every signal still readable now, never softening either side. That
+  // repairs entries recorded before the item was looked up (an adult item
+  // in a general folder was stored as unknown) and entries from before
+  // 3.0.4 with no metadata at all, without rewriting either. The trashed
+  // copy itself is judged by its root and its item, not by a mixed root's
+  // missing app answer: the file is gone, so no answer can be current, and
+  // the recorded class is what the app said when it held the copy. The
+  // keeper and any present twin are judged in full, unverified mixed
+  // copies included. `meta` is the trash_meta row for Grabbit's own trash
+  // (fetched here when not given) and the app_trash row itself for an
+  // app-held entry; `batch` is a trashAudienceBatch result, when listing.
+  trashAudience(t, meta, batch = null) {
+    const m = (meta === undefined ? ('file_id' in t && this.dx && this.dx.trashMeta ? this.dx.trashMeta(t.id) : null) : meta) || {};
+    let aud = stricterAudience(m.audience, audienceOf(this.rootInfo(t.root), null));
+    let itemAud = null;
+    if (t.file_id != null) {
+      if (batch) itemAud = batch.itemByFileId.get(t.file_id) ?? null;
+      else {
+        const row = this.db.prepare(`SELECT i.audience AS item_audience
+          FROM file_hashes f LEFT JOIN items i ON i.id = f.item_id WHERE f.id = ?`).get(t.file_id);
+        itemAud = row ? row.item_audience : null;
+      }
+    }
+    aud = stricterAudience(aud, audienceOf(null, itemAud));
+    if (m.keep_root) {
+      aud = stricterAudience(aud, audienceOf(this.rootInfo(m.keep_root), null));
+      let keepAud = null;
+      if (batch) keepAud = batch.keeperByPath.get(`${m.keep_root}\0${m.keep_rel}`) ?? null;
+      else if (m.keep_rel) {
+        const row = this.db.prepare(`SELECT f.root, f.rel, f.ino, f.mtime_ms, f.item_id, i.audience AS item_audience
+          FROM file_hashes f LEFT JOIN items i ON i.id = f.item_id WHERE f.root = ? AND f.rel = ?`).get(m.keep_root, m.keep_rel);
+        keepAud = row ? this.rowAudience(row) : null;
+      }
+      aud = stricterAudience(aud, keepAud);
+    }
+    const shas = [t.sha256, m.keep_sha256].filter(Boolean);
+    const adult = batch ? batch.adultShas : this.adultShas(shas);
+    if (shas.some((sha) => adult.has(sha))) return 'adult';
+    return aud;
   }
 
   // Asks the mixed-audience apps about every copy of theirs in a group that
@@ -555,7 +692,7 @@ class DupeService {
   // view of it, in one query.
   exactRows() {
     return this.db.prepare(`SELECT f.id, f.root, f.rel, f.dev, f.ino, f.bytes, f.mtime_ms, f.sha256, f.link, f.item_id,
-        i.site, i.audience AS item_audience, i.source_url, COALESCE(i.creator_edit, i.creator) AS creator,
+        i.site, i.audience AS item_audience, i.sha256 AS item_sha256, i.source_url, COALESCE(i.creator_edit, i.creator) AS creator,
         COALESCE(i.title_edit, i.title) AS title, i.created_at AS item_created
       FROM file_hashes f LEFT JOIN items i ON i.id = f.item_id
       WHERE f.gone_at IS NULL AND f.sha256 IN (
@@ -569,7 +706,7 @@ class DupeService {
     for (let i = 0; i < shas.length; i += 500) {
       const part = shas.slice(i, i + 500);
       out.push(...this.db.prepare(`SELECT f.id, f.root, f.rel, f.dev, f.ino, f.bytes, f.mtime_ms, f.sha256, f.link, f.item_id,
-          i.site, i.audience AS item_audience, i.source_url, COALESCE(i.creator_edit, i.creator) AS creator,
+          i.site, i.audience AS item_audience, i.sha256 AS item_sha256, i.source_url, COALESCE(i.creator_edit, i.creator) AS creator,
           COALESCE(i.title_edit, i.title) AS title
         FROM file_hashes f LEFT JOIN items i ON i.id = f.item_id
         WHERE f.gone_at IS NULL AND f.sha256 IN (${part.map(() => '?').join(',')})
@@ -583,6 +720,24 @@ class DupeService {
     const c = classify(r, row.rel);
     const f = row.sha256 ? this.dx.feature(row.sha256) : null;
     const feat = f && !f.error ? f : null;
+    // A stored filename link the copy does not deserve (a cache copy, a
+    // copy in the 18+ library of a general item, bytes the item's hash
+    // rules out) earns it nothing here: not referenced, not the original,
+    // no item shown, and no general audience inherited through it. The
+    // raw link and item id stay on the member, so the trash plan can
+    // still let the copy's own link protect itself while withdrawing
+    // its word for the others. An adult audience is never softened by
+    // this: unless the item's hash proves these are other bytes, an
+    // adult item's name on the copy keeps it adult, and the preview and
+    // trash gates (copyAudience, trashAudience) are untouched.
+    const credible = credibleLinked(
+      { ...row, derivative: c.cls !== 'media', webOptimized: c.webOptimized },
+      (root) => this.rootInfo(root),
+    );
+    const shaMismatch = Boolean(row.item_sha256 && row.sha256 && row.item_sha256 !== row.sha256);
+    const itemAudience = credible ? row.item_audience
+      : row.item_audience === 'adult' && !shaMismatch ? 'adult' : null;
+    const audience = this.audienceFor(r, { ...row, item_audience: itemAudience });
     return {
       id: row.id,
       sha256: row.sha256,
@@ -601,7 +756,10 @@ class DupeService {
       what: c.what,
       webOptimized: c.webOptimized,
       derivative: c.cls !== 'media',
-      audience: this.audienceFor(r, row),
+      audience,
+      // The same derived class, named for the trash plan, whose bare
+      // scan rows carry the item's audience in `audience` instead.
+      copy_audience: audience,
       audienceUnverified: this.audienceUnverified(r, row),
       // The app reported every post using this copy soft-deleted: the file
       // is still there, but no live post stands behind it.
@@ -609,9 +767,11 @@ class DupeService {
       adultFolder: Boolean(r.adult),
       link: row.link,
       item_id: row.item_id,
-      item: row.item_id ? { creator: row.creator, title: row.title, site: row.site, audience: row.item_audience } : null,
-      referenced: row.link === 'filename' && row.item_id != null,
-      original: Boolean(row.item_id && row.link === 'filename'),
+      item_audience: row.item_audience != null ? row.item_audience : null,
+      item_sha256: row.item_sha256 != null ? row.item_sha256 : null,
+      item: credible ? { creator: row.creator, title: row.title, site: row.site, audience: row.item_audience } : null,
+      referenced: credible,
+      original: credible,
       width: feat ? feat.width : null,
       height: feat ? feat.height : null,
       duration: feat ? feat.duration : null,
@@ -836,7 +996,10 @@ class DupeService {
       if (m.owner === 'grabbit' && keep.owner === 'grabbit' && m.dev === keep.dev) {
         m.action = 'merge';
         m.state = 'merge';
-        m.suggested = true;
+        // A merge keeps the name, so a credibly linked copy may be
+        // suggested for it; a copy whose link is not credible is not
+        // suggested for anything on the strength of that link.
+        m.suggested = !(m.link === 'filename' && m.item_id != null && !m.referenced);
         m.why = p && p.why ? `${p.why}. Merge stores it once and keeps every library entry working` : 'Can be merged with the kept copy';
         continue;
       }
@@ -1119,7 +1282,10 @@ class DupeService {
         }
         continue;
       }
-      if (m.referenced) {
+      // A copy's own link protects itself here even when the link is not
+      // credible enough to count as referenced: removeSimilar refuses
+      // any linked copy, so the plan offers nothing it would refuse.
+      if (m.link === 'filename' && m.item_id != null) {
         m.why = 'A library item uses this file';
         m.fix = 'Keep it, or remove the item in Library first.';
         continue;
@@ -1912,25 +2078,40 @@ class DupeService {
   // --- trash --------------------------------------------------------------------
   trashEntries() {
     const meta = this.dx.allTrashMeta();
-    const own = this.trash ? this.trash.held().map((t) => {
+    const held = this.trash ? this.trash.held() : [];
+    const appHeld = this.dx.appTrashHeld();
+    // Every entry's audience is derived afresh (trashAudience), merged with
+    // what was recorded when the copy was removed and never softened: an
+    // entry recorded as unknown for an adult item in a general folder, or
+    // with no metadata at all, is still hidden as 18+ while the signals
+    // say so. The preview flag follows the same answer in trashList.
+    const batch = this.trashAudienceBatch([
+      ...held.map((t) => ({ t, m: meta.get(t.id) || {} })),
+      ...appHeld.map((t) => ({ t, m: t })),
+    ]);
+    const own = held.map((t) => {
       const m = meta.get(t.id) || {};
       const r = this.rootInfo(t.root);
       const c = classify(r, t.rel);
+      // A local near entry rests on a different kept file: the retention
+      // clock never purges it (see DupeTrash.purge), so it shows no expiry
+      // date, like an app-held near entry.
+      const near = isLocalNearTrash(t, m);
       return {
         id: `g${t.id}`, source: 'grabbit', app: m.app || r.app || 'Grabbit', name: path.basename(t.rel), rel: t.rel, rootLabel: r.label || t.root,
-        bytes: t.bytes, at: t.at, by: t.by, expiresAt: t.purgeAt, reason: m.reason || 'Identical copy (before 3.0.4)', kind: m.kind || c.kind,
-        audience: m.audience || audienceOf(r, null), merged: m.reason === 'merged', preview: true,
+        bytes: t.bytes, at: t.at, by: t.by, expiresAt: near ? null : t.purgeAt, reason: m.reason || 'Identical copy (before 3.0.4)', kind: m.kind || c.kind,
+        audience: this.trashAudience(t, m, batch), merged: m.reason === 'merged', near, preview: true,
       };
-    }) : [];
+    });
     const days = this.cfg().trashRetentionDays;
-    const apps = this.dx.appTrashHeld().map((t) => {
+    const apps = appHeld.map((t) => {
       const r = this.rootInfo(t.root);
       return {
         id: `a${t.id}`, source: 'app', app: t.app || r.app, name: path.basename(t.rel), rel: t.rel, rootLabel: r.label || t.root,
         // A near entry is never purged by the retention clock (see
         // purgeAppTrash), so it shows no expiry date.
         bytes: t.bytes, at: t.at, by: t.by, expiresAt: days && !isNearAppEntry(t) ? t.at + days * 86400000 : null, reason: t.reason, kind: t.kind,
-        audience: t.audience || audienceOf(r, null),
+        audience: this.trashAudience(t, t, batch),
         merged: t.reason !== APP_HOLD_REASON && t.reason !== APP_DELETE_REASON && !KEEPER_VERIFIED_REASONS.has(t.reason),
         deletedPost: t.reason === APP_DELETE_REASON || t.reason === APP_NEAR_DELETE_REASON,
         heldImport: t.reason === APP_IMPORT_HOLD_REASON || t.reason === APP_IMPORT_NEAR_HOLD_REASON,
@@ -1945,7 +2126,11 @@ class DupeService {
     // The exact set of entries, so "empty" deletes only what the owner saw:
     // another set with the same count and size gives another fingerprint.
     const fingerprint = crypto.createHash('sha256').update(all.map((t) => t.id).sort().join(',')).digest('hex').slice(0, 32);
-    return { files: all.length, bytes: all.reduce((n, t) => n + t.bytes, 0), fingerprint, retentionDays: this.cfg().trashRetentionDays };
+    // nearFiles counts Grabbit's own near entries: emptying the trash
+    // never deletes those (only a confirmed delete of their own does), so
+    // the empty dialog can say how many will stay.
+    const nearFiles = all.filter((t) => t.near && t.source === 'grabbit').length;
+    return { files: all.length, bytes: all.reduce((n, t) => n + t.bytes, 0), fingerprint, retentionDays: this.cfg().trashRetentionDays, nearFiles };
   }
 
   trashList(q = {}) {
@@ -2014,12 +2199,17 @@ class DupeService {
     });
   }
 
-  async trashDelete(ids, by) {
+  // confirmNear is the owner's explicit confirmation, from the delete
+  // dialog, that near-duplicate copies in Grabbit's own trash may go even
+  // though the copy kept in their place is a different file. Only the
+  // boolean true counts; app-held entries ignore it (their keeper check
+  // already rests on the named kept copy).
+  async trashDelete(ids, by, { confirmNear = false } = {}) {
     return this.exclusive('delete', async () => {
       const out = { done: 0, bytes: 0, refused: [] };
       for (const raw of ids) {
         try {
-          const r = await this.deleteOne(raw, by);
+          const r = await this.deleteOne(raw, by, { confirmNear: confirmNear === true });
           out.done++;
           out.bytes += r.bytes;
         } catch (e) {
@@ -2031,9 +2221,9 @@ class DupeService {
     });
   }
 
-  async deleteOne(raw, by) {
+  async deleteOne(raw, by, { confirmNear = false } = {}) {
     const t = this.parseTrashId(raw);
-    if (t.source === 'grabbit') return this.trash.deletePermanently(t.id);
+    if (t.source === 'grabbit') return this.trash.deletePermanently(t.id, { confirmNear: confirmNear === true });
     const e = this.dx.appTrashGet(t.id);
     if (!e || e.restored_at || e.purged_at) throw new DupeError('Not in the trash');
     const ad = [...this.adapters.values()].find((a) => a.id === e.adapter);
@@ -2127,6 +2317,9 @@ class DupeService {
       throw new DupeError('The trash changed since you opened it; check it again', 409);
     }
     const ids = this.trashEntries().map((t) => t.id);
+    // Emptying never carries a near confirmation: Grabbit's own near
+    // entries with no exact copy left are refused and counted, and stay
+    // for a confirmed delete of their own.
     const r = await this.trashDelete(ids, by);
     this.log(`trash emptied by ${by || 'owner'}: ${r.done} files, ${r.bytes} bytes`);
     return r;
@@ -2348,32 +2541,134 @@ class DupeService {
     return best ? { root: best.root, rel: path.relative(best.rr, real), real } : null;
   }
 
+  // The other copies of a prevention match, as members (owner, derivative,
+  // web-optimised, audience, deleted, link), never the new file itself.
+  // filesOfShas orders by mtime/id only; which copy may anchor the action
+  // is decided by the ranks below, never by scan order.
+  preventionOthers(sha, where, st) {
+    return this.filesOfShas([sha]).map((row) => this.member(row))
+      .filter((m) => !(where && m.root === where.root.path && m.rel === where.rel)
+        && !(m.dev === st.dev && m.ino === st.ino));
+  }
+
+  // A copy a skip/link may rest on: a live original in Grabbit's own
+  // library, outside any import folder, in the same audience as the new
+  // file. A cache/thumbnail/poster copy may vanish when regenerated, an
+  // app or import copy is not Grabbit's to rest on, and a web-optimised
+  // rendition anchors only a web-optimised download. Audience is as
+  // member() reports it: an 18+ root, an adult-classified item, or a
+  // mixed-audience copy not verified general is adult, so an 18+ download
+  // needs an adult anchor and a general download an anchor outside the
+  // 18+ side; neither direction crosses.
+  isSafePreventionAnchor(m, where) {
+    if (!where || where.root.owner !== 'grabbit') return false;
+    if (m.owner !== 'grabbit' || this.isImportMember(m) || m.deleted || m.derivative) return false;
+    if (m.webOptimized && !classify(where.root, where.rel).webOptimized) return false;
+    const newAdult = Boolean(where.root.adult || where.root.mixedAudience);
+    return newAdult === (m.audience === 'adult');
+  }
+
+  // Safe anchors, best first, deterministically: the linked/original copy,
+  // then oldest, shortest rel, name, rel, id. (Scan order / id alone would
+  // flip between machines; id only breaks a full tie.)
+  preventionSafeAnchors(members, where) {
+    return members.filter((m) => this.isSafePreventionAnchor(m, where)).sort((a, b) =>
+      (Number(!(a.original || a.referenced)) - Number(!(b.original || b.referenced)))
+      || (a.mtime_ms - b.mtime_ms)
+      || (a.rel.length - b.rel.length)
+      || (a.name < b.name ? -1 : a.name > b.name ? 1 : 0)
+      || (a.rel < b.rel ? -1 : a.rel > b.rel ? 1 : 0)
+      || (a.id - b.id));
+  }
+
+  // The copy a review/keep finding points at: a live original outside an
+  // import folder before a generated, import or deleted copy, Grabbit's
+  // own before an app's, then the same deterministic tie-breaks as above.
+  preventionDisplayAnchor(members) {
+    return [...members].sort((a, b) =>
+      (Number(a.deleted) - Number(b.deleted))
+      || (Number(a.derivative) - Number(b.derivative))
+      || (Number(a.webOptimized) - Number(b.webOptimized))
+      || (Number(this.isImportMember(a)) - Number(this.isImportMember(b)))
+      || (Number(a.owner !== 'grabbit') - Number(b.owner !== 'grabbit'))
+      || (Number(!(a.original || a.referenced)) - Number(!(b.original || b.referenced)))
+      || (a.mtime_ms - b.mtime_ms)
+      || (a.rel.length - b.rel.length)
+      || (a.name < b.name ? -1 : a.name > b.name ? 1 : 0)
+      || (a.rel < b.rel ? -1 : a.rel > b.rel ? 1 : 0)
+      || (a.id - b.id))[0] || null;
+  }
+
+  // Why a skip/link became a review for want of a safe anchor.
+  preventionNoAnchorDetail(members, where) {
+    if (!members.length) return 'Kept: the existing copy is gone; sent to review';
+    const otherwise = members.filter((m) => m.owner === 'grabbit' && !this.isImportMember(m) && !m.deleted && !m.derivative
+      && !(m.webOptimized && !classify(where.root, where.rel).webOptimized));
+    if (otherwise.length) {
+      return where.root.adult || where.root.mixedAudience
+        ? 'Kept: the existing original copy is outside the 18+ side, so it cannot anchor an 18+ download; sent to review'
+        : 'Kept: the existing original copy is 18+, so it cannot anchor a general download; sent to review';
+    }
+    return 'Kept: no safe original copy to anchor on (the existing copies are generated, app, import or deleted copies); sent to review';
+  }
+
   async checkFile(abs, job, cfg) {
     const where = this.rootForAbs(abs);
     let st;
     try { st = fs.lstatSync(abs); } catch { return null; }
     if (!st.isFile()) return null;
     const sha = await sha256File(abs);
-    const others = this.db.prepare('SELECT id, root, rel, bytes, dev, ino FROM file_hashes WHERE sha256 = ? AND gone_at IS NULL').all(sha)
-      .filter((o) => !(where && o.root === where.root.path && o.rel === where.rel) && !(o.dev === st.dev && o.ino === st.ino));
+    const others = this.preventionOthers(sha, where, st);
     const app = where ? where.root.app || 'Grabbit' : 'Grabbit';
     const kindRule = cfg.prevention.perApp[app] || cfg.prevention;
     if (others.length) {
-      const o = others[0];
-      const oInfo = this.rootInfo(o.root);
+      // Review/keep points at the best display copy; a skip/link re-points
+      // at its safe anchor below. Neither is simply the first scanned copy:
+      // that may be cache, an app/import copy, deleted, or the other
+      // audience, none of which may anchor (or usefully label) the finding.
+      let o = this.preventionDisplayAnchor(others);
+      let oInfo = this.rootInfo(o.root);
       let action = kindRule.exact || 'review';
       let detail = null;
       // Exact physical dedup never destroys a new post: in an app folder the
       // copy stays (the app imports it as its own post), and only a copy in
       // Grabbit's own library is skipped or linked.
-      if ((action === 'skip' || action === 'link') && !(where && where.root.owner === 'grabbit' && oInfo.owner === 'grabbit')) {
-        detail = 'Kept: the new file is a post of its own in an app';
+      if ((action === 'skip' || action === 'link') && !(where && where.root.owner === 'grabbit')) {
+        detail = where && where.root.app
+          ? 'Kept: the new file is a post of its own in an app'
+          : "Kept: the new file is outside Grabbit's own library";
         action = 'review';
+      } else if (action === 'skip' || action === 'link') {
+        const safe = this.preventionSafeAnchors(others, where);
+        if (!safe.length) {
+          action = 'review';
+          detail = this.preventionNoAnchorDetail(others, where);
+        } else {
+          o = safe[0];
+          oInfo = this.rootInfo(o.root);
+        }
       }
       // Linking or skipping changes files, so it takes the lock the owner's
       // actions use; while one of those runs, the new copy simply stays.
       if ((action === 'link' || action === 'skip') && where) {
         const done = await this.whenFree(`prevention ${job.id}`, async () => {
+          // Re-select the anchor under the lock: the records (or an app's
+          // audience answer) may have changed since the first look, and the
+          // copy acted against must still be a safe anchor now. The link
+          // and trash paths below then re-hash that copy before acting.
+          const fresh = this.preventionOthers(sha, where, st);
+          const safe = this.preventionSafeAnchors(fresh, where);
+          if (!safe.length) {
+            action = 'review';
+            detail = this.preventionNoAnchorDetail(fresh, where);
+            if (fresh.length) {
+              o = this.preventionDisplayAnchor(fresh);
+              oInfo = this.rootInfo(o.root);
+            }
+            return { action, detail };
+          }
+          o = safe[0];
+          oInfo = this.rootInfo(o.root);
           if (action === 'link' && where) {
             try {
               const keepAbs = path.join(o.root, o.rel);
@@ -2429,7 +2724,17 @@ class DupeService {
               // existing one. The scan has not seen the new file yet: record it.
               this.store.fileSeen(where.root.path, where.rel, st, this.now());
               const row = this.db.prepare('SELECT * FROM file_hashes WHERE root = ? AND rel = ?').get(where.root.path, where.rel);
-              this.store.fileHashed(row.id, { sha256: sha, ...this.store.fileLink(path.basename(where.rel)) }, this.now());
+              const cls = classify(where.root, where.rel);
+              this.store.fileHashed(row.id, {
+                sha256: sha,
+                ...this.store.fileLink(path.basename(where.rel), {
+                  sha256: sha,
+                  bytes: st.size,
+                  derivative: cls.cls !== 'media',
+                  webOptimized: cls.webOptimized,
+                  adultRoot: Boolean(where.root.adult),
+                }),
+              }, this.now());
               const fresh = this.store.dupeFile(row.id);
               await this.trash.remove(fresh.id, { by: 'prevention', plannedKeep: o.id, reason: 'Duplicate prevention: already in the library' });
               detail = `Moved to the trash: identical to ${oInfo.label}/${o.rel}`;
@@ -2456,8 +2761,11 @@ class DupeService {
         const h = hashFrame(img.gray, { rotations: true });
         const near = this.findNearPicture(h);
         if (near && cfg.prevention.perceptual !== 'keep') {
-          const files = this.filesOfShas([near.sha256]);
-          const o = files[0];
+          // The same display anchor as an exact match: a live original
+          // outside an import folder, not the first scanned copy.
+          const files = this.filesOfShas([near.sha256]).map((row) => this.member(row))
+            .filter((m) => !(m.root === where.root.path && m.rel === where.rel) && !(m.dev === st.dev && m.ino === st.ino));
+          const o = this.preventionDisplayAnchor(files);
           if (o) {
             const oInfo = this.rootInfo(o.root);
             this.dx.preventionAdd({ job_id: job.id, root: where.root.path, rel: where.rel, sha256: sha, match: 'photo', other_root: o.root, other_rel: o.rel, action: 'review', detail: `Perceptual hash within ${near.d} bits` }, this.now());

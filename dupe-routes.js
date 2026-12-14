@@ -100,7 +100,12 @@ function createRouter({ service, scanner, analyzer, models, trash, actorOf, kind
     const ids = b.all === true ? service.trashEntries().map((t) => t.id) : idList(b.ids, TRASH_ID_RE);
     return service.trashRestore(ids, who(req));
   }));
-  r.post('/trash/delete', wrap(async (req) => service.trashDelete(idList((req.body || {}).ids, TRASH_ID_RE), who(req))));
+  // confirmNear is forwarded only as the explicit boolean true the delete
+  // dialog sends for near-duplicate copies; anything else is no
+  // confirmation. Emptying the trash never carries it.
+  r.post('/trash/delete', wrap(async (req) => service.trashDelete(
+    idList((req.body || {}).ids, TRASH_ID_RE), who(req), { confirmNear: (req.body || {}).confirmNear === true },
+  )));
   r.post('/trash/empty', wrap(async (req) => {
     const e = (req.body || {}).expect;
     if (!e || typeof e !== 'object') throw new DupeError('Confirm how many files and bytes you are deleting');
@@ -108,12 +113,18 @@ function createRouter({ service, scanner, analyzer, models, trash, actorOf, kind
   }));
   // A held copy in Grabbit's own trash, for the preview. The file is found
   // from the trash row (never from the request), inside the trash folder.
+  // The bytes are the original file, so an entry whose derived audience is
+  // 18+ (trashAudience: the recorded class tightened by the item, the
+  // keeper and any identical twin still present) is served only to a view
+  // that shows 18+ (?adult=1), exactly like a thumbnail; the trash list
+  // hiding the entry is not the only guard on an enumerable id.
   r.get('/trash/:id/file', (req, res) => {
     const notFound = () => res.status(404).json({ ok: false, error: 'Not available' });
     try {
       if (!/^g[1-9][0-9]{0,15}$/.test(req.params.id) || !trash) return notFound();
       const t = trash.store.trashGet(Number(req.params.id.slice(1)));
       if (!t || t.restored_at || t.purged_at || retiredRoot(t.root, t.rel)) return notFound();
+      if (req.query.adult !== '1' && service.trashAudience(t) === 'adult') return notFound();
       const f = trash.trashedFile(t);
       if (!f || !['video', 'image', 'audio'].includes(kindOfName(t.rel))) return notFound();
       res.setHeader('Content-Security-Policy', "sandbox; default-src 'none'");
@@ -152,9 +163,11 @@ function createRouter({ service, scanner, analyzer, models, trash, actorOf, kind
       if (!row || !row.sha256 || retiredRoot(row.root, row.rel)) return notFound();
       const kind = kindOfName(row.rel);
       if (!['video', 'image'].includes(kind)) return notFound();
-      // An 18+ (or not yet verified) copy is previewed only on request of a
-      // view that shows 18+.
-      if (req.query.adult !== '1' && service.audienceFor(service.rootInfo(row.root), { ...row, item_audience: null }) === 'adult') return notFound();
+      // An 18+ copy is previewed only on request of a view that shows 18+.
+      // The gate is on the bytes (copyAudience): an adult item in a general
+      // folder, or an identical twin that is adult, counts even when this
+      // copy's own folder and item say nothing.
+      if (req.query.adult !== '1' && service.copyAudience(row) === 'adult') return notFound();
       const out = path.join(thumbDir, row.sha256.slice(0, 2), `${row.sha256}.jpg`);
       if (!fs.existsSync(out)) {
         const { safePath } = require('./dupe-analyzer');

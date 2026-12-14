@@ -4,10 +4,12 @@ const assert = require('node:assert/strict');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
-const { planGroup, checkRemoval, DupeTrash, HOLD_MS } = require('../dupe-trash');
+const { planGroup, checkRemoval, credibleLinked, DupeTrash, HOLD_MS } = require('../dupe-trash');
 
 const ROOTS = {
   '/g': { owner: 'grabbit' },
+  '/g18': { owner: 'grabbit', adult: true },
+  '/adapp': { owner: 'app', app: 'Adshortis', adult: true },
   '/tik': { owner: 'app', app: 'TikShortis' },
   '/egram-import': { owner: 'app', app: 'egram', importFor: '/egram-lib' },
   '/egram-lib': { owner: 'app', app: 'egram' },
@@ -36,6 +38,76 @@ test('a linked copy is kept before an older unlinked one, and the only linked co
   assert.equal(q[2].removable, false);
   assert.match(q[2].why, /only copy linked/);
   assert.equal(q[3].suggested, true);
+});
+
+test('a non-credible link does not win the keep choice, and does not release the real copy', () => {
+  // The real file was renamed; a same-named copy in the 18+ library
+  // carries a general item's link from before links were judged. It is
+  // older, and still the renamed copy is the keeper, not suggested.
+  const renamed = m(1, '/g', { rel: 'renamed.mp4', mtime_ms: 5000 });
+  const wrong = m(2, '/g18', { rel: 'clip.mp4', mtime_ms: 1000, link: 'filename', item_id: 7, item_audience: 'general' });
+  assert.equal(credibleLinked(wrong, rootOf), false);
+  const p = byId(planGroup([renamed, wrong], rootOf));
+  assert.equal(p[1].keep, true);
+  assert.equal(p[1].suggested, false);
+  assert.equal(p[2].suggested, false, 'its own link still protects itself');
+  assert.throws(() => checkRemoval(wrong, [renamed, wrong], rootOf), /only copy linked/);
+  // Both carry the item name: the wrong link does not release the real
+  // copy, while the real (credible) link releases the wrong one by hand.
+  const real = m(1, '/g', { rel: 'clip.mp4', mtime_ms: 5000, link: 'filename', item_id: 7, item_audience: 'general' });
+  assert.equal(credibleLinked(real, rootOf), true);
+  const q = byId(planGroup([real, wrong], rootOf));
+  assert.equal(q[1].keep, true);
+  assert.equal(q[1].suggested, false);
+  assert.throws(() => checkRemoval(real, [real, wrong], rootOf), /only copy linked/);
+  checkRemoval(wrong, [real, wrong], rootOf);
+  // A cache copy carrying the link is no surviving linked copy either,
+  // and bytes the item hash rules out are not credible anywhere.
+  const cache = m(2, '/g', { rel: 'cache/clip.mp4', link: 'filename', item_id: 7, item_audience: 'general' });
+  assert.equal(credibleLinked(cache, rootOf), false);
+  const plain = m(3, '/g', { rel: 'plain.mp4' });
+  assert.throws(() => checkRemoval(real, [real, cache, plain], rootOf), /only copy linked/);
+  const hashed = m(1, '/g', { rel: 'clip.mp4', link: 'filename', item_id: 7, sha256: 'a'.repeat(64), item_sha256: 'a'.repeat(64) });
+  const otherBytes = m(2, '/g', { rel: 'clip.mp4', link: 'filename', item_id: 7, sha256: 'b'.repeat(64), item_sha256: 'a'.repeat(64) });
+  assert.equal(credibleLinked(hashed, rootOf), true);
+  assert.equal(credibleLinked(otherBytes, rootOf), false);
+  assert.throws(() => checkRemoval(hashed, [hashed, otherBytes], rootOf), /only copy linked/);
+  // The wrong copy fixed in an app's 18+ library is no anchor either:
+  // the renamed Grabbit copy is kept and is the keeper.
+  const appWrong = m(2, '/adapp', { rel: 'clip.mp4', mtime_ms: 1000, link: 'filename', item_id: 7, item_audience: 'general' });
+  const a = byId(planGroup([renamed, appWrong], rootOf));
+  assert.equal(a[1].keep, true);
+  assert.equal(a[1].suggested, false);
+  // An adult item in a general folder stays credible.
+  const adultItem = m(3, '/g', { rel: 'adult.mp4', link: 'filename', item_id: 8, item_audience: 'adult' });
+  assert.equal(credibleLinked(adultItem, rootOf), true);
+});
+
+test('a copy is not suggested for the trash when only the other audience would remain', () => {
+  // General copy, only an 18+ copy would remain.
+  const adultKeep = m(1, '/g18', { rel: 'clip.mp4', mtime_ms: 1000 });
+  const general = m(2, '/g', { rel: 'clip.mp4', mtime_ms: 2000, copy_audience: 'general' });
+  const p = byId(planGroup([adultKeep, general], rootOf));
+  assert.equal(p[1].keep, true);
+  assert.equal(p[2].removable, true, 'the owner may still choose it by hand');
+  assert.equal(p[2].suggested, false);
+  assert.match(p[2].why, /only 18\+ copies would remain/);
+  // And the other way: an 18+ copy, only a general copy would remain.
+  const generalKeep = m(1, '/g', { rel: 'clip.mp4', mtime_ms: 1000, copy_audience: 'general' });
+  const adult = m(2, '/g18', { rel: 'clip.mp4', mtime_ms: 2000 });
+  const q = byId(planGroup([generalKeep, adult], rootOf));
+  assert.equal(q[1].keep, true);
+  assert.equal(q[2].suggested, false);
+  assert.match(q[2].why, /only general copies would remain/);
+  // With two general copies, one stays and the other may still go.
+  const general2 = m(3, '/g', { rel: 'clip-2.mp4', mtime_ms: 3000, copy_audience: 'general' });
+  const r = byId(planGroup([adultKeep, general, general2], rootOf));
+  assert.equal([r[2].suggested, r[3].suggested].filter(Boolean).length, 1);
+  // Unknown is not a mismatch: an unknown copy is still suggested
+  // against an 18+ keeper, as before.
+  const unknown = m(2, '/g', { rel: 'clip.mp4', mtime_ms: 2000 });
+  const u = byId(planGroup([adultKeep, unknown], rootOf));
+  assert.equal(u[2].suggested, true);
 });
 
 test('purge deletes only trashed files past the hold time, and only while another copy remains', async () => {
@@ -885,6 +957,111 @@ test('a move into the trash is journaled and closed with its trash row', async (
   assert.deepEqual(calls, [['begin', 'b.mp4'], ['tx'], ['end', 3, true, 1]], 'the journal closes in the same transaction as the trash row');
 });
 
+test('a local merge is journaled before it changes anything and closed after the swap', async () => {
+  const { g, trash, trashDir, t } = mergeFixture();
+  const calls = [];
+  let payload = null;
+  t.onRemoved = (id, row, info) => calls.push(['meta', id, info.reason, info.keep.rel]);
+  t.journal = {
+    begin: (p, by, op) => {
+      payload = p;
+      calls.push(['begin', op, by, p.from, p.keep_rel, fs.existsSync(trashDir), fs.readdirSync(g).sort()]);
+      return 9;
+    },
+    // Recorded before the swap: the live name still holds its own file.
+    tx: (fn) => { calls.push(['tx', fs.statSync(path.join(g, 'b.mp4')).ino === fs.statSync(path.join(g, 'a.mp4')).ino]); return fn(); },
+    note: (id, r) => calls.push(['note', id, r]),
+    // Closed after the swap: the live name is the kept file now.
+    end: (id, ok) => calls.push(['end', id, ok, fs.statSync(path.join(g, 'b.mp4')).ino === fs.statSync(path.join(g, 'a.mp4')).ino, trash.length]),
+  };
+  const id = await t.mergeLocal(2, 1, { by: 'owner' });
+  assert.equal(id, 1);
+  assert.deepEqual(calls, [
+    ['begin', 'merge-local', 'owner', 'b.mp4', 'a.mp4', false, ['a.mp4', 'b.mp4']],
+    ['tx', false],
+    ['meta', 1, 'merged', 'a.mp4'],
+    ['end', 9, true, true, 1],
+  ], 'journaled before the staging link and the held copy, recorded in its transaction, closed after the swap');
+  assert.equal(payload.root, g);
+  assert.equal(payload.keep_root, g);
+  assert.equal(payload.trashName, trash[0].trash_name, 'the journal names the held copy');
+  assert.equal(path.dirname(payload.tmp), fs.realpathSync(g));
+  assert.match(path.basename(payload.tmp), /^\.b\.mp4\.merge-/, 'the journal names the staging file');
+  assert.deepEqual(fs.readdirSync(g).sort(), ['a.mp4', 'b.mp4'], 'no staging file left behind');
+});
+
+test('a merge whose journal cannot be closed after the swap still stands', async () => {
+  const { g, trash, t } = mergeFixture();
+  t.journal = {
+    begin: () => 4,
+    tx: (fn) => fn(),
+    note: () => { throw new Error('must not be noted'); },
+    end: () => { throw new Error('disk I/O error'); },
+  };
+  const id = await quiet(() => t.mergeLocal(2, 1));
+  assert.equal(id, 1, 'the id is still returned; the pending journal row is the truth to check');
+  assert.equal(fs.statSync(path.join(g, 'b.mp4')).ino, fs.statSync(path.join(g, 'a.mp4')).ino, 'the swap happened');
+  assert.equal(trash.length, 1);
+  assert.equal(trash[0].purged_at, undefined, 'the trash entry stands');
+});
+
+test('load-bearing trash metadata failure refuses a merge and cleans up; exact-copy metadata failure only logs', async () => {
+  const { g, trash, trashDir, t } = mergeFixture();
+  const calls = [];
+  t.onRemoved = () => { throw new Error('meta boom'); };
+  t.journal = {
+    begin: (p, by, op) => (calls.push(['begin', op]), 5),
+    tx: (fn) => fn(),
+    note: (id, r) => calls.push(['note', id, r]),
+    end: (id, ok, error) => calls.push(['end', id, ok, error]),
+  };
+  await assert.rejects(t.mergeLocal(2, 1), /meta boom/);
+  assert.notEqual(fs.statSync(path.join(g, 'b.mp4')).ino, fs.statSync(path.join(g, 'a.mp4')).ino, 'the live name was never swapped');
+  assert.deepEqual(fs.readdirSync(g).sort(), ['a.mp4', 'b.mp4'], 'no staging file left behind');
+  assert.deepEqual(fs.readdirSync(trashDir), [], 'the held copy was undone');
+  assert.equal(trash[0].purged_at, 1, 'no trash entry without its merged metadata');
+  assert.deepEqual(calls, [['begin', 'merge-local'], ['end', 5, false, 'meta boom']], 'the journal is closed as failed, nothing left to list');
+
+  // An exact copy needs no metadata to be restored or purged safely, so the
+  // same failure is logged and the entry stands.
+  const exact = mergeFixture();
+  exact.t.store.dupeMembers = () => [1, 2].map((id) => exact.t.store.dupeFile(id));
+  exact.t.onRemoved = () => { throw new Error('meta boom'); };
+  const exactCalls = [];
+  exact.t.journal = {
+    begin: (p, by, op) => (exactCalls.push(['begin', op]), 6),
+    tx: (fn) => fn(),
+    note: (id, r) => exactCalls.push(['note', id, r]),
+    end: (id, ok) => exactCalls.push(['end', id, ok]),
+  };
+  const id = await quiet(() => exact.t.remove(2));
+  assert.equal(id, 1);
+  assert.ok(!fs.existsSync(path.join(exact.g, 'b.mp4')), 'the exact copy still moved to the trash');
+  assert.equal(exact.trash.length, 1);
+  assert.equal(exact.trash[0].purged_at, undefined, 'the trash entry stands');
+  assert.deepEqual(exactCalls, [['begin', 'trash'], ['end', 6, true]]);
+});
+
+test('a merge refused by a writer leaves its held copy listed as unfinished', async () => {
+  const { g, trash, trashDir, t } = mergeFixture();
+  const notes = [];
+  t.journal = {
+    begin: () => 7,
+    tx: (fn) => fn(),
+    end: (id, ok) => notes.push(['end', id, ok]),
+    note: (id, r) => notes.push(['note', id, r]),
+  };
+  const b = path.join(fs.realpathSync(g), 'b.mp4');
+  // lstat 1: realFileOf; 2 and 3: the two intact() looks.
+  await quiet(() => assert.rejects(afterLstat(b, 3, () => writerReplaces(b, 'newer bytes'), () => t.mergeLocal(2, 1)), /changed/));
+  assert.equal(fs.readFileSync(b, 'utf8'), 'newer bytes', "the writer's file was not overwritten");
+  assert.equal(trash[0].purged_at, 1, 'the trash row is closed');
+  const left = fs.readdirSync(trashDir);
+  assert.equal(left.length, 1, 'the held original stays (its live name holds other bytes now)');
+  assert.deepEqual(notes, [['note', 7, { keptCopy: path.join(trashDir, left[0]) }]],
+    'the journal stays pending, naming the kept copy, instead of closing over it');
+});
+
 test('merge puts back a file a writer put at the live name after the last look', async () => {
   const { g, trash, trashDir, t } = mergeFixture();
   const b = path.join(fs.realpathSync(g), 'b.mp4');
@@ -1208,4 +1385,132 @@ test('checkRemoval refuses the original when only generated copies would remain'
   assert.throws(() => checkRemoval(original, [original, thumb], rootOf), /generated files/);
   const extra = m(3, '/g', { rel: 'extra.jpg' });
   assert.doesNotThrow(() => checkRemoval(extra, [original, thumb, extra], rootOf));
+});
+
+// --- local near-duplicate trash entries --------------------------------------
+// The copy kept in its place has other bytes, so the held file may be the
+// last exact copy: retention never purges it, emptying never deletes it,
+// and a manual permanent delete needs the owner's explicit near
+// confirmation plus the named keeper verified again.
+
+function nearFixture(t) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'grabbit-near-trash-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const lib = path.join(dir, 'lib');
+  const imp = path.join(dir, 'import');
+  const trashDir = path.join(dir, 'trash');
+  for (const d of [lib, imp, trashDir]) fs.mkdirSync(d, { recursive: true });
+  const sha = (b) => require('crypto').createHash('sha256').update(b).digest('hex');
+  fs.writeFileSync(path.join(trashDir, 'held'), 'near original');
+  fs.writeFileSync(path.join(lib, 'keep.jpg'), 'keeper bytes');
+  const row = { id: 1, trash_name: 'held', at: 1, sha256: sha('near original'), root: lib, rel: 'gone.jpg', bytes: 13 };
+  const purged = [];
+  let meta = { keep_root: lib, keep_rel: 'keep.jpg', keep_sha256: sha('keeper bytes'), reason: 'Similar photo (near)' };
+  let members = [];
+  const store = {
+    trashGet: (id) => (purged.includes(id) ? { ...row, purged_at: 2 } : row),
+    trashPurged: (id) => (purged.push(id), 1),
+    trashHeld: () => (purged.length ? [] : [row]),
+    dupeMembers: () => members,
+  };
+  const roots = { [lib]: { owner: 'grabbit' }, [imp]: { owner: 'app', app: 'egram', import: true } };
+  const trash = new DupeTrash({ store, trashDir, rootOf: (p) => roots[p] || null, keepOf: () => meta });
+  return {
+    dir, lib, imp, trashDir, row, purged, trash, sha,
+    heldFile: path.join(trashDir, 'held'),
+    setMeta: (m) => { meta = m; },
+    setMembers: (m) => { members = m; },
+  };
+}
+
+test('a local near entry deletes for good only with explicit near confirmation and an intact keeper', async (t) => {
+  const fx = nearFixture(t);
+  // Without the confirmation, and with anything but the boolean true, the
+  // last exact copy stays.
+  await assert.rejects(() => fx.trash.deletePermanently(1), /near duplicate.*no exact copy remains/);
+  await assert.rejects(() => fx.trash.deletePermanently(1, { confirmNear: 'yes' }), /near duplicate.*no exact copy remains/);
+  // Emptying the trash never carries the confirmation: refused and counted.
+  const emptied = await fx.trash.emptyAll({ files: 1, bytes: 13 });
+  assert.equal(emptied.files, 0);
+  assert.equal(emptied.failed.length, 1);
+  assert.match(emptied.failed[0].error, /near duplicate/);
+  assert.ok(fs.existsSync(fx.heldFile));
+  assert.deepEqual(fx.purged, []);
+  // Confirmed, with the keeper still the recorded different file: it goes,
+  // and the keeper stays untouched.
+  const r = await fx.trash.deletePermanently(1, { confirmNear: true });
+  assert.equal(r.bytes, 13);
+  assert.ok(!fs.existsSync(fx.heldFile));
+  assert.equal(fs.readFileSync(path.join(fx.lib, 'keep.jpg'), 'utf8'), 'keeper bytes');
+  assert.deepEqual(fx.purged, [1]);
+});
+
+test('a confirmed near delete refuses when the keeper cannot be verified', async (t) => {
+  const scenarios = [
+    ['keeper changed', (fx) => fs.writeFileSync(path.join(fx.lib, 'keep.jpg'), 'tampered keeper'), /could not be verified.*bytes no longer match/],
+    ['keeper gone', (fx) => fs.unlinkSync(path.join(fx.lib, 'keep.jpg')), /could not be verified.*missing/],
+    ['keeper in an import folder', (fx) => {
+      fs.writeFileSync(path.join(fx.imp, 'keep.jpg'), 'keeper bytes');
+      fx.setMeta({ keep_root: fx.imp, keep_rel: 'keep.jpg', keep_sha256: fx.sha('keeper bytes'), reason: 'Similar photo (near)' });
+    }, /could not be verified.*import folder/],
+    ['keeper is a generated file', (fx) => {
+      fs.mkdirSync(path.join(fx.lib, 'thumbs'));
+      fs.writeFileSync(path.join(fx.lib, 'thumbs', 'keep.jpg'), 'keeper bytes');
+      fx.setMeta({ keep_root: fx.lib, keep_rel: 'thumbs/keep.jpg', keep_sha256: fx.sha('keeper bytes'), reason: 'Similar photo (near)' });
+    }, /could not be verified.*generated file/],
+    ['keeper folder no longer scanned', (fx) => {
+      fx.setMeta({ keep_root: path.join(fx.dir, 'nowhere'), keep_rel: 'keep.jpg', keep_sha256: fx.sha('keeper bytes'), reason: 'Similar photo (near)' });
+    }, /could not be verified.*no longer scanned/],
+    ['legacy entry without a recorded keeper', (fx) => {
+      fx.setMeta({ reason: 'Similar video (similar)' });
+    }, /could not be verified.*no kept copy was recorded/],
+    ['metadata missing entirely', (fx) => fx.setMeta(null), /No other copy of this file could be verified/],
+  ];
+  for (const [name, setup, error] of scenarios) {
+    const fx = nearFixture(t);
+    setup(fx);
+    await assert.rejects(() => fx.trash.deletePermanently(1, { confirmNear: true }), error, name);
+    assert.ok(fs.existsSync(fx.heldFile), `${name}: the entry stays`);
+    assert.deepEqual(fx.purged, [], name);
+  }
+});
+
+test('retention purge never touches a due near entry and does not hash it', async (t) => {
+  const fx = nearFixture(t);
+  // An exact copy has turned up since, and a legacy near entry (reason
+  // only, no recorded keeper) is due as well: neither is retention's to take.
+  fs.writeFileSync(path.join(fx.lib, 'exact.jpg'), 'near original');
+  fs.writeFileSync(path.join(fx.trashDir, 'held-legacy'), 'legacy original');
+  fx.setMembers([{ root: fx.lib, rel: 'exact.jpg' }]);
+  const legacy = { id: 2, trash_name: 'held-legacy', at: 1, sha256: fx.sha('legacy original'), root: fx.lib, rel: 'legacy-gone.jpg', bytes: 15 };
+  const metas = new Map([
+    [1, { keep_root: fx.lib, keep_rel: 'keep.jpg', keep_sha256: fx.sha('keeper bytes'), reason: 'Similar photo (near)' }],
+    [2, { reason: 'Similar photo (similar)' }],
+  ]);
+  const rows = [fx.row, legacy];
+  fx.trash.store.trashDue = () => rows.filter((r) => !fx.purged.includes(r.id));
+  fx.trash.store.trashGet = (id) => rows.find((r) => r.id === id && !fx.purged.includes(r.id)) || null;
+  fx.trash.keepOf = (id) => metas.get(id) || null;
+  fx.trash.holdFn = () => 1000;
+  fx.trash.now = () => 100000;
+  const read = fs.createReadStream;
+  let streams = 0;
+  fs.createReadStream = (...args) => { streams++; return read(...args); };
+  try {
+    assert.equal(await fx.trash.purge(), 0, 'retention purges no near entry');
+    // The auto guard in deleteRow itself refuses before any hashing too.
+    await assert.rejects(() => fx.trash.deleteRow(fx.row, { auto: true }), /retention purge never deletes it/);
+    assert.equal(streams, 0, 'a due near entry is not hashed at all');
+  } finally {
+    fs.createReadStream = read;
+  }
+  assert.ok(fs.existsSync(fx.heldFile));
+  assert.ok(fs.existsSync(path.join(fx.trashDir, 'held-legacy')));
+  assert.deepEqual(fx.purged, []);
+  // Manually, the exact copy that remains is enough, with no near
+  // confirmation needed: the exact-survivor path comes first.
+  const r = await fx.trash.deletePermanently(1);
+  assert.equal(r.bytes, 13);
+  assert.ok(!fs.existsSync(fx.heldFile));
+  assert.deepEqual(fx.purged, [1]);
 });

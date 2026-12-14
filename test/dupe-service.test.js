@@ -15,7 +15,7 @@ const { DupeScanner, planRoots } = require('../dupe-scan');
 const { DupeTrash } = require('../dupe-trash');
 const { DupeService, DupeError } = require('../dupe-service');
 const { AdapterError } = require('../dupe-adapters');
-const { kindOf, audienceOf } = require('../dupe-classify');
+const { kindOf, audienceOf, stricterAudience } = require('../dupe-classify');
 
 const sha = (body) => crypto.createHash('sha256').update(body).digest('hex');
 const write = (file, body, mtimeSec = null) => {
@@ -46,7 +46,8 @@ function setup(t, { adapters = null, extra = [] } = {}) {
     ...extra,
   ];
   const rootOf = (p) => candidates.find((r) => r.path === p) || null;
-  // Wired as server.js wires it: 3.0.4 metadata beside each trash row.
+  // Wired as server.js wires it: 3.0.4 metadata beside each trash row, and
+  // local moves and merges journaled in dupes.db.
   const trash = new DupeTrash({
     store: s,
     trashDir: path.join(dir, 'trash'),
@@ -54,12 +55,34 @@ function setup(t, { adapters = null, extra = [] } = {}) {
     onRemoved: (id, row, info) => {
       const r = rootOf(row.root) || {};
       const k = info.keep || {};
-      dx.putTrashMeta(id, { reason: info.reason || 'Identical copy', app: r.app || 'Grabbit', kind: kindOf(row.rel), audience: audienceOf(r, null), keep_root: k.root || null, keep_rel: k.rel || null });
+      // As server.js records it: adult wins across the removed copy and the
+      // keeper, by folder or by the item each is linked to.
+      const itemAudience = (itemId) => {
+        if (itemId == null) return null;
+        const it = s.raw.prepare('SELECT audience FROM items WHERE id = ?').get(itemId);
+        return it ? it.audience : null;
+      };
+      const audience = stricterAudience(
+        audienceOf(r, itemAudience(row.item_id)),
+        info.keep ? audienceOf(rootOf(k.root) || {}, itemAudience(k.item_id)) : 'unknown',
+      );
+      dx.putTrashMeta(id, {
+        reason: info.reason || 'Identical copy', app: r.app || 'Grabbit', kind: kindOf(row.rel),
+        audience, keep_root: k.root || null, keep_rel: k.rel || null,
+        keep_sha256: k.sha256 || null,
+      });
+    },
+    journal: {
+      begin: (payload, by, op = 'trash') => dx.opBegin('grabbit', op, payload, by, Date.now()),
+      end: (id, ok, error = null) => dx.opEnd(id, ok, { error }, Date.now()),
+      note: (id, result) => dx.opNote(id, result),
+      tx: (fn) => dx.tx(fn),
     },
     mergeOf: (id) => {
       const m = dx.trashMeta(id);
       return m && m.reason === 'merged' ? m : null;
     },
+    keepOf: (id) => dx.trashMeta(id) || null,
   });
   const svc = new DupeService({ store: s, dx, roots: candidates, rootOf, trash, adapters: adapters || new Map(), log: () => {} });
   const scan = async () => {
@@ -964,6 +987,175 @@ test('prevention never skips or links a new file in an app folder: it is a post 
   assert.ok(!fs.existsSync(trashDir) || fs.readdirSync(trashDir).length === 0);
 });
 
+test('prevention anchors skip/link on the original, not a cache copy scanned first', async (t) => {
+  for (const exact of ['skip', 'link']) {
+    const { own, svc, scan, dx, trashDir } = setup(t);
+    const body = `anchored ${exact}`;
+    const cache = path.join(own, 'cache', 'clip.mp4');
+    const original = path.join(own, 'clip.mp4');
+    write(cache, body, 1000);
+    await scan();
+    write(original, body, 2000);
+    await scan();
+    svc.setCfg({ prevention: { exact } });
+    const abs = path.join(own, 'new.mp4');
+    write(abs, body);
+    const [hit] = await svc.checkSaved({ id: `j-${exact}`, savedPaths: [abs] });
+    assert.equal(hit.action, exact);
+    assert.equal(hit.other, 'Grabbit library/clip.mp4', 'the finding names the original, not the cache copy');
+    assert.equal(dx.preventionForJob(`j-${exact}`)[0].other_rel, 'clip.mp4');
+    assert.equal(fs.readFileSync(original, 'utf8'), body);
+    assert.equal(fs.readFileSync(cache, 'utf8'), body);
+    if (exact === 'skip') {
+      assert.ok(!fs.existsSync(abs));
+      assert.equal(fs.readdirSync(trashDir).length, 1);
+    } else {
+      assert.equal(ino(abs), ino(original), 'linked to the original inode');
+      assert.notEqual(ino(abs), ino(cache), 'never hardlinked to the cache inode');
+    }
+  }
+});
+
+test('prevention with only a cache copy reviews instead of skipping or linking', async (t) => {
+  for (const exact of ['skip', 'link']) {
+    const { own, svc, scan, dx, trashDir } = setup(t);
+    const body = `cache only ${exact}`;
+    write(path.join(own, 'cache', 'clip.mp4'), body, 1000);
+    await scan();
+    svc.setCfg({ prevention: { exact } });
+    const abs = path.join(own, 'new.mp4');
+    write(abs, body);
+    const before = ino(abs);
+    const [hit] = await svc.checkSaved({ id: `j-${exact}`, savedPaths: [abs] });
+    assert.equal(hit.action, 'review');
+    assert.match(hit.detail, /no safe original copy/);
+    assert.equal(dx.preventionForJob(`j-${exact}`)[0].other_rel, path.join('cache', 'clip.mp4'));
+    assert.equal(ino(abs), before, 'the new file is untouched');
+    assert.equal(fs.readFileSync(abs, 'utf8'), body);
+    assert.ok(!fs.existsSync(trashDir) || fs.readdirSync(trashDir).length === 0);
+  }
+});
+
+test('prevention never anchors across the general/18+ boundary', async (t) => {
+  for (const exact of ['skip', 'link']) {
+    for (const adultAnchor of [true, false]) {
+      const { own, adult, svc, scan, dx, trashDir } = setup(t);
+      const body = `audience ${exact} ${adultAnchor}`;
+      const anchorRoot = adultAnchor ? adult : own;
+      const newRoot = adultAnchor ? own : adult;
+      write(path.join(anchorRoot, 'clip.mp4'), body, 1000);
+      await scan();
+      svc.setCfg({ prevention: { exact } });
+      const abs = path.join(newRoot, 'new.mp4');
+      write(abs, body);
+      const before = ino(abs);
+      const jobId = `j-${exact}-${adultAnchor}`;
+      const [hit] = await svc.checkSaved({ id: jobId, savedPaths: [abs] });
+      assert.equal(hit.action, 'review', `${exact} with adultAnchor=${adultAnchor}`);
+      assert.match(hit.detail, /18\+/);
+      const log = dx.preventionForJob(jobId)[0];
+      assert.equal(log.other_root, anchorRoot);
+      assert.equal(log.other_rel, 'clip.mp4');
+      assert.equal(ino(abs), before, 'the new file is untouched');
+      assert.equal(fs.readFileSync(abs, 'utf8'), body);
+      assert.ok(!fs.existsSync(trashDir) || fs.readdirSync(trashDir).length === 0);
+    }
+  }
+});
+
+test('prevention anchors on a Grabbit original, not an import/app copy scanned first', async (t) => {
+  for (const exact of ['skip', 'link']) {
+    for (const source of ['import', 'app']) {
+      const { own, imp, tik, svc, scan, dx } = setup(t);
+      const body = `source ${exact} ${source}`;
+      const sourceRoot = source === 'import' ? imp : tik;
+      const sourceFile = path.join(sourceRoot, 'clip.mp4');
+      const original = path.join(own, 'clip.mp4');
+      write(sourceFile, body, 1000);
+      await scan();
+      write(original, body, 2000);
+      await scan();
+      svc.setCfg({ prevention: { exact } });
+      const abs = path.join(own, 'new.mp4');
+      write(abs, body);
+      const jobId = `j-${exact}-${source}`;
+      const [hit] = await svc.checkSaved({ id: jobId, savedPaths: [abs] });
+      assert.equal(hit.action, exact, `${exact} with ${source} first`);
+      assert.equal(hit.other, 'Grabbit library/clip.mp4');
+      const log = dx.preventionForJob(jobId)[0];
+      assert.equal(log.other_root, own);
+      assert.equal(log.other_rel, 'clip.mp4');
+      assert.equal(fs.readFileSync(sourceFile, 'utf8'), body, 'the import/app copy is untouched');
+      if (exact === 'skip') assert.ok(!fs.existsSync(abs));
+      else {
+        assert.equal(ino(abs), ino(original), 'linked to the Grabbit original inode');
+        assert.notEqual(ino(abs), ino(sourceFile));
+      }
+    }
+  }
+});
+
+test('prevention review/keep log points at the original, not a cache copy scanned first', async (t) => {
+  const { own, svc, scan, dx } = setup(t);
+  const body = 'review anchor';
+  write(path.join(own, 'cache', 'clip.mp4'), body, 1000);
+  await scan();
+  write(path.join(own, 'clip.mp4'), body, 2000);
+  await scan();
+  for (const exact of ['review', 'keep']) {
+    svc.setCfg({ prevention: { exact } });
+    const abs = path.join(own, `new-${exact}.mp4`);
+    write(abs, body);
+    const [hit] = await svc.checkSaved({ id: `j-${exact}`, savedPaths: [abs] });
+    assert.equal(hit.action, exact);
+    assert.equal(hit.other, 'Grabbit library/clip.mp4');
+    const log = dx.preventionForJob(`j-${exact}`)[0];
+    assert.equal(log.other_root, own);
+    assert.equal(log.other_rel, 'clip.mp4');
+    assert.ok(fs.existsSync(abs));
+  }
+});
+
+test('prevention web-optimised anchor only anchors a web-optimised download', async (t) => {
+  const { own, svc, scan } = setup(t);
+  const body = 'web rendition';
+  const rendition = path.join(own, 'clip.web.mp4');
+  write(rendition, body, 1000);
+  await scan();
+  svc.setCfg({ prevention: { exact: 'link' } });
+  const abs = path.join(own, 'new.mp4');
+  write(abs, body);
+  const before = ino(abs);
+  const [held] = await svc.checkSaved({ id: 'j-plain', savedPaths: [abs] });
+  assert.equal(held.action, 'review');
+  assert.match(held.detail, /no safe original copy/);
+  assert.equal(ino(abs), before, 'an original is never linked to a rendition');
+  const webAbs = path.join(own, 'new.web.mp4');
+  write(webAbs, body);
+  const [hit] = await svc.checkSaved({ id: 'j-web', savedPaths: [webAbs] });
+  assert.equal(hit.action, 'link');
+  assert.equal(hit.other, 'Grabbit library/clip.web.mp4');
+  assert.equal(ino(webAbs), ino(rendition));
+});
+
+test('prevention safe anchor rank is deterministic: the oldest original first', async (t) => {
+  const { own, svc, scan } = setup(t);
+  const body = 'ranked anchors';
+  write(path.join(own, 'cache', 'clip.mp4'), body, 500);
+  await scan();
+  const oldest = path.join(own, 'long-original-name.mp4');
+  write(oldest, body, 1000);
+  write(path.join(own, 'a.mp4'), body, 2000);
+  await scan();
+  svc.setCfg({ prevention: { exact: 'link' } });
+  const abs = path.join(own, 'new.mp4');
+  write(abs, body);
+  const [hit] = await svc.checkSaved({ id: 'j-rank', savedPaths: [abs] });
+  assert.equal(hit.action, 'link');
+  assert.equal(hit.other, 'Grabbit library/long-original-name.mp4', 'oldest beats the shorter, newer rel');
+  assert.equal(ino(abs), ino(oldest));
+});
+
 // --- cache ------------------------------------------------------------------------------
 
 test('cache report: generated files per app, duplicate thumbnails, and what the apps report', async (t) => {
@@ -1285,6 +1477,121 @@ test('a local move cut short is listed as an unfinished operation with both plac
   assert.equal(a.what, 'Move clip.mp4 to the trash');
   assert.match(a.check, /in the trash folder as 5-1-ab-clip\.mp4/);
   assert.match(b.check, /extra copy of the earlier file stays at \/trash\/5-2-cd-b\.mp4/);
+});
+
+test('a local merge cut short is listed as an unfinished operation, never as a move to undo by hand', (t) => {
+  const { svc, dx, own } = setup(t);
+  let clock = 1_000_000;
+  svc.now = () => clock;
+  dx.opBegin('grabbit', 'merge-local', {
+    from: 'b.mp4', root: own, trashName: '5-2-ab-b.mp4',
+    keep_root: own, keep_rel: 'a.mp4', tmp: path.join(own, '.b.mp4.merge-ab'),
+  }, 'owner', clock);
+  const kept = dx.opBegin('grabbit', 'merge-local', {
+    from: 'c.mp4', root: own, trashName: '5-3-cd-c.mp4',
+    keep_root: own, keep_rel: 'a.mp4', tmp: path.join(own, '.c.mp4.merge-cd'),
+  }, 'owner', clock);
+  dx.opNote(kept, { keptCopy: '/trash/5-3-cd-c.mp4' });
+  clock += 3 * 60 * 1000;
+  const [a, b] = svc.trashList().unfinished;
+  assert.equal(a.app, 'Grabbit');
+  assert.equal(a.op, 'merge-local');
+  assert.equal(a.what, 'Merge b.mp4 into a.mp4');
+  assert.match(a.check, /holds either its original file or a link to the kept file/);
+  assert.match(a.check, /in the trash folder as 5-2-ab-b\.mp4/);
+  assert.match(a.check, /\.part file in the trash folder may also remain/);
+  assert.match(a.check, /mark this checked; nothing is completed or undone automatically/);
+  assert.doesNotMatch(a.check, /move it back by hand/);
+  assert.equal(b.what, 'Merge c.mp4 into a.mp4');
+  assert.match(b.check, /extra copy stays at \/trash\/5-3-cd-c\.mp4/);
+  assert.match(b.check, /mark this checked/);
+  assert.match(b.check, /Nothing is completed or undone automatically/);
+});
+
+test('a metadata write failure refuses a local merge before the swap and leaves no trash row', async (t) => {
+  const { own, svc, scan, s, dx, trashDir } = setup(t);
+  const body = 'merge meta fails';
+  s.upsert({ key: 'id:x:31', filename: 'a.mp4', creator: 'ann' });
+  s.upsert({ key: 'id:x:32', filename: 'b.mp4', creator: 'bob' });
+  write(path.join(own, 'a.mp4'), body, 1000);
+  write(path.join(own, 'b.mp4'), body, 2000);
+  await scan();
+  const before = snapshot(own);
+  const put = dx.putTrashMeta;
+  let fail = true;
+  dx.putTrashMeta = (...args) => {
+    if (fail) { fail = false; throw new Error('meta boom'); }
+    return put(...args);
+  };
+  const r = await svc.act(exactGroup(svc, body).key, 'merge', { by: 'owner' });
+  assert.equal(r.done.length, 0);
+  assert.equal(r.refused.length, 1);
+  assert.match(r.refused[0].error, /meta boom/);
+  assert.deepEqual(snapshot(own), before, 'both live files are untouched, no staging file left');
+  assert.equal(svc.trashList().total, 0, 'the trash row rolled back with the metadata');
+  assert.equal(dx.allTrashMeta().size, 0);
+  assert.deepEqual(fs.readdirSync(trashDir), [], 'the held copy was undone');
+  const ops = dx.opsRecent();
+  assert.equal(ops.length, 1);
+  assert.equal(ops[0].adapter, 'grabbit');
+  assert.equal(ops[0].op, 'merge-local');
+  assert.equal(ops[0].state, 'failed', 'nothing was left behind, so the journal closes');
+  assert.match(ops[0].error, /meta boom/);
+  const payload = JSON.parse(ops[0].payload);
+  assert.equal(payload.from, 'b.mp4');
+  assert.equal(payload.keep_rel, 'a.mp4');
+  assert.ok(payload.trashName && payload.tmp, 'the journal named the held and staging files');
+  // The failure was once only: the same merge now goes through and its
+  // journal row closes as done.
+  const r2 = await svc.act(exactGroup(svc, body).key, 'merge', { by: 'owner' });
+  assert.equal(r2.done.length, 1);
+  assert.equal(svc.trashList().items[0].merged, true);
+  assert.equal(dx.opsRecent()[0].op, 'merge-local');
+  assert.equal(dx.opsRecent()[0].state, 'done');
+});
+
+test('a metadata write failure refuses a near-duplicate removal with no trash row and a pending journal', async (t) => {
+  const { own, svc, scan, dx, trashDir } = setup(t);
+  write(path.join(own, 'p1.jpg'), 'picture one', 1000);
+  write(path.join(own, 'p2.jpg'), 'picture two', 2000);
+  await scan();
+  dx.replaceGroups('photo', [{ match: 'similar', score: 0.93, members: [{ sha256: sha('picture one'), score: 1 }, { sha256: sha('picture two'), score: 0.93 }] }]);
+  svc.invalidate();
+  const g = svc.list({ tab: 'photos' }).items[0];
+  const keep = g.members.find((m) => m.recommended);
+  const drop = g.members.find((m) => m.id !== keep.id);
+  const keepBody = fs.readFileSync(path.join(own, keep.name), 'utf8');
+  const dropBody = fs.readFileSync(path.join(own, drop.name), 'utf8');
+  const put = dx.putTrashMeta;
+  let fail = true;
+  dx.putTrashMeta = (...args) => {
+    if (fail) { fail = false; throw new Error('meta boom'); }
+    return put(...args);
+  };
+  const r = await svc.act(g.key, 'keep_selected', { keep: [keep.id] });
+  assert.equal(r.done.length, 0);
+  assert.equal(r.refused.length, 1);
+  assert.match(r.refused[0].error, /meta boom/);
+  assert.equal(fs.readFileSync(path.join(own, keep.name), 'utf8'), keepBody, 'the kept copy is untouched');
+  assert.equal(svc.trashList().total, 0, 'no trash row without the near-duplicate metadata');
+  assert.equal(dx.allTrashMeta().size, 0);
+  // The copy had already moved when recording failed: its bytes wait in the
+  // trash folder under the name the pending journal row carries, to be
+  // moved back by hand. It is never an entry that could be purged as an
+  // exact duplicate.
+  const held = fs.readdirSync(trashDir);
+  assert.equal(held.length, 1);
+  assert.equal(fs.readFileSync(path.join(trashDir, held[0]), 'utf8'), dropBody, 'the refused copy is preserved');
+  assert.ok(!fs.existsSync(path.join(own, drop.name)));
+  const ops = dx.opsRecent();
+  assert.equal(ops.length, 1);
+  assert.equal(ops[0].op, 'trash');
+  assert.equal(ops[0].state, 'pending', 'the journal stays open for the owner to check');
+  assert.equal(JSON.parse(ops[0].payload).trashName, held[0]);
+  svc.now = () => Date.now() + 3 * 60 * 1000;
+  const [u] = svc.trashList().unfinished;
+  assert.equal(u.what, `Move ${drop.name} to the trash`);
+  assert.match(u.check, new RegExp(`in the trash folder as ${held[0].replace(/[.*+?^${'$'}{}()|[\]\\]/g, '\\$&')}`));
 });
 
 test('a merge whose answer was lost is resolved by asking the app with its op key', async (t) => {
@@ -2222,4 +2529,183 @@ test('partial matches and related renditions never offer a near delete', async (
   const rendition = groups.find((g) => g.match === 'reencoded');
   assert.match(byName(rendition)['movie.web.mp4'].why, /related versions, both stay/);
   assert.deepEqual(changes(ad), []);
+});
+
+// A near duplicate in Grabbit's own trash mirrors the app-held model: no
+// retention expiry, the retention purge and emptying leave it, and only a
+// confirmed delete with the named keeper verified removes it. A legacy
+// entry with only the Similar reason counts as near, but has no recorded
+// keeper to verify, so even a confirmed delete refuses it.
+test('a local near trash entry has no expiry and deletes only with near confirmation', async (t) => {
+  const { own, svc, scan, s, dx, trash, trashDir } = setup(t);
+  write(path.join(own, 'keep.jpg'), 'local keeper', 1000);
+  write(path.join(own, 'extra.jpg'), 'local near copy', 2000);
+  await scan();
+  const extraId = s.dupeMembers(sha('local near copy'))[0].id;
+  const keepId = s.dupeMembers(sha('local keeper'))[0].id;
+  const tid = await trash.removeSimilar(extraId, keepId, { by: 'owner', reason: 'Similar photo (near)' });
+  const nearEntryId = `g${tid}`;
+  // A legacy entry from before the keeper was recorded.
+  write(path.join(trashDir, 'held-legacy'), 'legacy near copy');
+  const legacyId = s.trashAdd({
+    file_id: null, root: own, rel: 'legacy.jpg', sha256: sha('legacy near copy'),
+    bytes: Buffer.byteLength('legacy near copy'), trash_name: 'held-legacy', by: 'owner',
+  }, 0);
+  dx.putTrashMeta(legacyId, {
+    reason: 'Similar video (similar)', app: 'Grabbit', kind: 'video', audience: 'unknown',
+    keep_root: null, keep_rel: null, keep_sha256: null,
+  });
+  // Both long past any hold time.
+  s.raw.prepare('UPDATE dupe_trash SET at = 0 WHERE id = ?').run(tid);
+
+  const entries = svc.trashEntries();
+  assert.equal(entries.length, 2);
+  for (const e of entries) {
+    assert.equal(e.source, 'grabbit');
+    assert.equal(e.near, true, `${e.name} is a near entry`);
+    assert.equal(e.expiresAt, null, 'a near entry has no retention expiry');
+  }
+  assert.equal(svc.trashSummary().nearFiles, 2);
+  // Retention leaves both, and a shorter hold time counts neither as due.
+  assert.equal(await svc.purgeGrabbitTrash(), 0, 'retention never purges a local near entry');
+  assert.equal(svc.trashEntries().length, 2);
+  assert.throws(() => svc.setCfg({ trashRetentionDays: 7 }), /deletes 0 held copies/);
+  // A plain delete, and a confirmation that is not the boolean true, refuse.
+  const refused = await svc.trashDelete([nearEntryId], 'owner');
+  assert.equal(refused.done, 0);
+  assert.match(refused.refused[0].error, /near duplicate.*no exact copy remains/);
+  const refused2 = await svc.trashDelete([nearEntryId], 'owner', { confirmNear: 'yes' });
+  assert.equal(refused2.done, 0);
+  // Emptying never carries the confirmation: both stay, counted refused.
+  const summary = svc.trashSummary();
+  const emptied = await svc.trashEmpty({ files: summary.files, bytes: summary.bytes, fingerprint: summary.fingerprint }, 'owner');
+  assert.equal(emptied.done, 0);
+  assert.equal(emptied.refused.length, 2);
+  assert.equal(svc.trashEntries().length, 2);
+  // Confirmed: the entry with a recorded, intact keeper goes; the legacy
+  // entry has no keeper to verify and stays.
+  const del = await svc.trashDelete([nearEntryId, `g${legacyId}`], 'owner', { confirmNear: true });
+  assert.equal(del.done, 1);
+  assert.equal(del.refused.length, 1);
+  assert.match(del.refused[0].error, /no kept copy was recorded/);
+  assert.equal(fs.readFileSync(path.join(own, 'keep.jpg'), 'utf8'), 'local keeper');
+  const left = svc.trashEntries();
+  assert.equal(left.length, 1);
+  assert.equal(left[0].id, `g${legacyId}`);
+  assert.equal(svc.trashSummary().nearFiles, 1);
+});
+
+// An adult item's file in a general folder: the folder says nothing, so the
+// trash entry must take its class from the item (and the keeper), both when
+// it is recorded and when it is listed. Recorded as unknown it was listed
+// in the hide view with a preview of the original bytes.
+test('a trashed copy of an adult item in general folders is hidden as 18+, even with unknown or missing metadata', async (t) => {
+  const { own, svc, scan, s, dx, trash } = setup(t);
+  const body = 'adult item bytes';
+  s.upsert({ key: 'id:x:adult1', filename: 'clip.jpg', creator: 'ann', audience: 'adult', kind: 'image' });
+  write(path.join(own, 'clip.jpg'), body, 1000);
+  write(path.join(own, 'sub', 'clip.jpg'), body, 2000);
+  await scan();
+  const members = s.dupeMembers(sha(body));
+  assert.equal(members.length, 2);
+  assert.ok(members.every((m) => m.item_id != null && m.audience === 'adult'), 'both copies link to the adult item');
+  const tid = await trash.remove(members[1].id, { by: 'owner', plannedKeep: members[0].id, reason: 'Identical copy' });
+  // The write path records the item's class, not the folder's silence.
+  assert.equal(dx.trashMeta(tid).audience, 'adult');
+  const hidden = svc.trashList({ adult: 'hide' });
+  assert.equal(hidden.total, 0);
+  assert.equal(hidden.hiddenAdult, 1);
+  const shown = svc.trashList({ adult: 'show' });
+  assert.equal(shown.total, 1);
+  assert.equal(shown.items[0].id, `g${tid}`);
+  assert.equal(shown.items[0].audience, 'adult');
+  assert.equal(shown.items[0].preview, true, 'the 18+ view may preview it');
+  // An entry recorded before the item was looked up: the listing derives
+  // the class again and still hides it.
+  const meta = dx.trashMeta(tid);
+  dx.putTrashMeta(tid, { ...meta, audience: 'unknown' });
+  assert.equal(svc.trashList({ adult: 'hide' }).total, 0, 'unknown metadata does not soften an adult item');
+  assert.equal(svc.trashList({ adult: 'hide' }).hiddenAdult, 1);
+  // And an entry with no metadata at all (before 3.0.4) is hidden the same.
+  s.raw.prepare('DELETE FROM dx.trash_meta WHERE trash_id = ?').run(tid);
+  assert.equal(svc.trashList({ adult: 'hide' }).total, 0, 'missing metadata does not soften an adult item');
+  assert.equal(svc.trashList({ adult: 'hide' }).hiddenAdult, 1);
+  assert.equal(svc.trashAudience(s.trashGet(tid)), 'adult');
+  // Unknown is still shown: a copy with no item and no adult signal is
+  // listed in the hide view, preview and all, as before.
+  write(path.join(own, 'plain.jpg'), 'plain bytes', 1000);
+  write(path.join(own, 'sub', 'plain.jpg'), 'plain bytes', 2000);
+  await scan();
+  const plain = s.dupeMembers(sha('plain bytes'));
+  await trash.remove(plain[1].id, { by: 'owner', plannedKeep: plain[0].id, reason: 'Identical copy' });
+  const list = svc.trashList({ adult: 'hide' });
+  assert.equal(list.total, 1);
+  assert.equal(list.hiddenAdult, 1);
+  assert.equal(list.items[0].audience, 'unknown');
+  assert.equal(list.items[0].preview, true);
+});
+
+// A stored filename link from before links were judged with the file in
+// hand: the real file was renamed, and a same-named copy in the 18+
+// library (or in cache) carries a general item's link. The wrong copy
+// must not become the keeper or count as referenced/original, and the
+// renamed real copy must not be suggested for the trash.
+test('a wrong copy carrying the item name does not take the keep choice from the renamed real copy', async (t) => {
+  const { own, adult, svc, scan, s, trash } = setup(t);
+  const cases = [
+    { body: 'renamed versus adult', real: path.join(own, 'renamed-a.mp4'), wrong: path.join(adult, 'clip-a.mp4'), name: 'clip-a.mp4' },
+    { body: 'renamed versus cache', real: path.join(own, 'renamed-b.mp4'), wrong: path.join(own, 'cache', 'clip-b.mp4'), name: 'clip-b.mp4' },
+  ];
+  for (const c of cases) {
+    c.item = s.upsert({ key: `id:x:${c.name}`, filename: c.name, creator: 'ann', audience: 'general' });
+    write(c.real, c.body, 5000);
+    write(c.wrong, c.body, 1000);
+  }
+  await scan();
+  // The scanner no longer links the wrong copies; put the legacy link
+  // back, as an unchanged file scanned before would still carry it.
+  for (const c of cases) {
+    const row = s.dupeMembers(sha(c.body)).find((m) => path.join(m.root, m.rel) === c.wrong);
+    assert.equal(row.link, 'ambiguous', c.name);
+    s.raw.prepare("UPDATE file_hashes SET link = 'filename', item_id = ? WHERE id = ?").run(c.item.id, row.id);
+  }
+  svc.invalidate();
+  for (const c of cases) {
+    const g = svc.build().groups.find((x) => x.key === `exact:${sha(c.body)}`);
+    const real = g.members.find((m) => path.join(m.root, m.rel) === c.real);
+    const wrong = g.members.find((m) => path.join(m.root, m.rel) === c.wrong);
+    assert.equal(g.keepId, real.id, c.name);
+    assert.equal(real.recommended, true, c.name);
+    assert.ok(!real.suggested, c.name);
+    assert.equal(wrong.referenced, false, c.name);
+    assert.equal(wrong.original, false, c.name);
+    assert.equal(wrong.item, null, c.name);
+    assert.ok(!wrong.suggested, c.name);
+    assert.ok(!(wrong.reasons || []).some((r) => /In use|original download/.test(r)), c.name);
+    const pub = exactGroup(svc, c.body);
+    assert.equal(pub.keepId, real.id, c.name);
+    assert.ok(!pub.members.find((m) => m.id === real.id).suggested, c.name);
+  }
+  // Both copies carry the item name: the wrong link does not release
+  // the real copy for removal.
+  const body = 'both carry the name';
+  const item = s.upsert({ key: 'id:x:clip-c', filename: 'clip-c.mp4', creator: 'ann', audience: 'general' });
+  write(path.join(own, 'clip-c.mp4'), body, 5000);
+  write(path.join(adult, 'clip-c.mp4'), body, 1000);
+  await scan();
+  const rows = s.dupeMembers(sha(body));
+  const realRow = rows.find((m) => m.root === own);
+  const wrongRow = rows.find((m) => m.root === adult);
+  assert.equal(realRow.link, 'filename');
+  assert.equal(realRow.item_id, item.id);
+  s.raw.prepare("UPDATE file_hashes SET link = 'filename', item_id = ? WHERE id = ?").run(item.id, wrongRow.id);
+  svc.invalidate();
+  const g = exactGroup(svc, body);
+  assert.equal(g.keepId, realRow.id);
+  assert.ok(!g.members.find((m) => m.id === realRow.id).suggested);
+  await assert.rejects(
+    trash.remove(realRow.id, { by: 'owner', plannedKeep: wrongRow.id, reason: 'Identical copy' }),
+    /only copy linked/,
+  );
+  assert.ok(fs.existsSync(path.join(own, 'clip-c.mp4')));
 });

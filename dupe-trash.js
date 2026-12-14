@@ -8,9 +8,13 @@
 //   the same bytes already sit in that app's library (the import is spent);
 // - never the last copy of a group;
 // - never the only copy linked to a Grabbit item (its library entry would
-//   point at nothing).
+//   point at nothing), and a link the copy does not credibly deserve
+//   never stands as the surviving linked copy for another.
 // Before a copy moves, its bytes and the bytes of a copy that stays are read
 // again: the copy goes only if both still hash to the group's sha256.
+// A near duplicate held here (the copy kept in its place has other bytes)
+// is never purged by the retention clock: only the owner deletes it for
+// good, after confirming it, with the named keeper verified again.
 
 const crypto = require('crypto');
 const fs = require('fs');
@@ -25,6 +29,19 @@ class TrashError extends Error {}
 // marked `import` (and names its library in `importFor` when that is
 // mounted); either marks it, so an unset destination still counts.
 const isImport = (r) => Boolean(r && (r.import || r.importFor));
+
+// A local near-duplicate trash entry: the copy kept in its place has other
+// bytes (the recorded keep_sha256 differs from the held sha256), so the
+// held file may be the last exact copy of its bytes. Entries from before
+// the keeper was recorded carry only the 'Similar photo/video ...' reason:
+// they count as near for expiry and the retention purge, but a manual
+// permanent delete still needs the recorded keeper sha256 to verify.
+const SIMILAR_REASON = /^Similar (photo|video)\b/;
+function isLocalNearTrash(t, meta) {
+  if (!t || !meta) return false;
+  if (meta.keep_sha256) return meta.keep_sha256 !== t.sha256;
+  return SIMILAR_REASON.test(meta.reason || '');
+}
 
 // rootOf(path) -> the scan root candidate ({ owner, importFor, ... }) or null.
 function canRemoveFrom(member, members, rootOf) {
@@ -49,14 +66,60 @@ function generatedOf(member, rootOf) {
   return c.cls !== 'media' || c.webOptimized;
 }
 
+// A stored filename link that can still be believed for this copy. Rows
+// written before the scanner judged the link with the file in hand (and
+// unchanged files, which are never rehashed) can carry a link the copy
+// does not deserve: a cache copy, a copy in the 18+ library of a general
+// item, or bytes the item's own hash rules out, all under the item's
+// name while the real file was renamed. Such a copy must not stand as
+// the item's surviving copy for the others, and must not win the keep
+// choice on the link. Its own link still protects itself (checkRemoval,
+// removeSimilar): only its word for the others is withdrawn. An adult
+// item in a general folder is ordinary and stays credible; a general
+// item in the 18+ library does not. A member with no item audience or
+// hash recorded is judged on what is known, as before.
+function credibleLinked(member, rootOf) {
+  if (!member || member.link !== 'filename' || member.item_id == null) return false;
+  if (generatedOf(member, rootOf)) return false;
+  const r = (rootOf && rootOf(member.root)) || {};
+  const itemAudience = member.item_audience != null ? member.item_audience
+    : member.item && member.item.audience != null ? member.item.audience : null;
+  if (r.adult && itemAudience === 'general') return false;
+  if (member.item_sha256 && member.sha256 && member.item_sha256 !== member.sha256) return false;
+  return true;
+}
+
+// The audience class a plan may rely on for one copy. A member built by
+// the service carries its derived class (copy_audience: folder, item and
+// the app's answer for a mixed library). A bare scan row is judged here:
+// an 18+ folder, or an adult item whose hash does not rule this copy
+// out, is adult (never softened); a general answer is inherited only
+// through a credible link; a mixed library with no app answer counts as
+// 18+, as it does for previews. Anything else is unknown.
+function audienceClassOf(member, rootOf) {
+  if (member && ['adult', 'general', 'unknown'].includes(member.copy_audience)) return member.copy_audience;
+  const r = (rootOf && rootOf(member.root)) || {};
+  if (r.adult) return 'adult';
+  const itemAudience = member.item_audience != null ? member.item_audience
+    : member.item && member.item.audience != null ? member.item.audience : null;
+  const shaMismatch = Boolean(member.item_sha256 && member.sha256 && member.item_sha256 !== member.sha256);
+  if (itemAudience === 'adult' && !shaMismatch) return 'adult';
+  if (r.mixedAudience) return 'adult';
+  if (itemAudience === 'general' && credibleLinked(member, rootOf)) return 'general';
+  return 'unknown';
+}
+
 // Best copy to keep among removable copies: an original before a generated
-// copy, linked to an item, then the oldest, then the shortest path.
+// copy, credibly linked to an item, then the oldest, then the shortest
+// path. A copy whose link is not credible ranks below a plain unlinked
+// copy: its name claims an item its place or bytes contradict, so the
+// renamed real file is kept before it whatever the dates say.
 function rank(a, b) {
   const ga = a.generated ? 1 : 0;
   const gb = b.generated ? 1 : 0;
   if (ga !== gb) return ga - gb;
-  const la = a.link === 'filename' ? 0 : 1;
-  const lb = b.link === 'filename' ? 0 : 1;
+  const la = a.credibleLinked ? 0 : a.link === 'filename' && a.item_id != null ? 2 : 1;
+  const lb = b.credibleLinked ? 0 : b.link === 'filename' && b.item_id != null ? 2 : 1;
   if (la !== lb) return la - lb;
   if (a.mtime_ms !== b.mtime_ms) return a.mtime_ms - b.mtime_ms;
   if (a.rel.length !== b.rel.length) return a.rel.length - b.rel.length;
@@ -70,7 +133,13 @@ function rank(a, b) {
 // reach stays anyway, so with one of those present every removable copy can
 // go, except a copy that is the only one linked to its item.
 function planGroup(members, rootOf) {
-  const view = members.map((m) => ({ ...m, generated: generatedOf(m, rootOf), ...canRemoveFrom(m, members, rootOf) }));
+  const view = members.map((m) => ({
+    ...m,
+    generated: generatedOf(m, rootOf),
+    credibleLinked: credibleLinked(m, rootOf),
+    audienceClass: audienceClassOf(m, rootOf),
+    ...canRemoveFrom(m, members, rootOf),
+  }));
   const fixed = view.filter((m) => !m.ok);
   const removable = view.filter((m) => m.ok).sort(rank);
   const keep = new Set(fixed.map((m) => m.id));
@@ -78,32 +147,69 @@ function planGroup(members, rootOf) {
   // move, reject or delete it. One copy Grabbit controls stays as well.
   const anchors = fixed.filter((m) => !isImport(rootOf(m.root))).sort(rank);
   if (!anchors.length && removable.length) keep.add(removable[0].id);
-  // Generated anchors do not stand in for an original: while every anchor
-  // is generated, the best removable original stays too.
-  if (anchors.length && anchors.every((m) => m.generated)) {
+  // Generated anchors do not stand in for an original, and neither does
+  // an anchor whose filename link is not credible (a same-named copy in
+  // an app's 18+ library carrying a general item's link): while every
+  // anchor is one of those, the best removable original stays too, and
+  // it, not the anchor, is the copy to keep.
+  const soundAnchors = anchors.filter((m) => !m.generated
+    && !(m.link === 'filename' && m.item_id != null && !m.credibleLinked));
+  if (anchors.length && !soundAnchors.length) {
     const original = removable.find((m) => !m.generated);
     if (original) keep.add(original.id);
   }
-  // An item keeps at least one linked copy.
+  // An item keeps at least one credibly linked copy. A copy's own link,
+  // credible or not, still holds it here; what a non-credible link cannot
+  // do is satisfy this for another copy.
   for (const m of removable) {
     if (keep.has(m.id) || m.link !== 'filename' || m.item_id == null) continue;
-    const linkedKept = view.some((o) => keep.has(o.id) && o.link === 'filename' && o.item_id === m.item_id);
+    const linkedKept = view.some((o) => keep.has(o.id) && o.credibleLinked && o.item_id === m.item_id);
     if (!linkedKept) keep.add(m.id);
   }
-  const keepId = (anchors.find((m) => !m.generated) || removable.find((m) => !m.generated) || anchors[0] || removable[0] || fixed[0] || {}).id ?? null;
+  const keepId = (soundAnchors[0] || removable.find((m) => !m.generated) || anchors[0] || removable[0] || fixed[0] || {}).id ?? null;
+  const blockedOf = new Map();
+  for (const m of view) {
+    let blocked = m.ok ? null : m.why;
+    if (!blocked) {
+      try { checkRemoval(m, members, rootOf); } catch (e) { blocked = e.message; }
+    }
+    blockedOf.set(m.id, blocked);
+  }
+  // Audience guard, as in the similar plan: a general copy is not
+  // suggested for the trash when only 18+ copies would remain, nor an
+  // 18+ copy when only general ones would. Unknown is not a mismatch.
+  // Only lasting originals count as remaining (not generated, import or
+  // deleted copies), and a generated copy itself is never held by this:
+  // cleaning a cache copy loses no original. The owner may still choose
+  // the removal by hand; it is simply never suggested.
+  const knownMismatch = (a, b) => (a === 'adult' || a === 'general') && (b === 'adult' || b === 'general') && a !== b;
+  const suggested = new Set(view.filter((m) => !blockedOf.get(m.id) && !keep.has(m.id)).map((m) => m.id));
+  const audienceKept = new Set();
+  for (const m of removable) {
+    if (!suggested.has(m.id) || m.generated) continue;
+    if (m.audienceClass !== 'adult' && m.audienceClass !== 'general') continue;
+    const remaining = view.filter((o) => o.id !== m.id && !suggested.has(o.id)
+      && !o.generated && !o.deleted && !isImport(rootOf(o.root)));
+    if (remaining.length && remaining.every((o) => knownMismatch(m.audienceClass, o.audienceClass))) {
+      suggested.delete(m.id);
+      audienceKept.add(m.id);
+    }
+  }
   return {
     keepId,
     members: view.map((m) => {
-      let blocked = m.ok ? null : m.why;
-      if (!blocked) {
-        try { checkRemoval(m, members, rootOf); } catch (e) { blocked = e.message; }
-      }
+      const blocked = blockedOf.get(m.id);
       return {
         id: m.id,
         removable: !blocked,
-        suggested: !blocked && !keep.has(m.id),
+        suggested: suggested.has(m.id),
         keep: m.id === keepId,
-        why: blocked || (m.id === keepId ? 'Best copy to keep' : keep.has(m.id) ? 'Kept: the only copy linked to its item' : null),
+        why: blocked || (m.id === keepId ? 'Best copy to keep'
+          : audienceKept.has(m.id)
+            ? (m.audienceClass === 'general'
+              ? 'Kept: only 18+ copies would remain'
+              : 'Kept: only general copies would remain')
+            : keep.has(m.id) ? 'Kept: the only copy linked to its item' : null),
       };
     }),
   };
@@ -121,7 +227,9 @@ function checkRemoval(member, members, rootOf) {
     throw new TrashError('Kept: the other copies are generated files (thumbnail, poster or cache), not an original');
   }
   if (member.link === 'filename' && member.item_id != null) {
-    const other = members.some((o) => o.id !== member.id && o.link === 'filename' && o.item_id === member.item_id);
+    // The copy that stays must credibly be the item's copy: a same-named
+    // cache or 18+ copy carrying the link does not release this one.
+    const other = members.some((o) => o.id !== member.id && o.item_id === member.item_id && credibleLinked(o, rootOf));
     if (!other) throw new TrashError('Kept: the only copy linked to its item');
   }
 }
@@ -519,8 +627,14 @@ class DupeTrash {
     // keepOf(trashId) -> { keep_root, keep_rel, keep_sha256 } of the copy kept
     // in its place, else null (entries from before 3.0.4 have none).
     this.keepOf = keepOf;
-    // journal: { begin(payload, by) -> id, end(id, ok, error), note(id, result), tx(fn) }
-    // for local moves (optional).
+    // journal: { begin(payload, by, op) -> id, end(id, ok, error),
+    // note(id, result), tx(fn) } for local moves and merges. It (and
+    // onRemoved) is optional only for the legacy exact-copy trash without
+    // dupes.db: the service that offers merges and near-duplicate removals
+    // exists only when dupes.db opened, and server.js then always wires
+    // both. When they are present, a failure to write load-bearing metadata
+    // (record()) or to journal a merge refuses the operation; it is never
+    // silently dropped.
     this.journal = journal;
     this.busy = false;
   }
@@ -631,7 +745,7 @@ class DupeTrash {
     } catch {}
   }
 
-  trashNameFor(row) {
+  ensureTrashDir() {
     // A trash folder made here is a new entry in its parent: that entry is
     // durable before any move can unlink a source into it. Until that sync
     // has succeeded once, every removal retries it (a first attempt that
@@ -653,13 +767,45 @@ class DupeTrash {
       this.dirDurable = true;
       this.syncTop = null;
     }
+  }
+
+  // The name alone, with no filesystem change: a merge journals it (and its
+  // staging name) before the first change it makes.
+  newTrashName(row) {
     return `${this.now()}-${row.id}-${rand()}-${clampName(path.basename(row.rel), 150)}`;
+  }
+
+  trashNameFor(row) {
+    this.ensureTrashDir();
+    return this.newTrashName(row);
   }
 
   record(row, trashName, { by, keepRow, reason }) {
     const id = this.store.trashAdd({ file_id: row.id, root: row.root, rel: row.rel, sha256: row.sha256, bytes: row.bytes, trash_name: trashName, by }, this.now());
     if (this.onRemoved) {
-      try { this.onRemoved(id, row, { keep: keepRow, reason }); } catch {}
+      // The metadata is load-bearing when restore or the permanent-delete
+      // guard reads it back: a merged copy is recognised only by
+      // reason 'merged', and a near duplicate only by a kept sha256 that
+      // differs from the held one. Losing either would silently change what
+      // restore and purge do, so that failure refuses the operation. For an
+      // exact copy the trash row alone is enough, so a metadata failure is
+      // logged and the entry stands.
+      const loadBearing = reason === 'merged'
+        || !!(keepRow && keepRow.sha256 && row.sha256 && keepRow.sha256 !== row.sha256);
+      try {
+        this.onRemoved(id, row, { keep: keepRow, reason });
+      } catch (e) {
+        if (!loadBearing) {
+          console.error(`dupes: trash metadata for ${row.rel} could not be recorded (${e.message}); the trash entry itself stands`);
+          return id;
+        }
+        // No entry without its metadata: close the row just written. Inside
+        // the journal transaction this rolls back with everything else;
+        // without one, the closed row can neither be restored nor purged,
+        // and the journal (when present) is what lists the held copy.
+        try { this.store.trashPurged(id, this.now()); } catch {}
+        throw e;
+      }
     }
     return id;
   }
@@ -670,7 +816,7 @@ class DupeTrash {
   // of a file in the trash folder that nothing lists.
   async moveToTrash(row, doomed, { by, keepRow, reason, kept = null }) {
     const trashName = this.trashNameFor(row);
-    const j = this.journal ? this.journal.begin({ from: row.rel, root: row.root, trashName }, by) : null;
+    const j = this.journal ? this.journal.begin({ from: row.rel, root: row.root, trashName }, by, 'trash') : null;
     try {
       await moveFile(doomed.abs, path.join(this.dir, trashName), row.sha256, doomed.stat, kept);
     } catch (e) {
@@ -682,7 +828,12 @@ class DupeTrash {
       }
       throw e;
     }
-    // The trash row and the journal's close go in one transaction.
+    // The trash row and the journal's close go in one transaction. If
+    // recording load-bearing metadata fails there, both roll back and the
+    // journal stays pending: the copy is in the trash folder under
+    // trashName, listed as an unfinished operation to move back by hand,
+    // with no trash row that could be restored or purged without its
+    // metadata.
     const write = () => {
       const tid = this.record(row, trashName, { by, keepRow, reason });
       if (j != null) this.journal.end(j, true);
@@ -697,6 +848,15 @@ class DupeTrash {
   // one stored file with two names (a hard link), so every library entry that
   // uses either name keeps working. The extra copy's original goes to the
   // trash (restorable); the space comes back when the trash is emptied.
+  //
+  // The merge is journaled as its own operation before its first change,
+  // naming the live name, the kept copy, the held copy's trash name and the
+  // staging name, and closed only after the swap: a crash at any step, or a
+  // copy a refused merge had to leave behind, stays listed as an unfinished
+  // operation instead of an orphan file nothing lists. The trash row and its
+  // metadata are written (in the journal transaction, when there is one)
+  // before the swap, so a metadata failure aborts the merge with the live
+  // name untouched.
   async mergeLocal(dropId, keepId, { by = null } = {}) {
     const row = this.store.dupeFile(dropId);
     const keepRow = this.store.dupeFile(keepId);
@@ -713,37 +873,92 @@ class DupeTrash {
     if (a !== row.sha256 || b !== row.sha256) throw new TrashError('The bytes no longer match; scan again first');
     // The live name is never missing: a link to the kept file waits beside
     // it, the trash gets its own copy of the original (the original stays),
-    // and one rename swaps the name over to the kept file.
+    // and one rename swaps the name over to the kept file. Both names are
+    // chosen first, so the journal can name them before either exists.
     const tmp = path.join(path.dirname(doomed.abs), `.${clampName(path.basename(doomed.abs), 180)}.merge-${rand()}`);
+    const trashName = this.newTrashName(row);
+    const held = path.join(this.dir, trashName);
+    const j = this.journal ? this.journal.begin({
+      from: row.rel, root: row.root, trashName, keep_root: keepRow.root, keep_rel: keepRow.rel, tmp,
+    }, by, 'merge-local') : null;
+    let tmpMade = false;
+    let heldId = null;
+    let placeTried = false;
+    // Undoes the staging and reports what had to stay. The merge temp is a
+    // link to the kept file and can go while it still is that link; the held
+    // copy goes only while the live name still holds the same bytes
+    // (undoCopy), since otherwise it may be their last copy. A held name
+    // whose placing failed part way (its identity never came back) is never
+    // removed blind either. Whatever stays is returned, so the journal can
+    // list it instead of closing over it.
+    const undo = () => {
+      let left = null;
+      if (tmpMade) {
+        let removed = false;
+        let gone = false;
+        try { removed = removeIfSame(tmp, (st) => sameNode(st, kept.stat)); } catch (e) { gone = e.code === 'ENOENT'; }
+        // Not removed and not simply gone: the staging name, or the aside
+        // name it was taken to, is still there to be compared by hand.
+        if (!removed && !gone) left = tmp;
+      }
+      if (heldId) {
+        const at = undoCopy(held, heldId, doomed.abs, doomed.stat, row.rel);
+        if (at) left = at;
+      } else if (placeTried) {
+        let st = null;
+        try { st = fs.lstatSync(held); } catch {}
+        if (st) left = held;
+      }
+      return left;
+    };
+    // A handled failure: undo, close the trash row if one was recorded, and
+    // close the journal only when nothing was left behind. A copy that had
+    // to stay keeps the operation pending, noted with its place.
+    const fail = (err, id = null) => {
+      const left = undo();
+      if (id != null) {
+        try { this.store.trashPurged(id, this.now()); } catch {}
+      }
+      if (j != null) {
+        try {
+          if (left) this.journal.note(j, { keptCopy: left });
+          else this.journal.end(j, false, err.message);
+        } catch (e) {
+          console.error(`dupes: merge of ${row.rel} failed and its journal could not be closed (${e.message}); it stays listed as unfinished`);
+        }
+      }
+      return err;
+    };
+    try {
+      this.ensureTrashDir();
+    } catch (e) {
+      throw fail(e);
+    }
     try {
       fs.linkSync(kept.abs, tmp);
+      tmpMade = true;
     } catch (e) {
-      throw new TrashError(`The files could not share one copy (${e.code || e.message}); nothing changed`);
+      throw fail(new TrashError(`The files could not share one copy (${e.code || e.message}); nothing changed`));
     }
     // The link is made by name: it must be the very file that was hashed,
     // not one a writer put in the keeper's place meanwhile.
     let staged = null;
     try { staged = fs.lstatSync(tmp); } catch {}
     if (!staged || !staged.isFile() || !sameStat(staged, kept.stat)) {
-      try { fs.unlinkSync(tmp); } catch {}
-      throw new TrashError('The copy that stays changed while it was being merged; nothing changed, scan again');
+      // Take the staging name away only while it still holds that file; if
+      // another file has the name now, undo() leaves it and the journal
+      // lists it.
+      if (staged) {
+        try { removeIfSame(tmp, (st) => sameNode(st, staged)); } catch {}
+      }
+      throw fail(new TrashError('The copy that stays changed while it was being merged; nothing changed, scan again'));
     }
-    const trashName = this.trashNameFor(row);
-    const held = path.join(this.dir, trashName);
-    let heldId = null;
+    placeTried = true;
     try {
       heldId = await placeCopy(doomed.abs, held, row.sha256);
     } catch (e) {
-      try { fs.unlinkSync(tmp); } catch {}
-      throw e instanceof TrashError ? e : new TrashError(`The original could not be kept in the trash (${e.code || e.message}); nothing changed`);
+      throw fail(e instanceof TrashError ? e : new TrashError(`The original could not be kept in the trash (${e.code || e.message}); nothing changed`));
     }
-    // Undoes the staging. The merge temp is a link to the kept file and can
-    // always go; the held copy goes only while the live name still holds
-    // the same bytes (undoCopy), since otherwise it may be their last copy.
-    const undo = () => {
-      try { if (sameNode(fs.lstatSync(tmp), kept.stat)) fs.unlinkSync(tmp); } catch {}
-      undoCopy(held, heldId, doomed.abs, doomed.stat, row.rel);
-    };
     // The live drop, the staged link and the held copy must all still be
     // the files this merge hashed and made. Copying to another disk and the
     // database write both take time, so this runs again right before the
@@ -760,34 +975,41 @@ class DupeTrash {
         && !!h && h.isFile() && sameNode(h, heldId) && (!heldId.linked || sameNode(h, doomed.stat));
     };
     const changed = () => new TrashError('The file changed while it was being merged; nothing changed, scan again');
-    if (!intact()) {
-      undo();
-      throw changed();
+    if (!intact()) throw fail(changed());
+    // Recorded before the swap, in the journal transaction when there is
+    // one: a metadata failure rolls the trash row back and aborts here,
+    // with the live name still holding its original file.
+    let id;
+    try {
+      const write = () => this.record(row, trashName, { by, keepRow, reason: 'merged' });
+      id = j != null && this.journal.tx ? this.journal.tx(write) : write();
+    } catch (e) {
+      throw fail(e);
     }
-    const id = this.record(row, trashName, { by, keepRow, reason: 'merged' });
     // The record is written: the last look comes right before the rename.
-    if (!intact()) {
-      undo();
-      this.store.trashPurged(id, this.now());
-      throw changed();
-    }
+    if (!intact()) throw fail(changed(), id);
     // The swap takes the live name aside first: a file a writer put there
     // after the look above goes back instead of being overwritten.
     let swapped = false;
     try {
       swapped = replaceWith(doomed.abs, (st) => sameStat(st, doomed.stat), tmp);
     } catch (e) {
-      undo();
-      this.store.trashPurged(id, this.now());
-      throw new TrashError(`The files could not share one copy (${e.code || e.message}); nothing changed`);
+      throw fail(new TrashError(`The files could not share one copy (${e.code || e.message}); nothing changed`), id);
     }
-    if (!swapped) {
-      undo();
-      this.store.trashPurged(id, this.now());
-      throw changed();
-    }
+    if (!swapped) throw fail(changed(), id);
     try { fsyncDir(path.dirname(doomed.abs)); } catch (e) { console.error(`dupes: merged ${row.rel}, but its folder could not be synced (${e.code || e.message})`); }
     this.seenSame(row, row.rel, doomed.abs);
+    // Closed only now that the swap has happened. If closing fails, the
+    // merge still stands and its id is still the answer: the pending
+    // journal row is the truth the owner checks, not a reason to report a
+    // merge that happened as refused.
+    if (j != null) {
+      try {
+        this.journal.end(j, true);
+      } catch (e) {
+        console.error(`dupes: merged ${row.rel}, but its journal could not be closed (${e.message}); it stays listed as unfinished`);
+      }
+    }
     return id;
   }
 
@@ -859,14 +1081,22 @@ class DupeTrash {
     return { abs, stat: st };
   }
 
+  // The recorded metadata of a held entry (reason and the copy kept in its
+  // place), or null when there is none.
+  metaOf(t) {
+    return this.keepOf ? this.keepOf(t.id) : null;
+  }
+
   // Deletes one held entry for good. Only a file inside the trash folder,
   // recorded in the trash table, not restored and not purged, can go. A file
   // whose bytes are back in service under its original path is refused: the
   // restore did not get recorded, and deleting it could take a live copy.
-  async deletePermanently(trashId) {
+  // confirmNear is the owner's explicit confirmation for a near duplicate
+  // with no exact copy left; only the boolean true counts.
+  async deletePermanently(trashId, { confirmNear = false } = {}) {
     const t = this.store.trashGet(trashId);
     if (!t || t.restored_at || t.purged_at) throw new TrashError('Not in the trash');
-    return this.deleteRow(t);
+    return this.deleteRow(t, { confirmNear: confirmNear === true });
   }
 
   // Another copy that is known to remain: a file outside import folders
@@ -918,28 +1148,89 @@ class DupeTrash {
     }
   }
 
+  // The named keeper of a near-duplicate entry, verified for a manual
+  // permanent delete the owner confirmed: a recorded keeper with other
+  // bytes than the held file, in a known folder outside the import folders,
+  // not a generated file standing in for an original, a real file (no
+  // symlink on the way), still hashing to the recorded keep_sha256 with its
+  // stat unchanged after the hash, and another inode than the held file.
+  // Anything else refuses and the entry stays. Returns { abs, stat }; the
+  // caller looks at the stat once more right before the removal.
+  async nearKeeper(t, meta, held) {
+    const refuse = (why) => new TrashError(`This was a near duplicate, and the copy kept in its place could not be verified (${why}), so it stays in the trash; restore it if you still need it`);
+    if (!meta || !meta.keep_sha256 || meta.keep_sha256 === t.sha256 || !meta.keep_root || !meta.keep_rel) {
+      throw refuse('no kept copy was recorded for it');
+    }
+    const r = this.rootOf(meta.keep_root);
+    if (!r) throw refuse('its folder is no longer scanned');
+    if (isImport(r)) throw refuse('it is only waiting in an import folder');
+    if (!generatedOf(t, this.rootOf) && generatedOf({ root: meta.keep_root, rel: meta.keep_rel }, this.rootOf)) {
+      throw refuse('it is a generated file, not an original');
+    }
+    let rf;
+    try {
+      rf = realFileOf({ root: meta.keep_root, rel: meta.keep_rel });
+    } catch {
+      throw refuse('it is missing, or not a regular file in its folder');
+    }
+    if (held && sameNode(rf.stat, held)) throw refuse('it is the same file as the held copy');
+    let h;
+    try {
+      h = await sha256Of(rf.abs);
+    } catch {
+      throw refuse('it could not be read');
+    }
+    let after = null;
+    try { after = fs.lstatSync(rf.abs); } catch {}
+    if (!after || !after.isFile() || !sameStat(after, rf.stat)) throw refuse('it changed while it was being checked');
+    if (h !== meta.keep_sha256) throw refuse('its bytes no longer match the copy that was kept');
+    if (held && sameNode(after, held)) throw refuse('it is the same file as the held copy');
+    return { abs: rf.abs, stat: after };
+  }
+
   // A held copy goes only while it is still the bytes that were trashed and
   // another verified copy of exactly those bytes remains: the owner's
-  // confirmation alone never deletes what may be the last copy. `still(row)`
-  // is asked again after the slow hashing (a purge passes the current
-  // retention), so a setting changed meanwhile stops the delete.
-  async deleteRow(t, { still = null } = {}) {
+  // confirmation alone never deletes what may be the last copy. The one
+  // exception is a near duplicate the owner confirmed explicitly
+  // (confirmNear): then the named keeper, a different file, is verified
+  // instead, and the last exact copy goes with the owner's word. `auto`
+  // marks the retention purge, which never touches a near entry, not even
+  // when an exact copy has turned up since. `still(row)` is asked again
+  // after the slow hashing (a purge passes the current retention), so a
+  // setting changed meanwhile stops the delete.
+  async deleteRow(t, { still = null, auto = false, confirmNear = false } = {}) {
+    const meta = this.metaOf(t);
+    const near = isLocalNearTrash(t, meta);
+    if (auto && near) {
+      throw new TrashError('This was a near duplicate: the retention purge never deletes it, only the owner can, after confirming it');
+    }
     const f = this.trashedFile(t);
+    // Set when the confirmed near path is taken: the recorded keeper it
+    // verified must still be the recorded keeper after the hashing.
+    let nearConfirmed = false;
+    const metaKey = (m) => (m ? [m.keep_root, m.keep_rel, m.keep_sha256, m.reason].join('\0') : '');
     const current = () => {
       const cur = this.store.trashGet(t.id);
       if (!cur || cur.restored_at || cur.purged_at || cur.trash_name !== t.trash_name) throw new TrashError('Not in the trash');
       if (still && !still(cur)) throw new TrashError('No longer due for deletion');
+      if (nearConfirmed && metaKey(this.metaOf(t)) !== metaKey(meta)) throw new TrashError('The copy kept in its place changed meanwhile; nothing was deleted, try again');
     };
+    // The refusal for a near entry deleted without the owner's explicit
+    // near confirmation (emptying the trash never carries one).
+    const unconfirmedNear = () => new TrashError('This was a near duplicate: the copy kept in its place has other bytes, so no exact copy remains. It stays in the trash unless the near-duplicate delete is confirmed; restore it if you still need it');
     if (f) {
       if (!t.sha256) throw new TrashError('No hash was recorded for this file, so it stays in the trash; restore it if you still need it');
       const [s, held] = await Promise.all([this.survivorOf(t), this.heldIntact(t, f)]);
       if (!held) throw new TrashError('The trashed file no longer matches what was moved to the trash; nothing was deleted, check the trash folder by hand');
-      if (!s) {
-        const keep = this.keepOf ? this.keepOf(t.id) : null;
-        const near = !!(keep && keep.keep_sha256 && keep.keep_sha256 !== t.sha256);
-        throw new TrashError(near
-          ? 'This was a near duplicate: the copy kept in its place has other bytes, so no exact copy remains. It stays in the trash; restore it if you still need it'
-          : 'No other copy of this file could be verified, so it stays in the trash; restore it if you still need it');
+      // An exact copy that remains is enough, as before, near or not. With
+      // none, a near entry goes only on the owner's explicit confirmation,
+      // with the named keeper verified in its place.
+      let stays = s;
+      if (!stays) {
+        if (!near) throw new TrashError('No other copy of this file could be verified, so it stays in the trash; restore it if you still need it');
+        if (confirmNear !== true) throw unconfirmedNear();
+        nearConfirmed = true;
+        stays = await this.nearKeeper(t, meta, held);
       }
       // The row and the retention may have changed while hashing (a restore,
       // a switch to manual cleanup). Read before the last looks, which are
@@ -954,11 +1245,22 @@ class DupeTrash {
         }
       }
       let now = null;
-      try { now = fs.lstatSync(s.abs); } catch {}
-      if (!now || !sameStat(now, s.stat)) throw new TrashError('The copy that stays changed meanwhile; nothing was deleted, try again');
+      try { now = fs.lstatSync(stays.abs); } catch {}
+      if (!now || !sameStat(now, stays.stat)) throw new TrashError('The copy that stays changed meanwhile; nothing was deleted, try again');
       if (!removeIfSame(f.abs, (x) => x.isFile() && sameStat(x, held))) {
         throw new TrashError('The trashed file changed meanwhile; nothing was deleted');
       }
+    } else if (near) {
+      // The held file is already gone, but a near entry is still only
+      // closed on the owner's explicit confirmation, with the keeper
+      // verified: emptying the trash leaves it listed and refused.
+      if (confirmNear !== true) throw unconfirmedNear();
+      nearConfirmed = true;
+      const keeper = await this.nearKeeper(t, meta, null);
+      current();
+      let now = null;
+      try { now = fs.lstatSync(keeper.abs); } catch {}
+      if (!now || !sameStat(now, keeper.stat)) throw new TrashError('The copy that stays changed meanwhile; nothing was deleted, try again');
     } else {
       current();
     }
@@ -967,7 +1269,9 @@ class DupeTrash {
   }
 
   // Empties the whole trash. `expect` ({ files, bytes }) is what the owner
-  // confirmed; if the trash changed since, nothing is deleted.
+  // confirmed; if the trash changed since, nothing is deleted. Emptying
+  // never carries a near confirmation, so a near entry with no exact copy
+  // left is refused and counted in `failed`, never deleted here.
   async emptyAll(expect) {
     const held = this.store.trashHeld();
     const bytes = held.reduce((n, t) => n + t.bytes, 0);
@@ -1129,7 +1433,12 @@ class DupeTrash {
     for (const t of this.store.trashDue(this.now() - hold)) {
       if (!still(t)) continue;
       try {
-        await this.deleteRow(t, { still });
+        // A near entry is never purged by the retention clock, not even
+        // when an exact copy has turned up since: only the owner deletes
+        // it, after confirming it. Skipped before any hashing, so a due
+        // near entry is not re-read every hour either.
+        if (isLocalNearTrash(t, this.metaOf(t))) continue;
+        await this.deleteRow(t, { still, auto: true });
         n++;
       } catch {
         // Left for the owner to look at.
@@ -1139,4 +1448,4 @@ class DupeTrash {
   }
 }
 
-module.exports = { DupeTrash, TrashError, planGroup, checkRemoval, HOLD_MS, realFileOf, sha256Of, placeCopy, moveFile, fsyncDir, removeIfSame, replaceWith };
+module.exports = { DupeTrash, TrashError, planGroup, checkRemoval, credibleLinked, HOLD_MS, realFileOf, sha256Of, placeCopy, moveFile, fsyncDir, removeIfSame, replaceWith, isLocalNearTrash };

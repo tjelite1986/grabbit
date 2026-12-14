@@ -81,6 +81,32 @@ test('a pass finds exact duplicates across roots and links only unique file name
   assert.equal(st.totals.hashed, 3);
 });
 
+test('the same basename in cache and the 18+ library does not link to a general item; the library copy does', async (t) => {
+  const { dir, s, own } = setup(t);
+  const adult = path.join(dir, 'own18');
+  fs.mkdirSync(adult, { recursive: true });
+  const body = 'one clip, three places';
+  write(path.join(own, 'clip.mp4'), body);
+  write(path.join(own, 'cache', 'clip.mp4'), body);
+  write(path.join(adult, 'clip.mp4'), body);
+  const item = s.upsert({ key: 'id:x:clip', filename: 'clip.mp4', creator: 'ann', audience: 'general' });
+  const roots = planRoots([
+    { path: own, label: 'Grabbit', owner: 'grabbit' },
+    { path: adult, label: 'Grabbit 18+', owner: 'grabbit', adult: true },
+  ]);
+  const sc = scanner(s, roots);
+  assert.equal(await sc.pass(), true);
+  const members = s.dupeMembers(sha(body));
+  assert.equal(members.length, 3);
+  const byPlace = Object.fromEntries(members.map((m) => [`${m.root === adult ? 'adult' : 'own'}/${m.rel}`, m]));
+  assert.equal(byPlace['own/clip.mp4'].link, 'filename');
+  assert.equal(byPlace['own/clip.mp4'].item_id, item.id);
+  for (const place of ['own/cache/clip.mp4', 'adult/clip.mp4']) {
+    assert.equal(byPlace[place].link, 'ambiguous', place);
+    assert.equal(byPlace[place].item_id, null, place);
+  }
+});
+
 test('a held original in another app\'s .grabbit-dedupe-trash is never scanned', async (t) => {
   const { s, app } = setup(t);
   write(path.join(app, 'main', 'creator', 'kept.mp4'), 'merged bytes');

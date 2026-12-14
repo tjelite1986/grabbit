@@ -3849,12 +3849,12 @@
 
     // One copy: where it is, then what Grabbit knows about it. A list, not a
     // table: long file paths must wrap on a phone.
-    function memberRow(m) {
+    function memberRow(m, groupAdult = false) {
       const who = m.item_id
         ? [m.creator ? h('b', null, m.creator) : null, m.title ? ` ${m.title}` : null, m.site ? h('span', { class: 'muted' }, ` · ${m.site}`) : null, ' ', m.audience ? audienceChip(m.audience) : null]
-        : h('span', { class: 'muted' }, m.link === 'ambiguous' ? 'Not linked: two items share this file name' : 'Not linked to an item');
+        : h('span', { class: 'muted' }, m.link === 'ambiguous' ? 'Not linked: this file name does not identify one item copy' : 'Not linked to an item');
       const ext = ((/\.([a-z0-9]+)$/i.exec(m.rel) || [])[1] || '').toLowerCase();
-      const src = `/api/hub/dupes/file/${m.id}`;
+      const src = `/api/hub/dupes/file/${m.id}${groupAdult || m.audience === 'adult' || m.adultFolder || m.mixedFolder ? '?adult=1' : ''}`;
       const preview = ['mp4', 'm4v', 'mov', 'webm', 'mkv'].includes(ext)
         ? h('video', { class: 'dupe-preview', src: `${src}#t=0.1`, controls: true, preload: 'metadata', muted: true, playsinline: true })
         : ['jpg', 'jpeg', 'png', 'webp', 'gif', 'avif'].includes(ext)
@@ -3921,7 +3921,7 @@
               g.removable && !(g.ack && g.ack.current)
                 ? h('button', { class: 'btn small ghost danger', type: 'button', onclick: () => removeGroup(g) }, `Remove ${g.removable} extra`)
                 : null),
-            h('ul', { class: 'rows dupe-grid' }, g.members.map(memberRow)))),
+            h('ul', { class: 'rows dupe-grid' }, g.members.map((m) => memberRow(m, g.members.some((x) => x.audience === 'adult' || x.adultFolder || x.mixedFolder)))))),
           pager(page, d.total, SIZE, (n) => { page = n; fill(); }) || '');
         }
         if (d.scan.state === 'running' && location.hash.startsWith('#/duplicates')) poll = setTimeout(() => fill({ poll: true }), 4000);

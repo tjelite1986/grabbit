@@ -73,6 +73,7 @@ const dupeStore = require('./dupe-store');
 const { Analyzer: DupeAnalyzer, readCfg: readDupeCfg } = require('./dupe-analyzer');
 const { ModelManager: DupeModels } = require('./dupe-ai');
 const { AppAdapter, readToken: readDedupeToken } = require('./dupe-adapters');
+const dupeClassify = require('./dupe-classify');
 const { DupeService } = require('./dupe-service');
 const dupeRoutes = require('./dupe-routes');
 const stateFile = require('./state-file');
@@ -3985,6 +3986,48 @@ function isRetiredDupeRoot(p, rel = '') {
 // another root (Codex phase-0 B7).
 const dupeRoots = () => dupeScan.planRoots(DUPE_ROOT_CANDIDATES, [DATA_DIR, INBOX_DROP_DIR, ...DUPE_RETIRED_ROOTS]);
 const dupeRootOf = (p) => DUPE_ROOT_CANDIDATES.find((r) => r.path && r.path === p) || null;
+// The class of the item a scanned copy is linked to (file_hashes.item_id),
+// or null when it is linked to none. The copy's folder alone does not say
+// it: an adult item's file can sit in a general folder.
+const dupeItemAudience = (itemId) => {
+  if (itemId == null || !ITEM_STORE || !ITEM_STORE.raw) return null;
+  try {
+    const r = ITEM_STORE.raw.prepare('SELECT audience FROM items WHERE id = ?').get(itemId);
+    return r ? r.audience : null;
+  } catch { return null; }
+};
+// What a trash entry records as its audience: adult wins across the removed
+// copy and the copy kept in its place, by folder or by linked item of
+// either. The read side derives the class again from every signal still
+// present (DupeService.trashAudience), so this only has to be right, not
+// complete; recording the folder alone stored an adult item in a general
+// folder as unknown, and the entry was then listed and previewed.
+const dupeRemovedAudience = (row, keep) => dupeClassify.stricterAudience(
+  dupeClassify.audienceOf(dupeRootOf(row.root) || {}, dupeItemAudience(row.item_id)),
+  keep ? dupeClassify.audienceOf(dupeRootOf(keep.root) || {}, dupeItemAudience(keep.item_id)) : 'unknown',
+);
+// The compare preview's gate when the Duplicate Manager service is not
+// running (dupes.db could not be opened): the same adult-wins derivation
+// over the copy and its identical twins, except that no app answer can
+// verify a mixed-audience copy as general, so such a copy counts as 18+.
+// With the service running its copyAudience decides instead.
+const dupeFallbackAudience = (row) => {
+  const own = dupeClassify.audienceOf(dupeRootOf(row.root) || {}, dupeItemAudience(row.item_id));
+  if (own === 'adult') return 'adult';
+  if ((dupeRootOf(row.root) || {}).mixedAudience) return 'adult';
+  if (row.sha256 && ITEM_STORE && ITEM_STORE.raw) {
+    try {
+      const twins = ITEM_STORE.raw.prepare(`SELECT f.root, i.audience AS item_audience
+        FROM file_hashes f LEFT JOIN items i ON i.id = f.item_id
+        WHERE f.gone_at IS NULL AND f.sha256 = ?`).all(row.sha256);
+      for (const twin of twins) {
+        const r = dupeRootOf(twin.root) || {};
+        if (r.adult || r.mixedAudience || twin.item_audience === 'adult') return 'adult';
+      }
+    } catch { /* the copy's own answer above stands */ }
+  }
+  return own;
+};
 // Smart Duplicate Manager 2.0 state: dupes.db, attached to items.db's
 // connection (dupe-store.js). items.db itself keeps schema 6, so 3.0.3 can
 // still open it after a rollback.
@@ -4006,18 +4049,19 @@ const DUPE_TRASH = ITEM_STORE && ITEM_STORE.trashAdd ? new DupeTrash({
   holdMs: () => (ITEM_STORE ? readDupeCfg(ITEM_STORE).trashRetentionDays * 24 * 3600 * 1000 : 0),
   onRemoved: DUPE_DX ? (id, row, info) => {
     const r = dupeRootOf(row.root) || {};
-    const kind = require('./dupe-classify').kindOf(row.rel);
+    const kind = dupeClassify.kindOf(row.rel);
     const k = info.keep || {};
     DUPE_DX.putTrashMeta(id, {
       reason: info.reason || 'Identical copy', app: r.app || 'Grabbit', kind,
-      audience: require('./dupe-classify').audienceOf(r, null), keep_root: k.root || null, keep_rel: k.rel || null,
+      audience: dupeRemovedAudience(row, info.keep), keep_root: k.root || null, keep_rel: k.rel || null,
       keep_sha256: k.sha256 || null,
     });
   } : null,
-  // Local moves into the trash are journaled like app operations, so one
-  // cut short by a crash is listed under unfinished operations.
+  // Local moves into the trash and local merges are journaled like app
+  // operations, so one cut short by a crash is listed under unfinished
+  // operations.
   journal: DUPE_DX ? {
-    begin: (payload, by) => DUPE_DX.opBegin('grabbit', 'trash', payload, by, Date.now()),
+    begin: (payload, by, op = 'trash') => DUPE_DX.opBegin('grabbit', op, payload, by, Date.now()),
     end: (id, ok, error = null) => DUPE_DX.opEnd(id, ok, { error }, Date.now()),
     note: (id, result) => DUPE_DX.opNote(id, result),
     tx: (fn) => DUPE_DX.tx(fn),
@@ -5369,7 +5413,7 @@ app.get('/api/hub/dupes', (req, res) => {
     for (const g of groups.items) {
       g.members = g.members.map((m) => {
         const r = rootOf.get(m.root) || {};
-        return { ...m, rootLabel: r.label || m.root, app: r.app || null, owner: r.owner || null, adultFolder: Boolean(r.adult) };
+        return { ...m, rootLabel: r.label || m.root, app: r.app || null, owner: r.owner || null, adultFolder: Boolean(r.adult), mixedFolder: Boolean(r.mixedAudience) };
       });
       // The same bytes in an 18+ folder and in a folder a general app reads:
       // worth the owner's eye even when the group is otherwise harmless.
@@ -5391,6 +5435,10 @@ app.get('/api/hub/dupes', (req, res) => {
 // GET /api/hub/dupes/file/:id -> a scanned file, for the preview in a group.
 // Read only: the row must be a present file of a known scan root, the path
 // must stay inside that root, a symlink is refused, and only media is served.
+// The original bytes are served, so a copy whose derived audience is 18+
+// (an adult folder or item, or an identical twin that is either) needs a
+// view that shows 18+ (?adult=1), like the thumbnail and trash previews;
+// an enumerable id must not bypass the list's hide filter.
 app.get('/api/hub/dupes/file/:id', (req, res) => {
   const store = metaStore(res);
   if (!store) return;
@@ -5399,6 +5447,13 @@ app.get('/api/hub/dupes/file/:id', (req, res) => {
     const row = store.hashedFile(req.params.id);
     if (!row || !DUPE_ROOT_CANDIDATES.some((r) => r.path && r.path === row.root)) return notFound();
     if (isRetiredDupeRoot(row.root, row.rel)) return notFound();
+    if (req.query.adult !== '1') {
+      const full = store.dupeFile ? store.dupeFile(req.params.id) : null;
+      const aud = DUPE_SERVICE && full ? DUPE_SERVICE.copyAudience(full)
+        : full ? dupeFallbackAudience(full)
+          : dupeClassify.audienceOf(dupeRootOf(row.root) || {}, null);
+      if (aud === 'adult') return notFound();
+    }
     const abs = path.resolve(row.root, row.rel);
     if (!abs.startsWith(path.resolve(row.root) + path.sep)) return notFound();
     const kind = mediaViewer.kindOfName(abs);
