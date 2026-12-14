@@ -698,12 +698,17 @@ class DupeTrash {
   // that stays (a near duplicate the owner chose). Same safety as remove():
   // only Grabbit's own folders, never a copy linked to a library item, and
   // both files are read again and must still have the bytes the scan saw.
-  async removeSimilar(fileId, keepId, { by = null, reason = null } = {}) {
+  // expectSha and expectKeepSha: the contents the caller chose between; a row
+  // that has got other contents since then, in the same place, is refused.
+  async removeSimilar(fileId, keepId, { by = null, reason = null, expectSha = null, expectKeepSha = null } = {}) {
     const row = this.store.dupeFile(fileId);
     const keepRow = this.store.dupeFile(keepId);
     if (!row || !row.sha256) throw new TrashError('That copy is no longer there; scan again');
     if (!keepRow || !keepRow.sha256) throw new TrashError('The copy that stays is gone; scan again');
     if (row.id === keepRow.id) throw new TrashError('Choose another copy to keep');
+    if ((expectSha != null && row.sha256 !== expectSha) || (expectKeepSha != null && keepRow.sha256 !== expectKeepSha)) {
+      throw new TrashError('The copies changed since you chose; check them again');
+    }
     const r = this.rootOf(row.root);
     if (!r || r.owner !== 'grabbit') throw new TrashError(r && r.app ? `${r.app} owns this file` : 'Unknown folder');
     if (row.link === 'filename' && row.item_id != null) throw new TrashError('Kept: a library item uses this file');

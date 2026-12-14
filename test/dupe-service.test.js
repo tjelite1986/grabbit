@@ -2709,3 +2709,261 @@ test('a wrong copy carrying the item name does not take the keep choice from the
   );
   assert.ok(fs.existsSync(path.join(own, 'clip-c.mp4')));
 });
+
+// --- a group that changed while its page was open ----------------------------------
+
+async function changedGroup(t) {
+  const env = setup(t);
+  const { own, scan, dx, svc } = env;
+  for (const n of ['a', 'b', 'x', 'y']) write(path.join(own, `${n}.jpg`), `picture ${n}`, 1000);
+  await scan();
+  const put = (...names) => {
+    dx.replaceGroups('photo', [{ match: 'similar', score: 0.9, members: names.map((n) => ({ sha256: sha(`picture ${n}`), score: 0.9 })) }]);
+    svc.invalidate();
+  };
+  put('a', 'b');
+  return { ...env, put, shown: svc.list({ tab: 'photos' }).items[0] };
+}
+const decisionsOf = (dx) => ({ pairs: [...dx.allDecisions()], reviews: [...dx.reviewsFor('photo').keys()] });
+
+test('every action on a similar group is refused when the group is not the one the page showed', async (t) => {
+  const { own, dx, svc, put, shown } = await changedGroup(t);
+  assert.match(shown.mark, /^[0-9a-f]{32}$/);
+  const files = snapshot(own);
+  const refused = async (label, mark) => {
+    for (const action of ['keep', 'keep_both', 'keep_selected', 'trash_extras', 'mark_known', 'ignore', 'reopen', 'merge', 'hold', 'delete']) {
+      await assert.rejects(svc.act(shown.key, action, { keep: [shown.members[0].id], mark }),
+        (e) => e.status === 409 && e.code === 'group_changed' && /This group has changed/.test(e.message), `${action}, ${label}`);
+    }
+    for (const dryRun of [true, false]) {
+      await assert.rejects(svc.batch({ keys: [shown.key], marks: new Map(mark ? [[shown.key, mark]] : []), action: 'mark_reviewed', dryRun }),
+        (e) => e.code === 'group_changed', `batch, ${label}`);
+    }
+  };
+  await refused('no mark sent', null);
+  // The old numbering gave the same number to other files. Forced here: the
+  // mark must hold on its own.
+  dx.replaceGroups('photo', []);
+  const at = (names) => JSON.stringify(names.map((n) => ({ sha256: sha(`picture ${n}`), score: 0.9 })));
+  svc.db.prepare(`INSERT INTO dx.sim_groups (id, kind, match, score, signature, members, run, at) VALUES (?, 'photo', 'similar', 0.9, 'photo:forced', ?, 1, 1)`)
+    .run(Number(shown.key.split(':')[1]), at(['x', 'y']));
+  svc.invalidate();
+  assert.equal(svc.list({ tab: 'photos' }).items[0].key, shown.key, 'the number now names other files');
+  await refused('the number names other files', shown.mark);
+  put('x', 'y');
+  await refused('the number is retired', shown.mark);
+  assert.deepEqual(decisionsOf(dx), { pairs: [], reviews: [] });
+  assert.deepEqual(snapshot(own), files);
+});
+
+test('an unchanged group still takes its actions after a regroup, also in a batch', async (t) => {
+  const { dx, svc, put, shown } = await changedGroup(t);
+  put('b', 'a');
+  assert.equal((await svc.act(shown.key, 'ignore', { mark: shown.mark })).status, 'ignored');
+  assert.equal((await svc.act(shown.key, 'reopen', { mark: shown.mark })).status, 'open');
+  const pick = await svc.batch({ filter: { tab: 'photos' }, action: 'mark_reviewed', dryRun: true });
+  assert.deepEqual(pick.marks, { [shown.key]: shown.mark });
+  const out = await svc.batch({ keys: pick.keys, marks: new Map(Object.entries(pick.marks)), action: 'mark_reviewed', dryRun: false });
+  assert.equal(out.done, 1);
+  assert.equal((await svc.act(shown.key, 'keep_both', { mark: shown.mark })).status, 'keep_all');
+  assert.equal(dx.allDecisions().size, 1);
+});
+
+test('one changed group refuses a whole batch before anything is marked', async (t) => {
+  const { own, scan, dx, svc, shown } = await changedGroup(t);
+  write(path.join(own, 'same1.jpg'), 'same bytes', 1000);
+  write(path.join(own, 'same2.jpg'), 'same bytes', 2000);
+  await scan();
+  svc.invalidate();
+  const exact = svc.list({ tab: 'identical' }).items[0];
+  assert.match(exact.mark, /^[0-9a-f]{32}$/);
+  // An exact key is its content, so a decision about it needs no mark.
+  await assert.rejects(svc.batch({ keys: [exact.key, shown.key], marks: new Map([[shown.key, '0'.repeat(32)]]), action: 'ignore', dryRun: false }), (e) => e.status === 409);
+  assert.equal(svc.findGroup(exact.key).status, 'open');
+  assert.equal((await svc.batch({ keys: [exact.key, shown.key], marks: new Map([[shown.key, shown.mark]]), action: 'ignore', dryRun: false })).done, 2);
+  assert.equal(dx.reviewsFor('photo').size, 1);
+});
+
+test('a regroup while a removing action asks the app stops that action', async (t) => {
+  const { own, svc, put, shown } = await changedGroup(t);
+  const files = snapshot(own);
+  const ask = svc.refreshAppRefs;
+  svc.refreshAppRefs = async (...a) => { const r = await ask.apply(svc, a); put('a', 'b', 'x'); return r; };
+  await assert.rejects(svc.act(shown.key, 'keep_selected', { keep: [shown.members[0].id], mark: shown.mark }), (e) => e.code === 'group_changed');
+  assert.deepEqual(snapshot(own), files);
+});
+
+// --- decisions when a regroup changes the files of a group -------------------------
+
+const photoGroup = (svc) => svc.list({ tab: 'photos', status: 'all' }).items[0];
+
+test('a decision follows a group that lost a file, and reopen takes it back', async (t) => {
+  for (const [action, status] of [['keep', 'reviewed'], ['ignore', 'ignored'], ['mark_known', 'reviewed']]) {
+    const { dx, svc, put } = await changedGroup(t);
+    put('a', 'b', 'x');
+    let g = photoGroup(svc);
+    await svc.act(g.key, action, { mark: g.mark });
+    put('a', 'b');
+    g = photoGroup(svc);
+    assert.equal(g.status, status, action);
+    assert.equal(g.earlier, null);
+    await svc.act(g.key, 'reopen', { mark: g.mark });
+    g = photoGroup(svc);
+    assert.equal(g.status, 'open', `${action}: reopened`);
+    assert.equal(g.earlier, null, 'reopened on purpose: no word about the old decision');
+    assert.deepEqual([...dx.reviewsFor('photo').values()].map((r) => r.decision).sort(), ['open', status].sort());
+    // Another decision replaces the note that it was reopened.
+    await svc.act(g.key, 'ignore', { mark: g.mark });
+    assert.equal(photoGroup(svc).status, 'ignored');
+  }
+});
+
+test('reopening one part of a split group leaves the decision about the other part', async (t) => {
+  const { dx, svc, put } = await changedGroup(t);
+  const pair = (...names) => ({ match: 'similar', score: 0.9, members: names.map((n) => ({ sha256: sha(`picture ${n}`), score: 0.9 })) });
+  const statusOf = (n) => svc.list({ tab: 'photos', status: 'all' }).items.find((g) => g.members.some((m) => m.name === `${n}.jpg`)).status;
+  put('a', 'b', 'x', 'y');
+  let g = photoGroup(svc);
+  await svc.act(g.key, 'ignore', { mark: g.mark });
+  dx.replaceGroups('photo', [pair('a', 'b'), pair('x', 'y')]);
+  svc.invalidate();
+  assert.deepEqual([statusOf('a'), statusOf('x')], ['ignored', 'ignored']);
+  g = svc.list({ tab: 'photos', status: 'all' }).items.find((z) => z.members.some((m) => m.name === 'a.jpg'));
+  await svc.act(g.key, 'reopen', { mark: g.mark });
+  assert.deepEqual([statusOf('a'), statusOf('x')], ['open', 'ignored']);
+});
+
+test('a reviewed row without a note, as older builds left after a removal, judges only its own group', async (t) => {
+  const { dx, svc, put } = await changedGroup(t);
+  put('a', 'b', 'x');
+  dx.setReview(photoGroup(svc).signature, 'photo', 'reviewed', { by: 'owner' });
+  svc.invalidate();
+  assert.equal(photoGroup(svc).status, 'reviewed');
+  put('a', 'b');
+  const g = photoGroup(svc);
+  assert.equal(g.status, 'open');
+  assert.equal(g.earlier, null);
+});
+
+// --- removing actions and copies the page never showed ------------------------------
+
+test('a removing action is refused when another file with the same bytes took a copy\'s place', async (t) => {
+  const { own, scan, svc, shown } = await changedGroup(t);
+  const a = shown.members.find((m) => m.name === 'a.jpg');
+  // Same contents, another file: the group number and the contents still match.
+  fs.rmSync(path.join(own, 'b.jpg'));
+  write(path.join(own, 'elsewhere', 'b2.jpg'), 'picture b', 1000);
+  await scan();
+  const now = svc.list({ tab: 'photos' }).items[0];
+  assert.equal(now.key, shown.key);
+  assert.equal(now.signature, shown.signature);
+  const files = snapshot(own);
+  await assert.rejects(svc.act(shown.key, 'keep_selected', { keep: [a.id], mark: shown.mark }), (e) => e.code === 'group_changed');
+  assert.deepEqual(snapshot(own), files);
+  assert.equal((await svc.act(now.key, 'keep_selected', { keep: [a.id], mark: now.mark })).done.length, 1);
+});
+
+test('a file that got other contents in the same place is never removed on an old choice', async (t) => {
+  const { s, own, svc, shown } = await changedGroup(t);
+  const stays = shown.members.find((m) => m.id === shown.keepId);
+  const goes = shown.members.find((m) => m.id !== shown.keepId);
+  // The scan has read new contents into a row while the list is still cached.
+  const replace = (m, body) => {
+    write(path.join(own, m.name), body, 3000);
+    const st = fs.statSync(path.join(own, m.name));
+    s.raw.prepare('UPDATE file_hashes SET sha256 = ?, bytes = ?, mtime_ms = ?, ino = ? WHERE id = ?').run(sha(body), st.size, st.mtimeMs, st.ino, m.id);
+  };
+  for (const changed of [goes, stays]) {
+    for (const m of [goes, stays]) replace(m, `picture ${m.name[0]}`);
+    svc.invalidate();
+    const g = svc.build().groups.find((x) => x.key === shown.key);
+    replace(changed, 'something else entirely');
+    const files = snapshot(own);
+    const out = await svc.applyGroup(g, 'keep_selected', { keep: [stays.id] });
+    assert.equal(out.done.length, 0);
+    assert.match(out.refused[0].error, /changed since you chose/, `${goes.name} goes, ${changed.name} changed`);
+    assert.deepEqual(snapshot(own), files);
+  }
+});
+
+test('a copy the page said would stay is not removed when the app\'s fresh answer allows it', async (t) => {
+  const { svc, shown } = await changedGroup(t);
+  const stays = shown.keepId;
+  const applied = [];
+  svc.applyMember = async (g, m) => { applied.push(m.name); return {}; };
+  // What was shown: the second copy stays whatever is chosen.
+  const plan = svc.planSimilar;
+  let allowed = false;
+  svc.planSimilar = (members, match) => {
+    const p = plan.call(svc, members, match);
+    if (!allowed) for (const m of members) if (m.id !== stays) { m.action = null; m.why = 'Kept'; }
+    return p;
+  };
+  svc.invalidate();
+  const g = svc.list({ tab: 'photos' }).items[0];
+  svc.refreshAppRefs = async () => { allowed = true; svc.invalidate(); };
+  await assert.rejects(svc.act(g.key, 'keep_selected', { keep: [stays], mark: g.mark }), (e) => e.code === 'group_changed');
+  assert.deepEqual(applied, []);
+  // A decision is about the contents only, so it is still taken.
+  assert.equal((await svc.act(g.key, 'ignore', { mark: g.mark })).status, 'ignored');
+  const now = svc.list({ tab: 'photos', status: 'all' }).items[0];
+  await svc.act(now.key, 'keep_selected', { keep: [stays], mark: now.mark });
+  assert.equal(applied.length, 1);
+});
+
+test('removing identical copies needs the mark of the group as shown, one by one and in a batch', async (t) => {
+  const { own, scan, svc } = setup(t);
+  for (const n of ['one', 'two']) write(path.join(own, `${n}.jpg`), 'same bytes', 1000);
+  await scan();
+  const shown = svc.list({ tab: 'identical' }).items[0];
+  write(path.join(own, 'three.jpg'), 'same bytes', 1000);
+  await scan();
+  const files = snapshot(own);
+  const changed = (e) => e.status === 409 && e.code === 'group_changed';
+  for (const mark of [shown.mark, null]) {
+    for (const action of ['keep_selected', 'trash_extras', 'merge', 'hold', 'delete']) {
+      await assert.rejects(svc.act(shown.key, action, { keep: [shown.members[0].id], mark }), changed, `${action}, ${mark}`);
+    }
+    for (const dryRun of [true, false]) {
+      await assert.rejects(svc.batch({ keys: [shown.key], marks: new Map(mark ? [[shown.key, mark]] : []), action: 'trash_extras', dryRun, expect: { files: 2 } }), changed);
+    }
+  }
+  assert.deepEqual(snapshot(own), files);
+  const now = svc.list({ tab: 'identical' }).items[0];
+  const out = await svc.batch({ keys: [now.key], marks: new Map([[now.key, now.mark]]), action: 'trash_extras', dryRun: false, expect: { files: 2 } });
+  assert.equal(out.done, 2);
+});
+
+test('a group with a new file opens again and says it was judged before', async (t) => {
+  const { svc, put } = await changedGroup(t);
+  let g = photoGroup(svc);
+  await svc.act(g.key, 'ignore', { mark: g.mark });
+  put('a', 'b', 'x');
+  g = photoGroup(svc);
+  assert.equal(g.status, 'open');
+  assert.equal(g.earlier.decision, 'ignored');
+  assert.equal(g.earlier.added, 1);
+  put('a', 'b', 'x', 'y');
+  assert.equal(photoGroup(svc).earlier.added, 2);
+  // One shared file says nothing about the others.
+  put('a', 'x');
+  g = photoGroup(svc);
+  assert.equal(g.status, 'open');
+  assert.equal(g.earlier, null);
+  put('a', 'b');
+  assert.equal(photoGroup(svc).status, 'ignored', 'the judged group itself');
+});
+
+test('removing one copy does not judge the copies that stay', async (t) => {
+  const { svc, dx, put } = await changedGroup(t);
+  put('a', 'b', 'x');
+  let g = photoGroup(svc);
+  const keep = g.members.slice(0, 2).map((m) => m.id);
+  const out = await svc.act(g.key, 'keep_selected', { keep, mark: g.mark });
+  assert.equal(out.done.length, 1);
+  assert.equal(dx.reviewsFor('photo').size, 1);
+  g = photoGroup(svc);
+  assert.equal(g.files, 2);
+  assert.equal(g.status, 'open');
+  assert.equal(g.earlier, null);
+});

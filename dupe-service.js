@@ -47,6 +47,19 @@ class DupeError extends Error {
 const TABS = ['identical', 'photos', 'videos', 'cache'];
 const SORTS = ['space', 'similarity', 'size', 'newest', 'oldest', 'type'];
 const MAX_BATCH_GROUPS = 2000;
+// A short fingerprint of a group as the page showed it, sent back with an
+// action so that it reaches what the owner saw. Two halves: the contents, all a
+// decision is about, and the plan: which file stands for each content, what can
+// be done with it and which copy stays. A removal needs both, so it never takes
+// another file with the same bytes, or a copy the page said would stay. The
+// full list grows with the group, and a batch names up to 2000 of them.
+const short = (text) => crypto.createHash('sha256').update(text).digest('hex').slice(0, 16);
+const markOf = (signature, members, keepId) => short(signature) + short(JSON.stringify([keepId, members
+  .map((m) => [m.id, m.sha256, m.action || null, Boolean(m.suggested), Boolean(m.recommended), m.holdTo || m.linkTo || m.deleteTo || m.holdImportTo || null])
+  .sort((a, b) => a[0] - b[0])]));
+const sameContents = (a, b) => String(a).slice(0, 16) === String(b).slice(0, 16);
+// Actions that take copies out of their folder.
+const REMOVING = new Set(['keep_selected', 'trash_extras', 'merge', 'hold', 'delete']);
 // The trash reason for an app copy no post used, held by the app on request.
 const APP_HOLD_REASON = 'Held in the app (no post used it)';
 // The trash reason for a post the app soft-deleted at Grabbit's request.
@@ -81,6 +94,52 @@ const sha256File = (file) => new Promise((resolve, reject) => {
   fs.createReadStream(file).on('error', reject).on('data', (c) => h.update(c)).on('end', () => resolve(h.digest('hex')));
 });
 
+// What a removing action leaves as a note. The copies that stayed were not
+// judged against each other, so this review is for that exact group only.
+const REMOVED_NOTE = 'Copies removed';
+// What Keep leaves. Older builds left no note for either, so a 'reviewed' row
+// without one may be a removal and also counts for its exact group only.
+const KEPT_NOTE = 'Group reviewed';
+
+// Reviews of one kind, for finding the ones about the same files after a
+// regroup changed which files are in a group.
+class ReviewIndex {
+  constructor(reviews) {
+    this.by = new Map(); // "prefix:sha" -> reviews naming it
+    for (const r of reviews.values()) {
+      if (r.decision === 'reviewed' && (!r.note || r.note === REMOVED_NOTE)) continue;
+      const cut = r.signature.indexOf(':');
+      const prefix = r.signature.slice(0, cut);
+      const rv = { ...r, shas: new Set(r.signature.slice(cut + 1).split(',')) };
+      for (const sha of rv.shas) {
+        const k = `${prefix}:${sha}`;
+        if (!this.by.has(k)) this.by.set(k, []);
+        this.by.get(k).push(rv);
+      }
+    }
+  }
+
+  // The newest review of a group that held all of these files, or null: a
+  // group that only lost files is still the judged one. Of two from the same
+  // moment the smaller group is the more specific answer.
+  covering(prefix, shas) {
+    return (this.by.get(`${prefix}:${shas[0]}`) || [])
+      .filter((r) => shas.every((x) => r.shas.has(x)))
+      .sort((a, b) => b.at - a.at || a.shas.size - b.shas.size)[0] || null;
+  }
+
+  // The review that shares the most files (two or more) with a group that
+  // also has files nobody judged: { decision, at, added }, or null.
+  earlier(prefix, shas) {
+    const found = new Map(); // review -> how many of the files it names
+    for (const x of shas) {
+      for (const r of this.by.get(`${prefix}:${x}`) || []) if (r.decision !== 'open') found.set(r, (found.get(r) || 0) + 1);
+    }
+    const [top] = [...found].map(([r, n]) => ({ r, n })).filter((x) => x.n >= 2).sort((a, b) => b.n - a.n || b.r.at - a.r.at);
+    return top ? { decision: top.r.decision, at: top.r.at, added: shas.length - top.n } : null;
+  }
+}
+
 class DupeService {
   constructor(o) {
     this.store = o.store;
@@ -96,6 +155,12 @@ class DupeService {
     this.log = o.log || ((m) => console.log(`dupes: ${m}`));
     this.now = o.now || Date.now;
     this.cache = null;
+    // New groups show at once, not when the cached list runs out.
+    if (this.analyzer) {
+      this.analyzer.onGrouped = () => this.invalidate();
+      this.analyzer.actionRunning = () => Boolean(this.busy);
+      this.analyzer.scanRunning = () => Boolean(this.scanner && ['walking', 'hashing'].includes(this.scanner.phase));
+    }
     // What a mixed-audience app (egram) reported for its copies:
     // "root\0rel" -> { aud: 'general' | 'adult', ino, mtime, at }. An answer
     // holds for AUD_TTL_MS only: a post's audience can change in the app
@@ -1358,6 +1423,7 @@ class DupeService {
         bySha.get(f.sha256).push(f);
       }
       const revs = new Map([...this.dx.reviewsFor(kind), ...this.dx.reviewsFor(`${kind}-partial`)]);
+      const index = new ReviewIndex(revs);
       for (const g of sims) {
         const members = [];
         for (const sm of g.members) {
@@ -1385,11 +1451,13 @@ class DupeService {
         }
         if (members.length < 2) continue;
         const plan = this.planSimilar(members, g.match);
-        const sig = signatureOf(g.match === 'partial' ? `${kind}-partial` : kind, members.map((m) => m.sha256));
-        const rv = revs.get(sig);
+        const prefix = g.match === 'partial' ? `${kind}-partial` : kind;
+        const shas = members.map((m) => m.sha256);
+        const sig = signatureOf(prefix, shas);
+        const rv = revs.get(sig) || index.covering(prefix, shas);
         groups.push(this.groupView({
           key: `${kind}:${g.id}`, tab, match: g.match, score: g.score, members, plan, explain: g.explain,
-          status: rv ? rv.decision : 'open', signature: sig,
+          status: rv ? rv.decision : 'open', signature: sig, earlier: rv ? null : index.earlier(prefix, shas),
         }));
       }
     }
@@ -1429,6 +1497,8 @@ class DupeService {
       recommendation: g.plan.recommendation,
       explain: g.explain || null,
       signature: g.signature || null,
+      earlier: g.earlier || null,
+      mark: markOf(g.signature || g.key, members, g.plan.keepId),
       members,
     };
   }
@@ -1514,6 +1584,21 @@ class DupeService {
     return g;
   }
 
+  // Refuses an action on a group that is not as the page showed it. An exact
+  // group's key is its content, so a decision about it needs no mark; removing
+  // copies does, since a scan can have added or replaced one. `mark` undefined
+  // is a call from inside Grabbit; null is a page that sent none.
+  checkMark(key, g, mark, action) {
+    const removing = REMOVING.has(action);
+    if (mark === undefined || (String(key).startsWith('exact:') && !removing)) return;
+    if (!g || !(removing ? g.mark === mark : sameContents(g.mark, mark))) throw Object.assign(new DupeError('This group has changed. Refresh the list.', 409), { code: 'group_changed' });
+  }
+
+  findMarked(key, mark, action) {
+    this.checkMark(key, this.build().groups.find((x) => x.key === String(key)), mark, action);
+    return this.findGroup(key);
+  }
+
   // --- overview -----------------------------------------------------------------
   overview() {
     const b = this.build();
@@ -1573,14 +1658,18 @@ class DupeService {
   // --- actions on one group -----------------------------------------------------
   // action: keep | keep_both | keep_selected | trash_extras | mark_known |
   //         ignore | reopen | merge | hold | delete
-  async act(key, action, { keep = [], by = null, note = null } = {}) {
-    const g = this.findGroup(key);
+  // mark: see checkMark.
+  async act(key, action, { keep = [], by = null, note = null, mark = undefined } = {}) {
+    // An action that asks the apps first is held to the whole mark after their
+    // answer: until then the plan may rest on answers that have run out.
+    const asks = REMOVING.has(action) && action !== 'trash_extras';
+    const g = this.findMarked(key, mark, asks ? null : action);
     const kind = g.key.split(':')[0];
     const sig = g.match === 'exact' ? signatureOf('exact', [g.members[0].sha256]) : g.signature;
     switch (action) {
       case 'keep':
       case 'reviewed':
-        this.dx.setReview(sig, kind, 'reviewed', { keep: keep.length ? keep : [g.keepId], by, note });
+        this.dx.setReview(sig, kind, 'reviewed', { keep: keep.length ? keep : [g.keepId], by, note: note || KEPT_NOTE });
         this.invalidate();
         return { ok: true, status: 'reviewed' };
       case 'keep_both':
@@ -1601,6 +1690,14 @@ class DupeService {
         return { ok: true, status: 'ignored' };
       case 'reopen':
         this.dx.dropReview(sig);
+        // A decision that followed along from a larger group stays, since it
+        // also speaks for that group's other files; this group is noted as
+        // open again on its own.
+        if (g.match !== 'exact') {
+          const prefix = sig.slice(0, sig.indexOf(':'));
+          const from = new ReviewIndex(this.dx.reviewsFor(prefix)).covering(prefix, g.members.map((m) => m.sha256));
+          if (from && from.decision !== 'open') this.dx.reopen(sig);
+        }
         if (g.match === 'exact') this.store.unackGroup(g.members[0].sha256);
         else this.dx.undecidePairs(g.members.map((m) => m.sha256));
         this.invalidate();
@@ -1611,7 +1708,11 @@ class DupeService {
       case 'delete': {
         // The plan must rest on what the app says now about these copies.
         await this.refreshAppRefs({ members: g.members.filter((m) => this.refsAdapter(m.root)) });
-        const fresh = this.findGroup(key);
+        // It must also still be the plan the owner confirmed: a regroup or a
+        // scan may have run meanwhile, and an app's answer can turn a copy that
+        // was to stay into one that can go.
+        // A call from inside Grabbit confirmed no plan, only these contents.
+        const fresh = mark === undefined ? this.findMarked(key, g.mark, null) : this.findMarked(key, mark, action);
         return this.exclusive(`${action} ${fresh.key}`, () => this.applyGroup(fresh, action, { keep, by }));
       }
       case 'trash_extras':
@@ -1680,7 +1781,7 @@ class DupeService {
         out.refused.push({ id: m.id, name: m.name, error: e.message, fix: e.fix || null });
       }
     }
-    if (out.done.length) this.dx.setReview(g.match === 'exact' ? signatureOf('exact', [g.members[0].sha256]) : g.signature, g.key.split(':')[0], 'reviewed', { keep: [keepId], by });
+    if (out.done.length) this.dx.setReview(g.match === 'exact' ? signatureOf('exact', [g.members[0].sha256]) : g.signature, g.key.split(':')[0], 'reviewed', { keep: [keepId], by, note: REMOVED_NOTE });
     for (const r of out.refused) this.log(`${action} refused for ${r.name}: ${r.error}${r.fix ? ` (${r.fix})` : ''}`);
     this.log(`${action} on ${g.key} by ${by || 'owner'}: ${out.done.length} done, ${out.refused.length} refused`);
     return out;
@@ -1693,7 +1794,8 @@ class DupeService {
         const id = await this.trash.remove(m.id, { by, plannedKeep: keepId, reason, expectSha: m.sha256 || null });
         return { trash: `g${id}` };
       }
-      const id = await this.trash.removeSimilar(m.id, keepId, { by, reason });
+      const kept = g.members.find((x) => x.id === keepId);
+      const id = await this.trash.removeSimilar(m.id, keepId, { by, reason, expectSha: m.sha256, expectKeepSha: kept ? kept.sha256 : null });
       return { trash: `g${id}` };
     }
     if (m.action === 'merge') {
@@ -2013,7 +2115,8 @@ class DupeService {
 
   // --- batch ----------------------------------------------------------------------
   // action: trash_extras | mark_reviewed | ignore | keep_both
-  async batch({ keys = [], filter = null, action, dryRun = true, by = null, expect = null }) {
+  // marks: group key -> mark, for the groups in `keys` (see checkMark).
+  async batch({ keys = [], marks = undefined, filter = null, action, dryRun = true, by = null, expect = null }) {
     if (!['trash_extras', 'mark_reviewed', 'ignore', 'keep_both'].includes(action)) throw new DupeError('Unknown batch action');
     // Copies move to the trash only from groups the owner picked one by one
     // and only after confirming the count the summary showed: a filter can
@@ -2025,6 +2128,8 @@ class DupeService {
     let list = filter ? this.matchingKeys(filter) : [...new Set(keys.map(String))];
     if (list.length > MAX_BATCH_GROUPS) throw new DupeError(`At most ${MAX_BATCH_GROUPS} groups at once`);
     const all = new Map(this.build().groups.map((g) => [g.key, g]));
+    // One changed group refuses the whole batch, before anything is done.
+    if (marks !== undefined && !filter) for (const k of list) this.checkMark(k, all.get(k), marks.get(k) ?? null, action);
     const groups = list.map((k) => all.get(k)).filter(Boolean);
     const summary = { groups: groups.length, files: 0, bytes: 0, apps: new Set(), blocked: [], similarSkipped: 0, otherActions: 0 };
     for (const g of groups) {
@@ -2052,7 +2157,7 @@ class DupeService {
       }
     }
     const pub = { ...summary, apps: [...summary.apps], blocked: summary.blocked.slice(0, 50), blockedTotal: summary.blocked.length };
-    if (dryRun) return { dryRun: true, ...pub, ...(filter ? { keys: groups.map((g) => g.key) } : {}) };
+    if (dryRun) return { dryRun: true, ...pub, ...(filter ? { keys: groups.map((g) => g.key), marks: Object.fromEntries(groups.filter((g) => g.mark).map((g) => [g.key, g.mark])) } : {}) };
     if (action === 'trash_extras' && Number(expect.files) !== pub.files) {
       throw new DupeError('The selection changed since the summary; review it again', 409);
     }

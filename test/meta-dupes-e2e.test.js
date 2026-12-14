@@ -479,3 +479,17 @@ test('removing a copy is refused when the copy that stays no longer has the same
   assert.match(r.body.error, /no longer match/);
   assert.ok(fs.existsSync(f2), 'nothing moved');
 });
+
+test('a batch of the largest allowed selection gets through the body limit', async (t) => {
+  const s = await boot(t);
+  const keys = Array.from({ length: 2000 }, (_, i) => `exact:${String(i).padStart(64, '0')}`);
+  const marks = Object.fromEntries(keys.map((k) => [k, 'ab'.repeat(16)]));
+  const r = await s.post('/api/hub/dupes/v2/batch', { keys, marks, action: 'trash_extras', dryRun: true });
+  assert.equal(r.status, 409, 'answered by the Duplicate Manager, not refused as too large');
+  assert.equal(r.body.code, 'group_changed');
+  // Express answers a body that is too large with an HTML page.
+  const other = await fetch(`${s.base}/api/hub/dupes/v2/groups/action`, {
+    method: 'POST', headers: { ...s.headers, 'Content-Type': 'application/json' }, body: JSON.stringify({ key: 'x'.repeat(200_000) }),
+  });
+  assert.equal(other.status, 413, 'other routes keep the default limit');
+});

@@ -325,7 +325,8 @@ test('the background loop analyses everything, survives bad files and stops on r
   assert.ok(media.calls.filter((c) => c.fn === 'readImage').every((c) => c.rgb === false), 'no RGB crop without a model');
   assert.deepEqual(dx.embeddingCounts(), []);
   assert.equal(fs.readdirSync(modelDir).length, 0, 'nothing was downloaded');
-  assert.equal(dx.simGroups('photo').length, 1, 'regrouped when the queue ran dry');
+  assert.equal(dx.simGroups('photo').length, 0, 'the loop leaves grouping to the quiet-time run');
+  assert.equal(an.dirty.photo, true);
   const hist = dx.history();
   assert.equal(hist[0].engine, 'analysis');
   assert.equal(hist[0].outcome, 'up to date');
@@ -458,7 +459,80 @@ test('real media: the loop groups a resized picture with its source and records 
   assert.equal(an.lastError, null);
   assert.ok(dx.feature(bad).error, 'the corrupt picture has an error');
   assert.equal(dx.feature(o).width, 480);
+  await an.regroup('photo');
   const groups = dx.simGroups('photo');
   assert.equal(groups.length, 1);
   assert.deepEqual(groups[0].members.map((m) => m.sha256).sort(), [o, r].sort());
+});
+
+// --- the stored "needs regrouping" flag -------------------------------------------
+
+const again = (an, s, dx, rootOf, media) => new Analyzer({ store: s, dx, rootOf, models: null, media, log: () => {} });
+
+test('a pending regroup survives a restart and is cleared only by a finished one', async (t) => {
+  withEnv(t, {});
+  const { add, an, dx, s, rootOf, media } = setup(t);
+  assert.deepEqual(again(an, s, dx, rootOf, media).dirty, { photo: false, video: false });
+  add('v.mp4', 'vid:V:1');
+  await drain(an);
+  const second = again(an, s, dx, rootOf, media);
+  assert.deepEqual(second.dirty, { photo: false, video: true }, 'only the kind that changed');
+  // A crash while grouping: the flag is still stored until the groups are saved.
+  const save = dx.replaceGroups;
+  let during = null;
+  dx.replaceGroups = (...a) => { during = again(an, s, dx, rootOf, media).dirty.video; return save(...a); };
+  await second.regroup('video');
+  dx.replaceGroups = save;
+  assert.equal(during, true);
+  assert.equal(again(an, s, dx, rootOf, media).dirty.video, false);
+});
+
+test('a failed regroup, and a change while one runs, leave the flag stored', async (t) => {
+  withEnv(t, {});
+  const { an, dx, s, rootOf, media } = setup(t);
+  const save = dx.replaceGroups;
+  dx.replaceGroups = () => { throw new Error('disk full'); };
+  await assert.rejects(an.regroup('video'), /disk full/);
+  assert.equal(again(an, s, dx, rootOf, media).dirty.video, true);
+  dx.replaceGroups = (...a) => { an.markDirty('video'); return save(...a); };
+  await an.regroup('video');
+  assert.equal(again(an, s, dx, rootOf, media).dirty.video, true, 'a change during the run asks for one more');
+  dx.replaceGroups = save;
+  await an.regroup('video');
+  assert.equal(again(an, s, dx, rootOf, media).dirty.video, false);
+});
+
+test('no groups are made while a file scan runs: the old ones stay and a run is due afterwards', async (t) => {
+  withEnv(t, {});
+  const { an, dx, s, rootOf, media } = setup(t);
+  const scanner = { phase: 'hashing' };
+  new DupeService({ store: s, dx, roots: [], rootOf, analyzer: an, scanner, log: () => {} });
+  dx.replaceGroups('video', [{ match: 'similar', score: 0.9, members: [{ sha256: 'a' }, { sha256: 'b' }] }]);
+  for (const phase of ['walking', 'hashing']) {
+    scanner.phase = phase;
+    await assert.rejects(an.regroup('video', { allowEmpty: true }), /file scan is running/);
+    assert.equal(dx.simGroups('video').length, 1, phase);
+    assert.equal(again(an, s, dx, rootOf, media).dirty.video, true, phase);
+  }
+  scanner.phase = 'waiting';
+  await an.regroup('video', { allowEmpty: true });
+  assert.equal(again(an, s, dx, rootOf, media).dirty.video, false);
+});
+
+test('a damaged flag reads as nothing pending', (t) => {
+  const { an, dx, s, rootOf, media } = setup(t);
+  for (const bad of ['{', 'null', '[]', '{"photo":"yes"}']) {
+    s.setSetting('dupes.regroup_needed', bad);
+    assert.deepEqual(again(an, s, dx, rootOf, media).dirty, { photo: false, video: false }, bad);
+  }
+});
+
+test('the group list is rebuilt as soon as a regroup has saved', async (t) => {
+  withEnv(t, {});
+  const { an, dx, s, rootOf } = setup(t);
+  const svc = new DupeService({ store: s, dx, roots: [], rootOf, analyzer: an, log: () => {} });
+  const cached = svc.build();
+  assert.equal(svc.build(), cached, 'cached for a while');
+  await an.regroup('video');
+  assert.notEqual(svc.build(), cached);
 });

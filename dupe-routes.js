@@ -17,6 +17,9 @@ const { AdapterError } = require('./dupe-adapters');
 const { MODELS } = require('./dupe-ai');
 
 const KEY_RE = /^(exact:[0-9a-f]{64}|photo:[1-9][0-9]{0,12}|video:[1-9][0-9]{0,12})$/;
+const { SCAN_RUNNING } = require('./dupe-analyzer');
+
+const MARK_RE = /^[0-9a-f]{32}$/;
 const TRASH_ID_RE = /^[ga][1-9][0-9]{0,15}$/;
 const GROUP_ACTIONS = ['keep', 'keep_both', 'keep_selected', 'trash_extras', 'mark_known', 'ignore', 'reopen', 'merge', 'hold', 'delete'];
 
@@ -81,14 +84,18 @@ function createRouter({ service, scanner, analyzer, models, trash, actorOf, kind
     const none = b.keep == null || (Array.isArray(b.keep) && !b.keep.length && b.action !== 'keep_selected');
     const keep = none ? [] : idList(b.keep, /^[1-9][0-9]{0,15}$/, 500).map(Number);
     const note = b.note == null ? null : String(b.note).slice(0, 500);
-    return service.act(b.key, b.action, { keep, by: who(req), note });
+    // Without a valid mark the service refuses a similar group, and any removal:
+    // the key alone does not say which files the page showed.
+    const mark = MARK_RE.test(String(b.mark)) ? b.mark : null;
+    return service.act(b.key, b.action, { keep, by: who(req), note, mark });
   }));
   r.post('/batch', wrap(async (req) => {
     const b = req.body || {};
     const keys = b.filter ? [] : idList(b.keys, KEY_RE);
+    const marks = new Map(Object.entries(b.marks && typeof b.marks === 'object' ? b.marks : {}).filter(([k, v]) => KEY_RE.test(k) && MARK_RE.test(String(v))));
     const filter = b.filter && typeof b.filter === 'object' ? listQuery(b.filter) : null;
     const expect = b.expect && typeof b.expect === 'object' ? { files: Number(b.expect.files) } : null;
-    return service.batch({ keys, filter, action: String(b.action), dryRun: b.dryRun !== false, by: who(req), expect });
+    return service.batch({ keys, marks, filter, action: String(b.action), dryRun: b.dryRun !== false, by: who(req), expect });
   }));
 
   // --- trash
@@ -214,14 +221,36 @@ function createRouter({ service, scanner, analyzer, models, trash, actorOf, kind
     console.log(`dupes: scan ${a} by ${who(req)}`);
     return { scan: scanner[map[a]]() };
   }));
-  r.post('/analysis', wrap(async (req) => {
+  // Progress of a regroup, for the Photos and Videos tabs. Cheap: polled.
+  r.get('/regroup', wrap(() => {
     if (!analyzer) throw new DupeError('The analysis is not available on this server', 409);
-    const a = (req.body || {}).action;
+    return { regroup: analyzer.regrouper.status(), enabled: analyzer.enabled() };
+  }));
+  r.post('/analysis', wrap((req) => {
+    if (!analyzer) throw new DupeError('The analysis is not available on this server', 409);
+    const body = req.body || {};
+    const a = body.action;
+    if (body.kind !== undefined && body.kind !== 'photo' && body.kind !== 'video') throw new DupeError('kind must be photo or video');
+    const kinds = body.kind ? [body.kind] : ['photo', 'video'].filter((k) => a !== 'regroup' || analyzer.enabled()[k]);
     if (a === 'regroup') {
-      return { photo: await analyzer.regroup('photo'), video: await analyzer.regroup('video') };
+      if (!kinds.length) throw new DupeError('Similar photos and videos are switched off', 409);
+      // Runs in the background; progress shows in the overview.
+      for (const k of kinds) {
+        if (!analyzer.enabled()[k]) throw new DupeError(`Similar ${k}s are switched off`, 409);
+      }
+      if (analyzer.scanRunning && analyzer.scanRunning()) throw new DupeError(SCAN_RUNNING, 409);
+      console.log(`dupes: regroup ${kinds.join(' and ')} by ${who(req)}`);
+      for (const k of kinds) analyzer.regrouper.request(k, { by: who(req), allowEmpty: body.allowEmpty === true });
+      return { regroup: analyzer.regrouper.status() };
+    }
+    if (a === 'regroup_cancel') {
+      const n = kinds.reduce((sum, k) => sum + analyzer.regrouper.cancel(k), 0);
+      if (!n) throw new DupeError('No regroup is running', 409);
+      console.log(`dupes: regroup cancelled by ${who(req)}`);
+      return { regroup: analyzer.regrouper.status() };
     }
     const map = { start: 'start', resume: 'start', pause: 'pause', stop: 'stop' };
-    if (typeof a !== 'string' || !Object.hasOwn(map, a)) throw new DupeError('action must be start, pause, resume, stop or regroup');
+    if (typeof a !== 'string' || !Object.hasOwn(map, a)) throw new DupeError('action must be start, pause, resume, stop, regroup or regroup_cancel');
     console.log(`dupes: analysis ${a} by ${who(req)}`);
     service.invalidate();
     return { analysis: analyzer[map[a]]() };

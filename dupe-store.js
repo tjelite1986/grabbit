@@ -163,6 +163,9 @@ const MIGRATIONS = [
 class DupeStoreError extends Error {}
 
 const pairKey = (x, y) => (x < y ? [x, y] : [y, x]);
+// The highest group number ever given out, in items.db's settings table: the
+// sim_groups table alone forgets a number once its row is gone.
+const GROUP_SEQ_KEY = 'dupes.group_seq';
 const signatureOf = (kind, shas) => `${kind}:${[...new Set(shas)].sort().join(',')}`;
 
 // Attaches dupes.db to the item store's connection and migrates it.
@@ -180,6 +183,12 @@ function attach(db, file) {
       db.pragma(`dx.user_version = ${MIGRATIONS.length}`);
     })();
   }
+
+  // Groups the owner opened again although a decision about a larger group
+  // covers them. Outside MIGRATIONS on purpose: an older build refuses a newer
+  // schema version but ignores a table it does not know, so a rollback stays an
+  // image swap.
+  db.exec('CREATE TABLE IF NOT EXISTS dx.reopened (signature TEXT PRIMARY KEY, at INTEGER NOT NULL)');
 
   const q = {
     feature: db.prepare('SELECT * FROM dx.features WHERE sha256 = ?'),
@@ -205,6 +214,8 @@ function attach(db, file) {
       ON CONFLICT (signature) DO UPDATE SET decision = excluded.decision, keep = excluded.keep, note = excluded.note,
         by = excluded.by, at = excluded.at`),
     dropReview: db.prepare('DELETE FROM dx.reviews WHERE signature = ?'),
+    reopen: db.prepare('INSERT INTO dx.reopened (signature, at) VALUES (?, ?) ON CONFLICT (signature) DO UPDATE SET at = excluded.at'),
+    dropReopened: db.prepare('DELETE FROM dx.reopened WHERE signature = ?'),
   };
 
   const api = {
@@ -269,20 +280,34 @@ function attach(db, file) {
     embeddingCounts: () => db.prepare('SELECT model, version, COUNT(*) AS n, SUM(vec IS NOT NULL) AS ok FROM dx.embeddings GROUP BY model, version').all(),
 
     // --- similar groups ---------------------------------------------------------
-    // Replaces one engine's groups with a new run, in one transaction.
+    // Replaces one engine's groups with a new run, in one transaction. A
+    // group with the same members keeps its number, and a number whose group
+    // is gone is never given to another one: a page that was open during the
+    // run still names the group it shows, or none.
     replaceGroups(kind, groups, now = Date.now()) {
       const run = now;
       db.transaction(() => {
+        const ids = new Map(db.prepare('SELECT id, signature FROM dx.sim_groups WHERE kind = ?').all(kind).map((r) => [r.signature, r.id]));
+        const stored = db.prepare('SELECT value FROM main.settings WHERE name = ?').get(GROUP_SEQ_KEY);
+        // MAX(id) covers a database no run has numbered this way yet.
+        const before = Number(stored && stored.value) || 0;
+        let seq = Math.max(before, db.prepare('SELECT COALESCE(MAX(id), 0) AS n FROM dx.sim_groups').get().n);
         db.prepare('DELETE FROM dx.sim_groups WHERE kind = ?').run(kind);
-        const ins = db.prepare(`INSERT INTO dx.sim_groups (kind, match, score, signature, members, explain, run, at)
-          VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (signature) DO NOTHING`);
+        const ins = db.prepare(`INSERT INTO dx.sim_groups (id, kind, match, score, signature, members, explain, run, at)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (signature) DO NOTHING`);
         for (const g of groups) {
-          ins.run(kind, g.match, g.score, signatureOf(g.match === 'partial' ? `${kind}-partial` : kind, g.members.map((m) => m.sha256)),
-            JSON.stringify(g.members), JSON.stringify(g.explain || null), run, now);
+          const sig = signatureOf(g.match === 'partial' ? `${kind}-partial` : kind, g.members.map((m) => m.sha256));
+          ins.run(ids.get(sig) || ++seq, kind, g.match, g.score, sig, JSON.stringify(g.members), JSON.stringify(g.explain || null), run, now);
+        }
+        if (seq !== before) {
+          db.prepare(`INSERT INTO main.settings (name, value, updated_at) VALUES (?, ?, ?)
+            ON CONFLICT (name) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`).run(GROUP_SEQ_KEY, String(seq), now);
         }
       })();
       return groups.length;
     },
+    // How many groups are saved for a kind, and the run that saved them.
+    groupRun: (kind) => db.prepare('SELECT COUNT(*) AS n, MAX(run) AS run FROM dx.sim_groups WHERE kind = ?').get(kind),
     simGroups(kind) {
       return db.prepare('SELECT * FROM dx.sim_groups WHERE kind = ? ORDER BY score DESC, id').all(kind)
         .map((g) => ({ ...g, members: JSON.parse(g.members), explain: g.explain ? JSON.parse(g.explain) : null }));
@@ -338,15 +363,23 @@ function attach(db, file) {
       return n;
     },
     review: (sig) => q.review.get(String(sig)),
+    // A reopened group is a row with the decision 'open'. A review wins over
+    // it: only an older build leaves both, and then the review is the newer.
     reviewsFor(prefix) {
       const out = new Map();
+      for (const r of db.prepare('SELECT * FROM dx.reopened WHERE signature LIKE ?').all(`${prefix}:%`)) out.set(r.signature, { ...r, decision: 'open' });
       for (const r of db.prepare('SELECT * FROM dx.reviews WHERE signature LIKE ?').all(`${prefix}:%`)) out.set(r.signature, r);
       return out;
     },
     setReview(sig, kind, decision, { keep = null, note = null, by = null } = {}, now = Date.now()) {
       q.putReview.run(String(sig), kind, decision, keep ? JSON.stringify(keep) : null, note ? String(note).slice(0, 500) : null, by, now);
+      q.dropReopened.run(String(sig));
     },
-    dropReview: (sig) => q.dropReview.run(String(sig)).changes,
+    dropReview: (sig) => q.dropReview.run(String(sig)).changes + q.dropReopened.run(String(sig)).changes,
+    reopen(sig, now = Date.now()) {
+      q.dropReview.run(String(sig));
+      q.reopen.run(String(sig), now);
+    },
 
     // --- trash ------------------------------------------------------------------
     trashMeta: (id) => db.prepare('SELECT * FROM dx.trash_meta WHERE trash_id = ?').get(Number(id)),

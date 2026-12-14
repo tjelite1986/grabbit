@@ -1719,11 +1719,14 @@
         setBusy(true);
         try {
           // Profile (multi-clip) first.
+          let pd = null;
           try {
             const pr = await fetch('/api/profile?url=' + encodeURIComponent(url));
-            const pd = rememberThumbTokens(await pr.json());
-            if (pd.ok && pd.isProfile) { renderProfile(pd); return; }
+            pd = rememberThumbTokens(await pr.json());
           } catch { /* fall through */ }
+          if (pd && pd.ok && pd.isProfile) { renderProfile(pd); return; }
+          // Busy or stopped, so it is unknown whether this is a profile.
+          if (pd && /^LOOKUP_/.test(pd.code || '')) throw new Error(pd.error);
 
           const d = await fetchJson('/api/resolve?url=' + encodeURIComponent(url));
           if (!d.ok) throw new Error(d.error || 'Could not resolve link');

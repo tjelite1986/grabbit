@@ -216,7 +216,7 @@ function groupVideos(features, opts = {}) {
 // A real library has tens of thousands of candidate pairs at ~20 ms each on a
 // Pi; run in one go, that froze every other request for minutes.
 function groupVideosAsync(features, opts = {}) {
-  return runAsync(groupVideosGen(features, opts));
+  return runAsync(groupVideosGen(features, opts), { between: opts.between });
 }
 
 function* groupVideosGen(features, opts = {}) {
@@ -225,9 +225,12 @@ function* groupVideosGen(features, opts = {}) {
     .map((f) => ({ ...f, framesList: unpackFrames(f.frames), probesList: unpackFrames(f.probes) }))
     .filter((f) => f.framesList.length >= 3 && f.duration);
   const cand = videoCandidates(items);
+  const progress = opts.progress || {};
+  Object.assign(progress, { step: 'comparing', done: 0, total: cand.size });
   const links = new Map();
   const partials = [];
   for (const p of cand) {
+    progress.done++;
     const [i, j] = p.split('|').map(Number);
     const a = items[i];
     const b = items[j];

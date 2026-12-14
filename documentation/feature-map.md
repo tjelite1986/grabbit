@@ -10,6 +10,7 @@ not by line number. "Test" names are files in `test/`.
 | HTTP server, auth, cross-site checks, job engine, history, watcher | `server.js` | `contract.test.js`, `social-static.test.js`, `guard-http.test.js`, `guard-jobs.test.js`, `guard-storage.test.js` |
 | Site extractors (resolve, profile listing) | `extractors/index.js`, `extractors/<site>.js`, `extractors/util.js`. URL rules: `CLAUDE.md` "Security" section; direct fetches use `safeFetch()` | `facebook-title-id.test.js`, `source-tags-generic.test.js` |
 | URL safety (public-address guard, safe fetch) | `url-guard.js` | `guard-url.test.js`, `guard-http.test.js` |
+| Link lookup limit and cancel on disconnect | `lookup-limit.js`, `cancel-scope.js` | `lookup-limit.test.js` |
 | Cookies for yt-dlp | `cookies.js` | |
 | Retry queue (retryable upstream failures) | `retry-queue.js`, `DATA_DIR/retry-queue.json` | `retry-queue.test.js` |
 | Premium fallback (YouTube Music) | `premium-fallback.js` | |
@@ -50,12 +51,12 @@ these concepts (see `START-HERE.md`).
 
 ## Duplicate Manager
 
-Files `dupe-*.js` (service, scan, store, analyzer, trash, adapters, routes,
+Files `dupe-*.js` (service, scan, store, analyzer, regroup, trash, adapters, routes,
 media, photo, video, phash, ai, classify, group, quality), UI in
 `public/hub/dupes/`. Tests: `dupe-adapters.test.js`, `dupe-ai.test.js`,
 `dupe-analyzer.test.js`, `dupe-classify.test.js`, `dupe-group.test.js`,
 `dupe-media.test.js`, `dupe-phash.test.js`, `dupe-photo.test.js`,
-`dupe-quality.test.js`, `dupe-routes.test.js`, `dupe-scan.test.js`,
+`dupe-quality.test.js`, `dupe-regroup.test.js`, `dupe-routes.test.js`, `dupe-scan.test.js`,
 `dupe-service.test.js`, `dupe-store.test.js`, `dupe-trash.test.js`,
 `dupe-video.test.js` and `meta-dupes-e2e.test.js`.
 Data: `dupes.db`, `dupe-trash/`, `dupe-thumbs/`, `models/`.

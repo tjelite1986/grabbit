@@ -12,16 +12,23 @@
 // passes its byte cap instead of being buffered without limit.
 
 const { spawn } = require('child_process');
+const { scopeSignal } = require('./cancel-scope');
 
 // runBounded(cmd, args, { timeoutMs, maxStdoutBytes, maxStderrBytes, env,
-// stdio }) -> { code, out, err, timedOut, overflow }
+// stdio }) -> { code, out, err, timedOut, overflow, cancelled }
 // Never rejects for a child that ran: a spawn failure reports code null and
 // the error message in err, matching how the probe callers already treat a
-// failed child as "no metadata" rather than a fatal error.
+// failed child as "no metadata" rather than a fatal error. Inside a cancel
+// scope (cancel-scope.js) the child is also killed when the scope is aborted,
+// and none is started once it has been.
 function runBounded(cmd, args, opts = {}) {
   const timeoutMs = opts.timeoutMs || 60_000;
   const maxOut = opts.maxStdoutBytes || 16 * 1024 * 1024;
   const maxErr = opts.maxStderrBytes || 1024 * 1024;
+  const scope = scopeSignal();
+  if (scope && scope.aborted) {
+    return Promise.resolve({ code: null, out: '', err: 'cancelled', timedOut: false, overflow: false, cancelled: true });
+  }
   return new Promise((resolve) => {
     const p = spawn(cmd, args, { env: opts.env, stdio: opts.stdio });
     const outChunks = [];
@@ -41,6 +48,7 @@ function runBounded(cmd, args, opts = {}) {
       kill();
     }, timeoutMs);
     if (timer.unref) timer.unref();
+    if (scope) scope.addEventListener('abort', kill, { once: true });
     const collect = (chunks, cap, isOut) => (d) => {
       const n = isOut ? (outBytes += d.length) : (errBytes += d.length);
       if (n > cap) {
@@ -58,12 +66,14 @@ function runBounded(cmd, args, opts = {}) {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
+      if (scope) scope.removeEventListener('abort', kill);
       resolve({
         code,
         out: Buffer.concat(outChunks).toString('utf8'),
         err: errText !== undefined ? errText : Buffer.concat(errChunks).toString('utf8'),
         timedOut,
         overflow,
+        cancelled: !!(scope && scope.aborted),
       });
     };
     p.on('error', (e) => done(null, e.message));

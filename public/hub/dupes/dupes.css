@@ -38,6 +38,11 @@ a.dm-stat:hover { border-color: var(--accent); }
 .dm-facts { display: grid; grid-template-columns: minmax(130px, auto) 1fr; gap: 6px 14px; margin: 0 0 10px; font-size: 14px; }
 .dm-facts dt { color: var(--muted); }
 .dm-facts dd { margin: 0; min-width: 0; }
+.dm-regroup-state { margin-bottom: 8px; font-size: 14px; font-variant-numeric: tabular-nums; }
+.dm-regroup p { margin: 6px 0; }
+.dm-regroup-new { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
+.dm-regroup-new[hidden] { display: none; }
+.dm-earlier { color: var(--warn); }
 .dm-btns { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 8px; }
 .dm-err { color: var(--bad); margin: 6px 0; }
 .dm-warn { color: var(--warn); }

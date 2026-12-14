@@ -29,7 +29,7 @@
     const live = (g) => g === generation;
     let pollTimer = null;
     let adultMode = 'hide'; // per visit only: never stored
-    const selected = new Set();
+    const selected = new Map(); // group key -> its mark: what the owner saw
 
     const PATHS = {
       overview: 'M4 13h6V4H4zM14 20h6v-9h-6zM4 20h6v-3H4zM14 7h6V4h-6z',
@@ -326,6 +326,8 @@
           h('dt', null, 'State'), h('dd', null, analysisState(a)),
           h('dt', null, 'Photos analysed'), h('dd', null, num((a.photos || {}).analysed || 0), en.photo ? '' : h('span', { class: 'muted small' }, ' (engine off)'), a.msPerImage ? h('span', { class: 'muted small' }, ` - ${a.msPerImage} ms each`) : null),
           h('dt', null, 'AI comparison'), h('dd', null, en.ai ? `${a.model} model${a.modelInstalled ? '' : ' (not installed yet)'}` : 'Off', a.msPerEmbedding ? h('span', { class: 'muted small' }, ` - ${a.msPerEmbedding} ms each`) : null),
+          ['photo', 'video'].filter((k) => en[k] && (a.regroup || {})[k]).map((k) => [
+            h('dt', null, k === 'photo' ? 'Photo groups' : 'Video groups'), h('dd', null, regroupText(k, a.regroup[k]) || regroupLast(a.regroup[k]) || 'Not grouped yet')]),
           h('dt', null, 'Videos analysed'), h('dd', null, num((a.videos || {}).analysed || 0), en.video ? '' : h('span', { class: 'muted small' }, ' (engine off)'), a.msPerVideo ? h('span', { class: 'muted small' }, ` - ${(a.msPerVideo / 1000).toFixed(1)} s each`) : null)),
         a.lastError ? h('p', { class: 'dm-err' }, a.lastError) : null,
         h('p', { class: 'muted small' }, 'Runs one file at a time at low priority, pauses on request and resumes after a restart. All analysis happens on this server; nothing is uploaded.'),
@@ -434,25 +436,26 @@
 
       const batchBar = h('div', { class: 'dm-batch', hidden: true });
       const updateBatch = () => {
-        const n = [...selected].filter((k) => k.startsWith(tab === 'photos' ? 'photo:' : tab === 'videos' ? 'video:' : 'exact:')).length;
+        const n = [...selected.keys()].filter((k) => k.startsWith(tab === 'photos' ? 'photo:' : tab === 'videos' ? 'video:' : 'exact:')).length;
         batchBar.hidden = !n;
         const count = batchBar.querySelector('.dm-batch-n');
         if (count) count.textContent = `${num(n)} selected`;
       };
-      const keysHere = () => [...selected].filter((k) => k.startsWith(tab === 'photos' ? 'photo:' : tab === 'videos' ? 'video:' : 'exact:'));
+      const keysHere = () => [...selected.keys()].filter((k) => k.startsWith(tab === 'photos' ? 'photo:' : tab === 'videos' ? 'video:' : 'exact:'));
       // Selects every group the filter matches (not only this page). Moving
       // copies still goes through "Move selected to Trash" and its summary.
       async function selectMatching() {
         try {
           const s = await post('batch', { filter: { ...q, limit: undefined, offset: undefined }, action: 'mark_reviewed', dryRun: true });
-          (s.keys || []).forEach((k) => selected.add(k));
+          (s.keys || []).forEach((k) => selected.set(k, (s.marks || {})[k] || null));
           list.querySelectorAll('.dm-gsel').forEach((c) => { c.checked = selected.has(c.value); });
           updateBatch();
           toast(`${num((s.keys || []).length)} groups selected`);
         } catch (e) { toast(e.message); }
       }
       async function runBatch(action) {
-        const payload = { keys: keysHere(), action };
+        const keys = keysHere();
+        const payload = { keys, marks: Object.fromEntries(keys.filter((k) => selected.get(k)).map((k) => [k, selected.get(k)])), action };
         try {
           const s = await post('batch', { ...payload, dryRun: true });
           const lines = [
@@ -475,7 +478,11 @@
           toast(action === 'trash_extras' ? `${num(out.done)} copies moved to the trash${out.refused && out.refused.length ? `; ${num(out.refused.length)} refused` : ''}.` : `${num(out.done)} groups updated.`);
           selected.clear();
           viewGroups(body, generation, tab, r);
-        } catch (e) { toast(e.message); }
+        } catch (e) {
+          toast(e.message);
+          // The selection names groups that are no longer the ones shown.
+          if (e.code === 'group_changed') { selected.clear(); viewGroups(body, generation, tab, r); }
+        }
         return null;
       }
       fill(batchBar,
@@ -485,9 +492,9 @@
         h('button', { class: 'btn small ghost', type: 'button', onclick: () => { selected.clear(); list.querySelectorAll('.dm-gsel').forEach((c) => { c.checked = false; }); updateBatch(); } }, 'Clear'));
 
       const selectBar = h('div', { class: 'dm-selectbar' },
-        h('button', { class: 'btn small ghost', type: 'button', onclick: () => { d.items.forEach((g) => selected.add(g.key)); list.querySelectorAll('.dm-gsel').forEach((c) => { c.checked = true; }); updateBatch(); } }, 'Select all visible'),
+        h('button', { class: 'btn small ghost', type: 'button', onclick: () => { d.items.forEach((g) => selected.set(g.key, g.mark)); list.querySelectorAll('.dm-gsel').forEach((c) => { c.checked = true; }); updateBatch(); } }, 'Select all visible'),
         tab === 'identical' || tab === 'cache' ? h('button', { class: 'btn small ghost', type: 'button', onclick: () => selectMatching() }, `Select all matching filter (${num(d.total)})`) : null,
-        tab === 'identical' || tab === 'cache' ? h('button', { class: 'btn small ghost', type: 'button', onclick: () => { d.items.filter((g) => g.deletable).forEach((g) => selected.add(g.key)); list.querySelectorAll('.dm-gsel').forEach((c) => { c.checked = selected.has(c.value); }); updateBatch(); } }, 'Select recommended extras') : null,
+        tab === 'identical' || tab === 'cache' ? h('button', { class: 'btn small ghost', type: 'button', onclick: () => { d.items.filter((g) => g.deletable).forEach((g) => selected.set(g.key, g.mark)); list.querySelectorAll('.dm-gsel').forEach((c) => { c.checked = selected.has(c.value); }); updateBatch(); } }, 'Select recommended extras') : null,
         h('span', { class: 'muted small' }, `${num(d.total)} groups`, d.reclaim ? `, ${bytes(d.reclaim)} reclaimable` : '', d.hiddenAdult ? ` - ${num(d.hiddenAdult)} 18+ hidden` : ''));
 
       const list = h('div', { class: `dm-groups dm-${f.view}` });
@@ -503,7 +510,15 @@
         f.page > 0 ? h('a', { class: 'btn small ghost', href: link(tab, { ...f, page: f.page - 1 }) }, 'Previous') : null,
         h('span', { class: 'muted small' }, `Page ${f.page + 1} of ${pages}`),
         f.page + 1 < pages ? h('a', { class: 'btn small ghost', href: link(tab, { ...f, page: f.page + 1 }) }, 'Next') : null) : null;
-      fill(body, intro ? h('p', { class: 'muted dm-intro' }, intro) : null, filters, selectBar, batchBar, list, pager);
+      // New groups replace the list at once, unless that would close an open
+      // group or drop a selection.
+      const ready = h('div', { class: 'card dm-card dm-regroup-new', hidden: true, role: 'status' }, 'The groups have changed. ',
+        h('button', { class: 'btn small', type: 'button', onclick: () => { selected.clear(); viewGroups(body, generation, tab, r); } }, 'Show the new list'));
+      const panel = tab === 'photos' || tab === 'videos' ? regroupPanel(tab === 'photos' ? 'photo' : 'video', gen, () => {
+        if (keysHere().length || list.querySelector('.dm-open') || document.querySelector('.dm-cmp, .dm-overlay')) ready.hidden = false;
+        else viewGroups(body, generation, tab, r);
+      }) : null;
+      fill(body, intro ? h('p', { class: 'muted dm-intro' }, intro) : null, panel, filters, selectBar, batchBar, ready, list, pager);
       updateBatch();
       restoreScroll();
     }
@@ -523,7 +538,7 @@
       const head = h('div', { class: 'dm-ghead' },
         h('label', { class: 'dm-gselwrap', title: 'Select this group' },
           h('input', { type: 'checkbox', class: 'dm-gsel', value: g.key, checked: selected.has(g.key) ? true : null, 'aria-label': 'Select this group',
-            onchange: (e) => { if (e.currentTarget.checked) selected.add(g.key); else selected.delete(g.key); ctx.updateBatch(); } })),
+            onchange: (e) => { if (e.currentTarget.checked) selected.set(g.key, g.mark); else selected.delete(g.key); ctx.updateBatch(); } })),
         h('div', { class: 'dm-gthumbs' }, g.members.slice(0, ctx.view === 'list' ? 2 : 4).map((m) => thumb(m, ctx.view === 'list' ? 'sm' : 'md', g.adult))),
         h('div', { class: 'dm-gmain' },
           h('div', { class: 'dm-gtitle' },
@@ -532,6 +547,7 @@
             g.status !== 'open' ? h('span', { class: 'chip' }, STATUS_LABEL[g.status] || g.status) : null,
             g.adult ? h('span', { class: 'chip adult' }, '18+') : null),
           h('div', { class: 'dm-gname dm-break' }, rec.name),
+          g.earlier ? h('div', { class: 'small dm-earlier' }, `You ${g.earlier.decision === 'ignored' ? 'ignored' : 'reviewed'} this group before. ${plural(g.earlier.added, 'new file', 'new files')}.`) : null,
           h('div', { class: 'muted small' },
             `${plural(g.files, 'copy', 'copies')} - ${bytes(g.bytes)}${g.match === 'exact' ? ' each' : ' largest'}`,
             g.reclaim ? h('b', { class: 'dm-reclaim' }, ` - ${bytes(g.reclaim)} reclaimable`) : g.protected ? h('span', null, ' - ', ic('lock', 12), ' protected') : null),
@@ -579,12 +595,15 @@
             }
             await busyBtn(btn, async () => {
               try {
-                const out = await post('groups/action', { key: g.key, action, keep: [...keep] });
+                const out = await post('groups/action', { key: g.key, mark: g.mark, action, keep: [...keep] });
                 if (out.done || out.refused) {
                   toast(`${num(out.done.length)} done${out.refused.length ? `, ${num(out.refused.length)} refused: ${out.refused[0].error}${out.refused[0].fix ? ` ${out.refused[0].fix}` : ''}` : ''}.`);
                 } else toast(`Marked ${STATUS_LABEL[out.status] || out.status}.`);
                 ctx.rerender();
-              } catch (err) { toast(err.message); }
+              } catch (err) {
+                toast(err.message);
+                if (err.code === 'group_changed') { selected.delete(g.key); ctx.rerender(); }
+              }
             });
           } }, label);
         const goers = () => g.members.filter((m) => !keep.has(m.id));
@@ -666,8 +685,107 @@
       if (a.phase === 'photos') return 'Analysing photos';
       if (a.phase === 'videos') return 'Analysing videos';
       if (a.phase === 'ai') return 'Comparing photos with AI';
-      if (a.phase && a.phase.startsWith('grouping ')) return `Grouping ${a.phase.slice(9)}`;
       return 'Starting';
+    }
+
+    // What a regroup is doing now, or null when nothing runs or waits.
+    function regroupText(kind, s) {
+      const j = s.job;
+      if (j && j.cancelling) return 'Cancelling';
+      if (s.state === 'queued') return `Waiting for the ${kind === 'photo' ? 'videos' : 'photos'} to finish`;
+      if (s.state === 'running') {
+        if (j.step === 'comparing' && j.total) return `Comparing ${num(j.done)} of ${num(j.total)}`;
+        return j.step === 'saving' ? 'Saving' : 'Finding candidates';
+      }
+      if (s.postponedUntil) return `Runs by itself after ${new Date(s.postponedUntil).toLocaleString()}`;
+      if (s.state === 'waiting') return `Waiting for a quiet moment${s.waitingFor && s.waitingFor !== 'a few quiet minutes' ? ` (${s.waitingFor})` : ''}`;
+      return null;
+    }
+
+    function regroupLast(s) {
+      const l = s.last;
+      if (!l) return null;
+      const sec = Math.round(l.ms / 1000);
+      return `Last grouped ${ago(l.at)}: ${plural(l.groups, 'group', 'groups')} in ${sec < 60 ? `${sec} s` : `${Math.floor(sec / 60)} min ${sec % 60} s`}`;
+    }
+
+    // The regroup panel on the Photos and Videos tabs. It follows a run by
+    // itself; onDone is called when new groups were saved.
+    function regroupPanel(kind, gen, onDone) {
+      const word = kind === 'photo' ? 'photos' : 'videos';
+      const box = h('section', { class: 'card dm-card dm-regroup', hidden: true });
+      const state = h('div', { class: 'dm-regroup-state', role: 'status' });
+      const bar = h('span');
+      const progress = h('div', { class: 'dm-progress', role: 'progressbar', 'aria-valuemin': '0', 'aria-valuemax': '100', 'aria-label': 'Regroup progress' }, bar);
+      const notes = h('div');
+      const act = (body) => async (e) => {
+        await busyBtn(e.currentTarget, async () => {
+          try { draw((await post('analysis', { kind, ...body })).regroup[kind]); } catch (err) { toast(err.message); }
+        });
+        poll(500);
+      };
+      const start = h('button', { class: 'btn small', type: 'button', onclick: act({ action: 'regroup' }) }, `Regroup ${word}`);
+      const stop = h('button', { class: 'btn small ghost', type: 'button', onclick: act({ action: 'regroup_cancel' }) }, 'Cancel');
+      const accept = h('button', { class: 'btn small ghost', type: 'button', onclick: async (e) => {
+        const btn = e.currentTarget;
+        const ok = await dialog('Replace the old groups?', [h('p', null, `The ${word} are compared again. If no groups are found this time either, the list becomes empty. No files are changed or deleted.`)],
+          [{ label: 'Compare and replace', value: true }]);
+        if (ok) await act({ action: 'regroup', allowEmpty: true })({ currentTarget: btn });
+      } }, 'Replace the old groups');
+      const help = h('p', { class: 'muted small' }, `Looks for similar ${word} again. No files are changed or deleted.`);
+      box.append(state, progress, notes, h('div', { class: 'dm-btns' }, start, stop, accept), help);
+
+      let lastAt;
+      let notesKey = null;
+      function draw(s) {
+        const busy = s.state === 'running' || s.state === 'queued';
+        const now = regroupText(kind, s);
+        const last = regroupLast(s);
+        const text = [now, last].filter(Boolean).join('. ') || 'Not grouped yet';
+        // Only a new text is announced; the count changes every poll.
+        if (state.textContent !== text) state.textContent = text;
+        state.setAttribute('aria-live', busy ? 'off' : 'polite');
+        const pc = busy && s.job.total ? Math.floor((100 * s.job.done) / s.job.total) : 0;
+        progress.hidden = !busy;
+        progress.setAttribute('aria-valuenow', String(pc));
+        bar.style.width = `${pc}%`;
+        start.hidden = busy;
+        stop.hidden = !busy;
+        stop.disabled = Boolean(busy && s.job.cancelling);
+        accept.hidden = busy || !s.empty;
+        const lines = busy ? [] : [
+          s.outdated && !s.empty ? ['dm-warn', `${kind === 'photo' ? 'Photo' : 'Video'} groups were made by an older version.`] : null,
+          s.empty ? ['dm-warn', `The last run found no groups, but there were ${num(s.empty.before)} before. The old groups are kept.`] : null,
+          s.failure ? [s.failure.outcome === 'failed' ? 'dm-err' : 'muted small',
+            s.failure.outcome === 'failed' ? `The run ${ago(s.failure.at)} failed: ${s.failure.error}. The old groups are kept.` : `Cancelled ${ago(s.failure.at)}. The old groups are kept.`] : null,
+        ].filter(Boolean);
+        const key = JSON.stringify(lines);
+        if (key !== notesKey) { notesKey = key; fill(notes, lines.map(([c, x]) => h('p', { class: c }, x))); }
+        box.hidden = false;
+        const at = s.last ? s.last.at : null;
+        if (lastAt !== undefined && at !== lastAt) onDone();
+        lastAt = at;
+        return busy;
+      }
+      function poll(ms) {
+        clearTimeout(pollTimer);
+        pollTimer = setTimeout(load, ms);
+      }
+      // The list is drawn again within one visit (a filter, a decision): only
+      // the panel on the page keeps polling.
+      const here = () => live(gen) && box.isConnected;
+      async function load() {
+        try {
+          const d = await get('regroup');
+          if (!here()) return;
+          if (!d.enabled[kind]) return void (box.hidden = true);
+          poll(draw(d.regroup[kind]) ? 1500 : 15000);
+        } catch {
+          if (here()) poll(15000);
+        }
+      }
+      load();
+      return box;
     }
 
     // --- side-by-side comparison --------------------------------------------------------------

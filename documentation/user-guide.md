@@ -116,6 +116,14 @@ only flagged for review. Prevention can
 instead skip an exact copy to the trash or replace it with a hard link; see
 the README.
 
+The groups on the **Similar Photos** and **Similar Videos** tabs are made in the
+background. When new files, settings or decisions call for it, Grabbit waits
+until the server has been quiet for five minutes (no downloads, scan, analysis
+or duplicate action, and a low system load) and then groups once. The
+**Regroup** button starts it at once, except during a file scan. Grouping never changes or deletes a file:
+the old groups stay until the new ones are saved, your decisions are kept, and
+a run that suddenly finds nothing asks before it replaces the list.
+
 ### Creator profiles
 
 The hub's Profiles page manages one profile per creator, stored in

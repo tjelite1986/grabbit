@@ -12,6 +12,7 @@
 
 const dns = require('dns').promises;
 const net = require('net');
+const { withScopeSignal } = require('./cancel-scope');
 
 const ALLOW_PRIVATE = /^(1|true|on|yes)$/i.test(String(process.env.ALLOW_PRIVATE_ADDRESSES || ''));
 
@@ -128,8 +129,11 @@ async function assertPublicUrl(url) {
 // straightforward path.
 async function safeFetch(url, options = {}, maxHops = 5) {
   let current = String(url);
-  let opts = options;
+  // Inside a cancel scope the request also stops when the scope is aborted.
+  const signal = withScopeSignal(options.signal);
+  let opts = signal ? { ...options, signal } : options;
   for (let hop = 0; ; hop++) {
+    if (signal) signal.throwIfAborted();
     await assertPublicUrl(current);
     const res = await fetch(current, { ...opts, redirect: 'manual' });
     const location = res.status >= 300 && res.status < 400 ? res.headers.get('location') : null;

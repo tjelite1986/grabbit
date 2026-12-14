@@ -19,6 +19,7 @@ const { cleanDescription, parseTrackTitle } = require('./extractors/util');
 const { COOKIES_DIR, cookieArgs, cookieFileFor, sanitizeCookieName, listCookieFiles, saveCookieFile, deleteCookieFile } = require('./cookies');
 const { safeFetch } = require('./url-guard');
 const { readBodyCapped } = require('./bounded');
+const { createLookupGate, disconnectSignal, sendLookupError } = require('./lookup-limit');
 const { releaseSha } = require('./release');
 const { isRecoverableYoutubeError, isMusicPremiumLock, findFreeAlternate } = require('./premium-fallback');
 const gda = require('./gda');
@@ -1315,6 +1316,10 @@ app.use((req, res, next) => {
 // /api/ads reads its own body, bounded, after its own checks.
 const urlencodedParser = express.urlencoded({ extended: false });
 const jsonParser = express.json();
+// A batch names up to 2000 duplicate groups twice, in keys and in marks: about
+// 370 kB, more than the default limit of 100 kB.
+const dupeBatchParser = express.json({ limit: '512kb' });
+app.use('/api/hub/dupes/v2/batch', dupeBatchParser);
 app.use((req, res, next) => (adsGateway.isMountPath(req.path) ? next() : urlencodedParser(req, res, next)));
 app.use((req, res, next) => (adsGateway.isMountPath(req.path) ? next() : jsonParser(req, res, next)));
 
@@ -2144,8 +2149,31 @@ function channelRefusal(channel, job) {
     const own = platformDrop.platformRefusal(job);
     if (own) return own;
   }
-  return audienceRefusal(destinationOf(ch, job), job);
+  const destination = destinationOf(ch, job);
+  const why = audienceRefusal(destination, job);
+  return why && unreadLink(job) && UNCLASSIFIED_REFUSAL_RE.test(why) ? unreadLinkRefusal(destination, job) : why;
 }
+
+// A link whose metadata probe failed has no creator at all, so the audience
+// gate refuses it as "not classified" and the person is sent to the Review
+// page for an item no classification can fix. The item is still refused; the
+// message names the real cause instead.
+function unreadLink(job) {
+  return !!(job && job.probeError && (!job.creator || job.creator === 'unknown'));
+}
+function unreadLinkRefusal(destination, job) {
+  const app = (audience.DESTINATIONS[destination] || {}).app || 'this app';
+  const cause = String(job.probeError)
+    .replace(/^ERROR:\s*/, '')
+    .replace(/;?\s*please report this issue\b[\s\S]*$/i, '')
+    .trim()
+    .slice(0, 200);
+  return job.probeFatal
+    ? `${UNREAD_FATAL_PREFIX} (${cause}). Nothing is saved to ${app}.`
+    : `${UNREAD_PREFIX} (${cause}), so its creator is unknown and nothing is saved to ${app}. Try again later.`;
+}
+const UNREAD_FATAL_PREFIX = 'The site did not hand over this video';
+const UNREAD_PREFIX = 'Could not read this link';
 
 // The app that will show a clip saved to this channel.
 function channelLibrary(channel) {
@@ -2454,12 +2482,19 @@ function commitDrop(channel, job, destDir, buildPath, finalPath, sidecarName, si
   recordDrop(destination, job, path.basename(finalPath), finalPath);
 }
 
+// Link lookups share one limiter (lookup-limit.js). It covers the extractor call
+// only, and only for these two endpoints: /api/download and /api/download-all
+// are a fixed contract with the co-hosted apps and stay outside it.
+const lookupGate = createLookupGate();
+const lookup = (req, res, fn) =>
+  lookupGate.run({ internal: isInternal(req), signal: disconnectSignal(req, res) }, fn);
+
 // GET /api/resolve?url=... -> metadata preview.
 app.get('/api/resolve', async (req, res) => {
   const url = req.query.url;
   if (!validUrl(url)) return res.status(400).json({ ok: false, error: 'Invalid URL' });
   try {
-    const job = await extractors.resolve(url);
+    const job = await lookup(req, res, () => extractors.resolve(url));
     const stem = `${safeCreator(job.creator)}_-_${safeTitle(job.title)}`;
     const isImage = job.mediaType === 'image';
     // A resolve preview is shown to the view that asked for it (H34), unless
@@ -2520,6 +2555,7 @@ app.get('/api/resolve', async (req, res) => {
       })),
     });
   } catch (e) {
+    if (sendLookupError(res, e)) return;
     // 422 (not 5xx) so Cloudflare passes the JSON body through unchanged.
     res.status(422).json({ ok: false, error: String(e.message || e) });
   }
@@ -4171,7 +4207,17 @@ const DUPE_MODELS = new DupeModels({ dir: path.join(DATA_DIR, 'models') });
 let DUPE_ANALYZER = null;
 let DUPE_SERVICE = null;
 if (DUPE_DX) {
-  DUPE_ANALYZER = new DupeAnalyzer({ store: ITEM_STORE, dx: DUPE_DX, rootOf: dupeRootOf, models: DUPE_MODELS });
+  DUPE_ANALYZER = new DupeAnalyzer({
+    store: ITEM_STORE, dx: DUPE_DX, rootOf: dupeRootOf, models: DUPE_MODELS,
+    // What an automatic regroup waits for, and a running one makes room for.
+    regroup: {
+      activity: () => {
+        if (activeJobs || pendingJobs.length || directDownloads) return 'downloads are running';
+        if (DUPE_SCANNER && ['walking', 'hashing'].includes(DUPE_SCANNER.phase)) return 'the file scan is running';
+        return null;
+      },
+    },
+  });
   const dedupeToken = readDedupeToken(process.env.GRABBIT_DEDUPE_TOKEN_FILE);
   const adapters = new Map();
   const tikUrl = (() => { try { return process.env.TIKSHORTIS_API_URL ? new URL(process.env.TIKSHORTIS_API_URL).origin : null; } catch { return null; } })();
@@ -8440,7 +8486,19 @@ app.post('/api/history/delete', (req, res) => {
 //   web=1 saves a web-optimized .web.mp4 (lands ready; the transcoder skips it).
 //   quality=720|1080|... caps the download resolution (yt-dlp sites only).
 //   audio=1 extracts audio (afmt=m4a|mp3|opus); streamed (elite) or saved (server).
-app.get('/api/download', async (req, res) => {
+// Downloads that run inside their request instead of as a job.
+// Counted until the handler is done: the work goes on after the caller left.
+let directDownloads = 0;
+const countDownload = (handler) => async (req, res) => {
+  directDownloads++;
+  try {
+    return await handler(req, res);
+  } finally {
+    directDownloads--;
+  }
+};
+
+app.get('/api/download', countDownload(async (req, res) => {
   const url = req.query.url;
   const dest = parseDest(req.query.dest);
   if (isAudioLibraryDest(dest)) {
@@ -8607,7 +8665,7 @@ app.get('/api/download', async (req, res) => {
   } finally {
     for (const f of cleanup) fs.rm(f, { force: true }, () => {});
   }
-});
+}));
 
 // GET /api/profile?url=... -> list every clip on a profile (for a preview).
 app.get('/api/profile', async (req, res) => {
@@ -8620,7 +8678,7 @@ app.get('/api/profile', async (req, res) => {
   const tryGeneric = !customProfile && extractors.pick(url) === extractors.generic;
   if (!customProfile && !tryGeneric) return res.json({ ok: true, isProfile: false });
   try {
-    const p = await extractors.resolveProfile(url);
+    const p = await lookup(req, res, () => extractors.resolveProfile(url));
     const items = p.items.map((job) => {
       const stem = `${safeCreator(job.creator)}_-_${safeTitle(job.title)}`;
       const isImage = job.mediaType === 'image';
@@ -8670,6 +8728,7 @@ app.get('/api/profile', async (req, res) => {
       rule: publicRule(matchRule({ url, extractor: p.extractor, creator: p.creator, title: p.title })),
     });
   } catch (e) {
+    if (sendLookupError(res, e)) return;
     // For the generic probe, "not a playlist" just means it's a single video.
     if (tryGeneric) return res.json({ ok: true, isProfile: false });
     res.status(422).json({ ok: false, error: String(e.message || e) });
@@ -8695,7 +8754,7 @@ async function enrichProfileItem(job) {
 // GET /api/download-all?url=...&channel=main|18plus
 // Streams Server-Sent Events with per-clip progress while saving each clip into
 // the channel's _import folder (skipping clips already in elite-v2).
-app.get('/api/download-all', async (req, res) => {
+app.get('/api/download-all', countDownload(async (req, res) => {
   const url = req.query.url;
   const dest = parseImportDest(req.query.dest);
   const channel = CHANNELS[req.query.channel] || 'main';
@@ -8820,7 +8879,7 @@ app.get('/api/download-all', async (req, res) => {
   }
   send({ type: 'done', saved, skipped, failed });
   res.end();
-});
+}));
 
 // ---------------------------------------------------------------------------
 // Background download jobs. The public web UI runs single downloads as
@@ -8888,10 +8947,16 @@ function reducedJob(pub) {
   }
   // The hub offers "classify and retry" on an unclassified refusal; the
   // sentence keeps that shape without the creator's name.
+  // An unreadable link keeps its cause but not the site's own words, which can
+  // carry the media id.
   if (out.error) {
     out.error = UNCLASSIFIED_REFUSAL_RE.test(out.error)
       ? 'The app is a general app and the audience of this item is not classified.'
-      : 'The download failed.';
+      : out.error.startsWith(UNREAD_FATAL_PREFIX)
+        ? `${UNREAD_FATAL_PREFIX}. Nothing is saved.`
+        : out.error.startsWith(UNREAD_PREFIX)
+          ? `${UNREAD_PREFIX}. Nothing is saved; try again later.`
+          : 'The download failed.';
   }
   // `deliverable` stays, and names nothing: the file itself is handed only to
   // the 18+ view or to the tab that started the job, with its delivery key
