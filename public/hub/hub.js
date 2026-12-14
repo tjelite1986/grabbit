@@ -587,8 +587,13 @@
         input.disabled = true;
         try {
           // A profile, channel or playlist opens as a list first. Anything
-          // that is not one (or a probe that fails) is a single download.
-          const pd = await api('/api/profile?url=' + encodeURIComponent(url)).catch(() => null);
+          // that is not one (or a probe that fails) is a single download. A
+          // busy or stopped lookup says nothing about the link, so it is shown
+          // instead of queueing a whole profile as one clip.
+          const pd = await api('/api/profile?url=' + encodeURIComponent(url)).catch((err) => {
+            if (/^LOOKUP_/.test(err.code || '')) throw err;
+            return null;
+          });
           if (pd && pd.isProfile) {
             input.value = '';
             grow();

@@ -19,6 +19,7 @@ const { cleanDescription, parseTrackTitle } = require('./extractors/util');
 const { COOKIES_DIR, cookieArgs, cookieFileFor, sanitizeCookieName, listCookieFiles, saveCookieFile, deleteCookieFile } = require('./cookies');
 const { safeFetch } = require('./url-guard');
 const { readBodyCapped } = require('./bounded');
+const { createLookupGate, disconnectSignal, sendLookupError } = require('./lookup-limit');
 const { releaseSha } = require('./release');
 const { isRecoverableYoutubeError, isMusicPremiumLock, findFreeAlternate } = require('./premium-fallback');
 const gda = require('./gda');
@@ -2454,12 +2455,19 @@ function commitDrop(channel, job, destDir, buildPath, finalPath, sidecarName, si
   recordDrop(destination, job, path.basename(finalPath), finalPath);
 }
 
+// Link lookups share one limiter (lookup-limit.js). It covers the extractor call
+// only, and only for these two endpoints: /api/download and /api/download-all
+// are a fixed contract with the co-hosted apps and stay outside it.
+const lookupGate = createLookupGate();
+const lookup = (req, res, fn) =>
+  lookupGate.run({ internal: isInternal(req), signal: disconnectSignal(req, res) }, fn);
+
 // GET /api/resolve?url=... -> metadata preview.
 app.get('/api/resolve', async (req, res) => {
   const url = req.query.url;
   if (!validUrl(url)) return res.status(400).json({ ok: false, error: 'Invalid URL' });
   try {
-    const job = await extractors.resolve(url);
+    const job = await lookup(req, res, () => extractors.resolve(url));
     const stem = `${safeCreator(job.creator)}_-_${safeTitle(job.title)}`;
     const isImage = job.mediaType === 'image';
     // A resolve preview is shown to the view that asked for it (H34), unless
@@ -2520,6 +2528,7 @@ app.get('/api/resolve', async (req, res) => {
       })),
     });
   } catch (e) {
+    if (sendLookupError(res, e)) return;
     // 422 (not 5xx) so Cloudflare passes the JSON body through unchanged.
     res.status(422).json({ ok: false, error: String(e.message || e) });
   }
@@ -8638,7 +8647,7 @@ app.get('/api/profile', async (req, res) => {
   const tryGeneric = !customProfile && extractors.pick(url) === extractors.generic;
   if (!customProfile && !tryGeneric) return res.json({ ok: true, isProfile: false });
   try {
-    const p = await extractors.resolveProfile(url);
+    const p = await lookup(req, res, () => extractors.resolveProfile(url));
     const items = p.items.map((job) => {
       const stem = `${safeCreator(job.creator)}_-_${safeTitle(job.title)}`;
       const isImage = job.mediaType === 'image';
@@ -8688,6 +8697,7 @@ app.get('/api/profile', async (req, res) => {
       rule: publicRule(matchRule({ url, extractor: p.extractor, creator: p.creator, title: p.title })),
     });
   } catch (e) {
+    if (sendLookupError(res, e)) return;
     // For the generic probe, "not a playlist" just means it's a single video.
     if (tryGeneric) return res.json({ ok: true, isProfile: false });
     res.status(422).json({ ok: false, error: String(e.message || e) });
