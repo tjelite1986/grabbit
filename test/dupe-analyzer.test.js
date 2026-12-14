@@ -502,18 +502,20 @@ test('a failed regroup, and a change while one runs, leave the flag stored', asy
   assert.equal(again(an, s, dx, rootOf, media).dirty.video, false);
 });
 
-test('groups made while a file scan runs are made again afterwards', async (t) => {
+test('no groups are made while a file scan runs: the old ones stay and a run is due afterwards', async (t) => {
   withEnv(t, {});
   const { an, dx, s, rootOf, media } = setup(t);
   const scanner = { phase: 'hashing' };
   new DupeService({ store: s, dx, roots: [], rootOf, analyzer: an, scanner, log: () => {} });
+  dx.replaceGroups('video', [{ match: 'similar', score: 0.9, members: [{ sha256: 'a' }, { sha256: 'b' }] }]);
   for (const phase of ['walking', 'hashing']) {
     scanner.phase = phase;
-    await an.regroup('video');
+    await assert.rejects(an.regroup('video', { allowEmpty: true }), /file scan is running/);
+    assert.equal(dx.simGroups('video').length, 1, phase);
     assert.equal(again(an, s, dx, rootOf, media).dirty.video, true, phase);
   }
   scanner.phase = 'waiting';
-  await an.regroup('video');
+  await an.regroup('video', { allowEmpty: true });
   assert.equal(again(an, s, dx, rootOf, media).dirty.video, false);
 });
 

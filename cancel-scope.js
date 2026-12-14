@@ -28,4 +28,23 @@ function withScopeSignal(signal) {
   return signal ? AbortSignal.any([signal, scope]) : scope;
 }
 
-module.exports = { runInScope, scopeSignal, withScopeSignal };
+// Promise.all for an extractor that runs steps side by side. In a scope, the
+// first failure stops the other steps and is passed on when they have ended, so
+// a lookup never gives its slot back with work still running. Outside a scope
+// it is Promise.all and nothing else.
+async function allInScope(steps) {
+  const scope = scopeSignal();
+  if (!scope) return Promise.all(steps.map((step) => step()));
+  const ctrl = new AbortController();
+  const signal = AbortSignal.any([scope, ctrl.signal]);
+  const running = steps.map((step) => runInScope(signal, async () => step()));
+  try {
+    return await Promise.all(running);
+  } catch (e) {
+    ctrl.abort();
+    await Promise.allSettled(running);
+    throw e;
+  }
+}
+
+module.exports = { allInScope, runInScope, scopeSignal, withScopeSignal };

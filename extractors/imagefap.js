@@ -10,6 +10,7 @@ const { runBounded, readTextCapped } = require('../bounded');
 const fs = require('fs');
 const os = require('os');
 const { safeFetch } = require('../url-guard');
+const { allInScope } = require('../cancel-scope');
 
 const GALLERY_DL = process.env.GALLERY_DL_BIN || 'gallery-dl';
 const UA =
@@ -139,9 +140,9 @@ async function galleryPages(url) {
 }
 
 async function resolveProfile(url) {
-  const [urls, page] = await Promise.all([
-    galleryUrls(url),
-    galleryPages(url).catch(() => ({ thumbs: {}, creator: null, title: null })),
+  const [urls, page] = await allInScope([
+    () => galleryUrls(url),
+    () => galleryPages(url).catch(() => ({ thumbs: {}, creator: null, title: null })),
   ]);
   const thumbs = page.thumbs || {};
   // The page is the only source that answers for both URL forms; the slug is

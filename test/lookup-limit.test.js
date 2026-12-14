@@ -11,7 +11,7 @@ const http = require('http');
 
 process.env.ALLOW_PRIVATE_ADDRESSES = 'true'; // safeFetch may reach the loopback server
 const { createLookupGate, LIMITS } = require('../lookup-limit');
-const { runInScope, scopeSignal } = require('../cancel-scope');
+const { allInScope, runInScope, scopeSignal } = require('../cancel-scope');
 const { runBounded } = require('../bounded');
 const { safeFetch } = require('../url-guard');
 const { boot } = require('./helpers/guard-server');
@@ -103,6 +103,29 @@ test('work a failed lookup left running is stopped', async () => {
   await tick();
   assert.equal(left.aborted, true);
   assert.equal(gate.stats().active, 0);
+});
+
+test('a lookup that fails in one of two parallel steps keeps its slot until the other has ended', async () => {
+  const gate = createLookupGate({ maxActive: 1 });
+  let end;
+  let signal;
+  const failed = gate.run({}, () => allInScope([
+    () => { signal = scopeSignal(); return new Promise((r) => { end = r; }); },
+    () => { throw new Error('probe failed'); },
+  ]));
+  failed.catch(() => {});
+  const next = held();
+  const nextRun = gate.run({}, next.fn);
+  await tick();
+  assert.equal(signal.aborted, true, 'the other step is told to stop');
+  assert.equal(next.started, false, 'the slot waits for it');
+  end();
+  await assert.rejects(failed, /probe failed/);
+  await tick();
+  assert.equal(next.started, true);
+  next.finish('next');
+  assert.equal(await nextRun, 'next');
+  assert.deepEqual(await allInScope([() => 1, async () => 2]), [1, 2], 'outside a scope it is Promise.all');
 });
 
 test('the time limit answers the caller, but the slot waits for the work', async () => {

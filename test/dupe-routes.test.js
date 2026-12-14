@@ -483,7 +483,7 @@ test('trash delete forwards confirmNear only as the explicit boolean true, and e
 
 test('a group action and a batch carry the mark of the group the page showed', async (t) => {
   const s = await mount(t);
-  const mark = 'ab'.repeat(8);
+  const mark = 'ab'.repeat(16);
   for (const [sent, want] of [[mark, mark], [undefined, null], ['', null], ['../x', null], [[mark, mark], null], [{}, null]]) {
     await s.post('/groups/action', { key: 'photo:7', action: 'ignore', mark: sent });
     assert.equal(s.service.calls.filter((c) => c.name === 'act').at(-1).args[2].mark, want, JSON.stringify(sent));

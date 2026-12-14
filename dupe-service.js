@@ -47,13 +47,17 @@ class DupeError extends Error {
 const TABS = ['identical', 'photos', 'videos', 'cache'];
 const SORTS = ['space', 'similarity', 'size', 'newest', 'oldest', 'type'];
 const MAX_BATCH_GROUPS = 2000;
-// A short fingerprint of a group as the page showed it: the contents, the
-// file that stands for each of them and the copy recommended to stay. The page
-// sends it with an action, so the action reaches what the owner saw and no
-// other file, not even another copy with the same bytes. The full list grows
-// with the group, and a batch names up to 2000 of them.
-const markOf = (signature, members, keepId) => crypto.createHash('sha256')
-  .update(`${signature}|${members.map((m) => m.id).sort((a, b) => a - b).join(',')}|${keepId}`).digest('hex').slice(0, 16);
+// A short fingerprint of a group as the page showed it, sent back with an
+// action so that it reaches what the owner saw. Two halves: the contents, all a
+// decision is about, and the plan: which file stands for each content, what can
+// be done with it and which copy stays. A removal needs both, so it never takes
+// another file with the same bytes, or a copy the page said would stay. The
+// full list grows with the group, and a batch names up to 2000 of them.
+const short = (text) => crypto.createHash('sha256').update(text).digest('hex').slice(0, 16);
+const markOf = (signature, members, keepId) => short(signature) + short(JSON.stringify([keepId, members
+  .map((m) => [m.id, m.sha256, m.action || null, Boolean(m.suggested), Boolean(m.recommended), m.holdTo || m.linkTo || m.deleteTo || m.holdImportTo || null])
+  .sort((a, b) => a[0] - b[0])]));
+const sameContents = (a, b) => String(a).slice(0, 16) === String(b).slice(0, 16);
 // Actions that take copies out of their folder.
 const REMOVING = new Set(['keep_selected', 'trash_extras', 'merge', 'hold', 'delete']);
 // The trash reason for an app copy no post used, held by the app on request.
@@ -1585,8 +1589,9 @@ class DupeService {
   // copies does, since a scan can have added or replaced one. `mark` undefined
   // is a call from inside Grabbit; null is a page that sent none.
   checkMark(key, g, mark, action) {
-    if (mark === undefined || (String(key).startsWith('exact:') && !REMOVING.has(action))) return;
-    if (!g || g.mark !== mark) throw Object.assign(new DupeError('This group has changed. Refresh the list.', 409), { code: 'group_changed' });
+    const removing = REMOVING.has(action);
+    if (mark === undefined || (String(key).startsWith('exact:') && !removing)) return;
+    if (!g || !(removing ? g.mark === mark : sameContents(g.mark, mark))) throw Object.assign(new DupeError('This group has changed. Refresh the list.', 409), { code: 'group_changed' });
   }
 
   findMarked(key, mark, action) {
@@ -1655,7 +1660,10 @@ class DupeService {
   //         ignore | reopen | merge | hold | delete
   // mark: see checkMark.
   async act(key, action, { keep = [], by = null, note = null, mark = undefined } = {}) {
-    const g = this.findMarked(key, mark, action);
+    // An action that asks the apps first is held to the whole mark after their
+    // answer: until then the plan may rest on answers that have run out.
+    const asks = REMOVING.has(action) && action !== 'trash_extras';
+    const g = this.findMarked(key, mark, asks ? null : action);
     const kind = g.key.split(':')[0];
     const sig = g.match === 'exact' ? signatureOf('exact', [g.members[0].sha256]) : g.signature;
     switch (action) {
@@ -1700,9 +1708,11 @@ class DupeService {
       case 'delete': {
         // The plan must rest on what the app says now about these copies.
         await this.refreshAppRefs({ members: g.members.filter((m) => this.refsAdapter(m.root)) });
-        // It must also still be the same group: a regroup or a scan may have
-        // run meanwhile, and the apps' answers can change which copy stays.
-        const fresh = this.findMarked(key, g.mark, action);
+        // It must also still be the plan the owner confirmed: a regroup or a
+        // scan may have run meanwhile, and an app's answer can turn a copy that
+        // was to stay into one that can go.
+        // A call from inside Grabbit confirmed no plan, only these contents.
+        const fresh = mark === undefined ? this.findMarked(key, g.mark, null) : this.findMarked(key, mark, action);
         return this.exclusive(`${action} ${fresh.key}`, () => this.applyGroup(fresh, action, { keep, by }));
       }
       case 'trash_extras':
@@ -1784,7 +1794,8 @@ class DupeService {
         const id = await this.trash.remove(m.id, { by, plannedKeep: keepId, reason, expectSha: m.sha256 || null });
         return { trash: `g${id}` };
       }
-      const id = await this.trash.removeSimilar(m.id, keepId, { by, reason });
+      const kept = g.members.find((x) => x.id === keepId);
+      const id = await this.trash.removeSimilar(m.id, keepId, { by, reason, expectSha: m.sha256, expectKeepSha: kept ? kept.sha256 : null });
       return { trash: `g${id}` };
     }
     if (m.action === 'merge') {

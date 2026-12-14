@@ -17,7 +17,9 @@ const { AdapterError } = require('./dupe-adapters');
 const { MODELS } = require('./dupe-ai');
 
 const KEY_RE = /^(exact:[0-9a-f]{64}|photo:[1-9][0-9]{0,12}|video:[1-9][0-9]{0,12})$/;
-const MARK_RE = /^[0-9a-f]{16}$/;
+const { SCAN_RUNNING } = require('./dupe-analyzer');
+
+const MARK_RE = /^[0-9a-f]{32}$/;
 const TRASH_ID_RE = /^[ga][1-9][0-9]{0,15}$/;
 const GROUP_ACTIONS = ['keep', 'keep_both', 'keep_selected', 'trash_extras', 'mark_known', 'ignore', 'reopen', 'merge', 'hold', 'delete'];
 
@@ -236,6 +238,7 @@ function createRouter({ service, scanner, analyzer, models, trash, actorOf, kind
       for (const k of kinds) {
         if (!analyzer.enabled()[k]) throw new DupeError(`Similar ${k}s are switched off`, 409);
       }
+      if (analyzer.scanRunning && analyzer.scanRunning()) throw new DupeError(SCAN_RUNNING, 409);
       console.log(`dupes: regroup ${kinds.join(' and ')} by ${who(req)}`);
       for (const k of kinds) analyzer.regrouper.request(k, { by: who(req), allowEmpty: body.allowEmpty === true });
       return { regroup: analyzer.regrouper.status() };

@@ -107,8 +107,8 @@ function createLookupGate(overrides = {}) {
           .then(resolve, reject) // no-ops when stop() has already answered
           .finally(() => {
             settle();
-            // Whatever the lookup left running ends with it: an extractor that
-            // failed in one of two parallel calls has not stopped the other.
+            // A safety net: an extractor runs parallel steps with allInScope(),
+            // which waits for them; anything else left running is told to stop.
             ctrl.abort();
             release(internal);
           });

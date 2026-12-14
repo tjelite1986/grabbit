@@ -116,6 +116,8 @@ function safePath(root, rel) {
   }
 }
 
+const SCAN_RUNNING = 'The file scan is running. Regroup when it has finished.';
+
 class Analyzer {
   // opts: store (item store), dx (dupe store), rootOf(path) -> root candidate,
   // models (ModelManager), log, now, regroup (options of the Regrouper)
@@ -376,16 +378,17 @@ class Analyzer {
     const t0 = this.now();
     const wasDirty = this.dirty[kind];
     try {
+      // While a scan runs, a moved file is gone from its old place and not yet
+      // read at the new one: groups made now would miss it. The old groups
+      // stay, and the kind stays marked for a run after the scan.
+      if (this.scanRunning && this.scanRunning()) throw new Error(SCAN_RUNNING);
       const decisions = this.dx.allDecisions();
       const feats = this.dx.featureRows(kind === 'photo' ? 'image' : 'video');
       const vecs = new Map();
       if (kind === 'photo' && this.enabled().ai) for (const e of this.dx.embeddings(c.model, ai.versionOf(c.model))) vecs.set(e.sha256, e.vec);
       // Cleared before the work: a change while it runs marks it dirty again.
-      // The stored flag stays until the new groups are saved. While a scan
-      // runs, a moved file is gone from its old place and not yet read at the
-      // new one, so these groups may miss it: they are made again afterwards.
-      if (this.scanRunning && this.scanRunning()) this.markDirty(kind);
-      else this.dirty[kind] = false;
+      // The stored flag stays until the new groups are saved.
+      this.dirty[kind] = false;
       const opts = { decisions, progress: job, between };
       const r = kind === 'photo'
         ? await groupPhotosAsync(feats, vecs, { ...opts, mode: c.mode === 'custom' ? 'balanced' : c.mode, threshold: ai.thresholdFor(c.model, c.sensitivity) })
@@ -477,4 +480,4 @@ class Analyzer {
   }
 }
 
-module.exports = { Analyzer, readCfg, sanitizeCfg, DEFAULT_CFG, CFG_KEY, STATE_KEY, DIRTY_KEY, flags, safePath, FVERSION, RETENTION };
+module.exports = { Analyzer, SCAN_RUNNING, readCfg, sanitizeCfg, DEFAULT_CFG, CFG_KEY, STATE_KEY, DIRTY_KEY, flags, safePath, FVERSION, RETENTION };
