@@ -122,6 +122,8 @@ const ERRORS = {
   invalid_request: [400, 'The request is not valid.', false],
   not_found: [404, 'No such job.', false],
   rate_limited: [429, 'Too many attempts. Try again later.', true],
+  cross_site: [403, 'Cross-site request blocked.', false],
+  internal_error: [500, 'Internal error.', true],
 };
 
 class GdaError extends Error {
@@ -192,6 +194,34 @@ function validateClient(c) {
   }
   return problems;
 }
+
+// ---------------------------------------------------------------------------
+// The Grabbit Connect phone app signs in with the shared password and is
+// handed a token for one of these two clients (POST /api/v1/auth/token in
+// server.js). The scope is the least the app needs: the general client saves
+// shorts and long-form downloads, the adult client only to the 18+ shorts
+// inbox. Music, audiobooks, the platform drop folder and the 18+ film
+// library stay out, exactly as in the app's own mock registry.
+const CONNECT_CLIENTS = Object.freeze({
+  general: Object.freeze({
+    client_id: 'grabbit-connect-general',
+    display_name: 'Grabbit Connect (general)',
+    package: 'win.mecloud.grabbitconnect',
+    audience: 'general',
+    allowed_targets: Object.freeze(['legacy.tikshortis', 'server.downloads']),
+    allowed_ops: Object.freeze(['job', 'status']),
+    legacy_main_target: null,
+  }),
+  adult: Object.freeze({
+    client_id: 'grabbit-connect-adult',
+    display_name: 'Grabbit Connect (adult)',
+    package: 'win.mecloud.grabbitconnect',
+    audience: 'adult',
+    allowed_targets: Object.freeze(['adshortis.inbox']),
+    allowed_ops: Object.freeze(['job', 'status']),
+    legacy_main_target: null,
+  }),
+});
 
 // ---------------------------------------------------------------------------
 // The registry lives in DATA_DIR (Pi-local disk, never NFS) as one JSON file
@@ -332,6 +362,47 @@ function createRegistry({ file, sessionSecret, sessions, log = console }) {
     return next;
   }
 
+  // Create or reuse the Grabbit Connect client for an audience, reset to the
+  // canonical scope above. Called only after the shared password has been
+  // proved, so it may also bring a revoked client back: there is no
+  // un-revoke in the CLI, and a lost phone must not brick the app's sign-in
+  // for good. Bringing it back never revives an old credential, though: a
+  // client that was revoked, or whose audience was hand-edited to the other
+  // one, has every existing token revoked and its password cleared first, so
+  // only the token issued for this sign-in works. A healthy client keeps its
+  // tokens (each sign-in adds one; revoke-token removes one) and any password
+  // the owner set for it with the CLI.
+  function ensureConnectClient(audience) {
+    const def = audience === 'general' || audience === 'adult' ? CONNECT_CLIENTS[audience] : null;
+    if (!def) throw new GdaError('invalid_request', 'audience must be general or adult');
+    const raw = readRaw();
+    const now = new Date().toISOString();
+    let c = raw.clients.find((x) => x.client_id === def.client_id);
+    if (!c) {
+      c = { created_at: now, tokens: [], secret_hash: null, revoked_at: null };
+      raw.clients.push(c);
+    } else if (c.revoked_at || c.audience !== def.audience) {
+      for (const t of c.tokens || []) if (!t.revoked_at) t.revoked_at = now;
+      c.secret_hash = null;
+      c.password_set_at = null;
+    }
+    Object.assign(c, {
+      client_id: def.client_id,
+      display_name: def.display_name,
+      package: def.package,
+      audience: def.audience,
+      allowed_targets: [...def.allowed_targets],
+      allowed_ops: [...def.allowed_ops],
+      legacy_main_target: def.legacy_main_target,
+      revoked_at: null,
+    });
+    c.tokens = c.tokens || [];
+    const problems = validateClient(c);
+    if (problems.length) throw new Error(problems.join('; '));
+    save(raw);
+    return c;
+  }
+
   function mutate(clientId, fn) {
     const raw = readRaw();
     const c = raw.clients.find((x) => x.client_id === clientId);
@@ -400,6 +471,7 @@ function createRegistry({ file, sessionSecret, sessions, log = console }) {
     touch,
     lastSeen: (id) => lastSeen.get(id) || null,
     upsertClient,
+    ensureConnectClient,
     setPassword,
     issueToken,
     revokeToken,
@@ -496,6 +568,7 @@ module.exports = {
   pathsOverlap,
   adultOverlaps,
   validateClient,
+  CONNECT_CLIENTS,
   hashSecret,
   verifySecret,
   generatePassword,

@@ -1323,6 +1323,18 @@ app.use('/api/hub/dupes/v2/batch', dupeBatchParser);
 app.use((req, res, next) => (adsGateway.isMountPath(req.path) ? next() : urlencodedParser(req, res, next)));
 app.use((req, res, next) => (adsGateway.isMountPath(req.path) ? next() : jsonParser(req, res, next)));
 
+// A malformed or oversized JSON body to the Grabbit Connect token endpoint
+// (below, beside /login) answers in the v1 envelope, 400 invalid_request,
+// instead of Express's default HTML error page, which the phone app cannot
+// read. Scoped to that one path: every other route keeps today's parser
+// behaviour.
+app.use('/api/v1/auth/token', (err, req, res, next) => {
+  if (req.method !== 'POST') return next(err);
+  res.set('Cache-Control', 'no-store');
+  const e = new gda.GdaError('invalid_request', 'The request body must be JSON: { "password", "audience" }.');
+  return res.status(e.status).json(e.toJSON());
+});
+
 // Behind a proxy the socket peer is the proxy, so req.ip carries the same value
 // for every visitor unless Express is told which hops to skip. The login
 // throttle below keys on req.ip, and getting this wrong is worse than having no
@@ -1712,6 +1724,83 @@ app.post('/login', async (req, res) => {
     }
   }
   res.redirect('/');
+});
+
+// Grabbit Connect sign-in: the phone app proves the shared password once and
+// is handed a scoped GDA token for the audience it asked for, instead of the
+// owner minting one with gda-admin.js and pasting it into the app. The token
+// appears in this one response and is stored only as its SHA-256
+// (issueToken in gda.js); the client is the canonical grabbit-connect-*
+// client for that audience (ensureConnectClient).
+//
+// The route sits before the auth gate, like /login, because the caller has
+// no credential yet: the password in the body is the credential. Only the
+// shared password counts. An app client's own password, a bearer token, the
+// internal token and a signed-in cookie all get nothing here, so a scoped
+// credential can never mint another one. With no shared password configured
+// (GRABBIT_AUTH_DISABLED=1) nothing can prove itself, so no token is ever
+// issued: a persistent credential must not be mintable on an ungated service
+// and then survive the password being switched back on.
+//
+// Guesses share the /login failure window above (same map, same delay, same
+// Retry-After): splitting attempts between the two endpoints buys no extra
+// tries, and the correct shared password clears the window exactly as at
+// /login. Cross-site requests are refused the way /api/* refuses them; the
+// app sends neither Origin nor Sec-Fetch-Site and passes. Neither the
+// password nor the token is logged.
+app.post('/api/v1/auth/token', async (req, res) => {
+  res.set('Cache-Control', 'no-store');
+  const fail = (code, message) => {
+    const e = new gda.GdaError(code, message);
+    return res.status(e.status).json(e.toJSON());
+  };
+  if (isCrossSite(req)) return fail('cross_site');
+  const key = req.ip || 'unknown';
+  const win = loginWindow(key);
+  if (win.fails >= LOGIN_MAX_FAILS) {
+    const left = Math.max(1, Math.ceil((LOGIN_WINDOW_MS - (Date.now() - win.first)) / 1000));
+    res.set('Retry-After', String(left));
+    return fail('rate_limited');
+  }
+  const body = req.body && typeof req.body === 'object' && !Array.isArray(req.body) ? req.body : null;
+  if (
+    !req.is('application/json') ||
+    !body ||
+    typeof body.password !== 'string' ||
+    !body.password ||
+    !['general', 'adult'].includes(body.audience)
+  ) {
+    return fail('invalid_request', 'Body must be JSON { "password": "...", "audience": "general" | "adult" }.');
+  }
+  if (!safeEqualStr(body.password, GRABBIT_PASSWORD)) {
+    win.fails++;
+    pruneLoginFails(Date.now());
+    console.warn(`auth/token: wrong password from ${key} (${win.fails}/${LOGIN_MAX_FAILS} this window)`);
+    await delayFailedLogin(win.fails);
+    return fail('unauthorized', 'Wrong password.');
+  }
+  loginFails.delete(key);
+  let client;
+  let issued;
+  try {
+    client = gdaRegistry.ensureConnectClient(body.audience);
+    issued = gdaRegistry.issueToken(client.client_id);
+  } catch (e) {
+    console.error(`auth/token: could not issue a token for ${body.audience} (${e.code || e.message})`);
+    return fail('internal_error');
+  }
+  console.log(`auth/token: token ${issued.id} issued for ${client.client_id} from ${key}`);
+  return res.status(201).json({
+    ok: true,
+    data: {
+      token: issued.token,
+      token_id: issued.id,
+      client_id: client.client_id,
+      audience: client.audience,
+      allowed_ops: client.allowed_ops,
+      allowed_targets: client.allowed_targets,
+    },
+  });
 });
 
 app.post('/logout', (req, res) => {

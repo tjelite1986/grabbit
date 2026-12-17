@@ -213,4 +213,88 @@ test('adultOverlaps names every general destination inside the adult tree', () =
   assert.deepEqual(gda.adultOverlaps('/ads/18plus', { 'main channel': '/tik/main' }), []);
 });
 
+
+test('connect clients: canonical scope, and no target of the other audience', () => {
+  assert.deepEqual(gda.CONNECT_CLIENTS.general.allowed_targets, ['legacy.tikshortis', 'server.downloads']);
+  assert.deepEqual(gda.CONNECT_CLIENTS.adult.allowed_targets, ['adshortis.inbox']);
+  for (const [audience, def] of Object.entries(gda.CONNECT_CLIENTS)) {
+    assert.equal(def.client_id, `grabbit-connect-${audience}`);
+    assert.equal(def.audience, audience);
+    assert.deepEqual(def.allowed_ops, ['job', 'status']);
+    assert.deepEqual(gda.validateClient(def), [], def.client_id);
+    const who = gda.principalFor(def, 'token');
+    for (const target of Object.keys(gda.TARGETS)) {
+      if (def.allowed_targets.includes(target)) assert.doesNotThrow(() => gda.authorize(who, target, 'job'), target);
+      else
+        assert.throws(
+          () => gda.authorize(who, target, 'job'),
+          (e) => e.code === 'forbidden_target',
+          `${def.client_id} -> ${target}`,
+        );
+    }
+  }
+});
+
+test('ensureConnectClient creates once, then reuses without killing earlier tokens', () => {
+  const r = newRegistry('connect');
+  const c1 = r.ensureConnectClient('general');
+  assert.equal(c1.client_id, 'grabbit-connect-general');
+  assert.equal(c1.secret_hash, null);
+  const t1 = r.issueToken(c1.client_id);
+  // A second sign-in reuses the client and adds a token; the first keeps
+  // working until it is revoked by id.
+  const c2 = r.ensureConnectClient('general');
+  const t2 = r.issueToken(c2.client_id);
+  assert.notEqual(t1.token, t2.token);
+  assert.equal(r.clientForToken(t1.token).client.client_id, 'grabbit-connect-general');
+  assert.equal(r.clientForToken(t2.token).client.client_id, 'grabbit-connect-general');
+  assert.deepEqual(r.list().map((c) => c.client_id), ['grabbit-connect-general']);
+  // Scope drift is reset to the canonical scope, nothing wider survives.
+  r.upsertClient({
+    client_id: 'grabbit-connect-general',
+    audience: 'general',
+    allowed_targets: ['legacy.tikshortis', 'server.downloads', 'library.music', 'platform.inbox'],
+    allowed_ops: ['job', 'status'],
+  });
+  assert.deepEqual(r.ensureConnectClient('general').allowed_targets, ['legacy.tikshortis', 'server.downloads']);
+  assert.equal(r.clientForToken(t1.token).client.client_id, 'grabbit-connect-general');
+});
+
+test('ensureConnectClient revives a revoked client without reviving its credentials', () => {
+  const r = newRegistry('connect-revoked');
+  const c = r.ensureConnectClient('adult');
+  const old = r.issueToken(c.client_id);
+  const pw = r.setPassword(c.client_id);
+  r.revokeClient(c.client_id);
+  assert.deepEqual(r.clientForToken(old.token), { revoked: true });
+  // The shared-password sign-in brings the client back, but the lost
+  // phone's token and password stay dead; only a fresh token works.
+  const back = r.ensureConnectClient('adult');
+  assert.equal(back.revoked_at, null);
+  assert.deepEqual(r.clientForToken(old.token), { revoked: true });
+  assert.equal(r.clientForPassword(pw), null);
+  const fresh = r.issueToken(back.client_id);
+  assert.equal(r.clientForToken(fresh.token).client.audience, 'adult');
+});
+
+test('ensureConnectClient refuses a foreign audience and never upgrades old tokens', () => {
+  const r = newRegistry('connect-audience');
+  for (const bad of ['admin', 'GENERAL', '', 'constructor', undefined, null]) {
+    assert.throws(() => r.ensureConnectClient(bad), (e) => e.code === 'invalid_request' && e.status === 400, String(bad));
+  }
+  // A hand-edited registry where the adult connect id is a general client:
+  // its tokens must not become adult tokens when the scope is reset.
+  r.upsertClient({
+    client_id: 'grabbit-connect-adult',
+    audience: 'general',
+    allowed_targets: ['legacy.tikshortis'],
+    allowed_ops: ['job', 'status'],
+  });
+  const old = r.issueToken('grabbit-connect-adult');
+  const c = r.ensureConnectClient('adult');
+  assert.equal(c.audience, 'adult');
+  assert.deepEqual(c.allowed_targets, ['adshortis.inbox']);
+  assert.deepEqual(r.clientForToken(old.token), { revoked: true });
+});
+
 test.after(() => fs.rmSync(tmp, { recursive: true, force: true }));

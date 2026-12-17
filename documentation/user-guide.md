@@ -928,12 +928,13 @@ password in its settings. It reaches nothing else: no web UI and no other API
 `--main` names where that app's `dest=elite&channel=main` requests go, so you
 can move an app to another library by editing one field, without rebuilding it.
 
-v1 endpoints take `Authorization: Bearer gda_<client>_<random>` and answer
+Apart from the sign-in endpoint in the table, v1 endpoints take `Authorization: Bearer gda_<client>_<random>` and answer
 `{ "ok": true, "data": ... }` or
 `{ "ok": false, "error": { "code", "message", "retryable" } }`:
 
 | Endpoint | Purpose |
 |---|---|
+| `POST /api/v1/auth/token` | Grabbit Connect sign-in: `{ "password", "audience" }` with the shared password and `general` or `adult`, returns `201` and a token for the `grabbit-connect-<audience>` client (general: `legacy.tikshortis`, `server.downloads`; adult: `adshortis.inbox`), shown once and stored only as its SHA-256. Wrong password `401`, invalid body or audience `400`, cross-site request `403`, too many guesses `429` (the same failure window as `POST /login`). No token is issued while auth is disabled, because there is no shared password to prove |
 | `GET /api/v1/whoami` | client id, audience, allowed targets |
 | `GET /api/v1/targets` | targets this client may use |
 | `POST /api/v1/jobs` | `{ "url", "target" }`, optional `"quality"` (integer max height 144–4320, e.g. `720`: the best format at or below it, else the best there is; yt-dlp sites only), optional `Idempotency-Key` header, returns `202` and `job_id` |
