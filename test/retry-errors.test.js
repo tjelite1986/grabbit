@@ -1,7 +1,8 @@
 'use strict';
 // Parity for the Phase 2 slice 7 move (expected values captured from the
-// pre-move server.js). A behaviour change belongs in its own commit with its
-// own test update.
+// pre-move server.js), plus the DNS cases added with the download-error
+// fixes. A behaviour change belongs in its own commit with its own test
+// update.
 const test = require('node:test');
 const assert = require('node:assert');
 const {
@@ -25,6 +26,12 @@ const CASES = [
   ['not published yet', false, true],
   ['network error', false, true],
   ['timeout', true, true],
+  // DNS resolution failures: transient in-job and queued for a later attempt.
+  ["ERROR: [download] Got error: HTTPSConnection(host='cdn.example.com', port=443): Failed to resolve 'cdn.example.com' ([Errno -2] Name or service not known)", true, true],
+  ['Failed to resolve host', true, true],
+  ['Name or service not known', true, true],
+  ['getaddrinfo ENOTFOUND cdn.example.com', true, true],
+  ['Temporary failure in name resolution', true, true],
 ];
 
 test('isTransientDownloadError classifies by message for errors and strings', () => {

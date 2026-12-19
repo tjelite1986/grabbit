@@ -63,6 +63,7 @@ const { splitArtists, splitList, splitGenres, addEntity, joinEntityRuns } = requ
 const { musicNorm, artistParts, titleCandidates, namedIn } = require('./music-match');
 const { cleanRuleStr, rulePatternError, ruleTextMatch } = require('./rule-patterns');
 const { isTransientDownloadError, retryDelayMs, isRetryableError } = require('./retry-errors');
+const { withThumbnailFallback, friendlyDownloadError } = require('./download-errors');
 const { durationKnown, fmtClock, contentDisposition, safeExt, imageMime } = require('./media-format');
 const sourceMeta = require('./source-meta');
 const smartRouting = require('./smart-routing');
@@ -8749,7 +8750,7 @@ app.get('/api/download', countDownload(async (req, res) => {
         title: job.title, thumbnail: job.thumbnail, reason: error,
       });
     }
-    if (!res.headersSent) res.status(422).send('Download failed: ' + error);
+    if (!res.headersSent) res.status(422).send('Download failed: ' + friendlyDownloadError(error, job.sourceUrl || url));
     else res.destroy();
   } finally {
     for (const f of cleanup) fs.rm(f, { force: true }, () => {});
@@ -9455,7 +9456,7 @@ async function runJob(job, params) {
       console.error(`job ${job.id} attempt ${attempt}/${DOWNLOAD_ATTEMPTS} failed:`, e && e.stack ? e.stack : e);
       if (attempt === DOWNLOAD_ATTEMPTS || !isTransientDownloadError(e)) {
         const queued = queueJobRetry(job, params, e);
-        const failure = cookieHintFor(job, String(e.message || e));
+        const failure = cookieHintFor(job, friendlyDownloadError(String(e.message || e), job.sourceUrl || params.url));
         return failJob(job, failure + (queued ? ' (queued for a later attempt)' : ''), e);
       }
       // Back off a little further each time — the rate limiter that answered
@@ -9917,6 +9918,10 @@ async function produceCut(job, meta, params, onProgress) {
 // yt-dlp run for produceCut: downloads into tmpDir using output templates that
 // keep multiple section/chapter files apart. Resolves when yt-dlp exits 0.
 function ytdlpCut(job, tmpDir, stem, opts = {}) {
+  return withThumbnailFallback(opts, (o) => ytdlpCutRaw(job, tmpDir, stem, o));
+}
+
+function ytdlpCutRaw(job, tmpDir, stem, opts = {}) {
   return new Promise((resolve, reject) => {
     const q = opts.quality;
     const fmt = q ? `bv*[height<=${q}]+ba/b[height<=${q}]/bv*+ba/b` : 'bv*+ba/b';
@@ -11198,11 +11203,15 @@ async function withYoutubeFallback(job, run) {
 }
 
 function downloadYtdlp(job, dest, opts = {}) {
-  return withYoutubeFallback(job, (j) => downloadYtdlpRaw(j, dest, opts));
+  return withYoutubeFallback(job, (j) =>
+    withThumbnailFallback(opts, (o) => downloadYtdlpRaw(j, dest, o))
+  );
 }
 
 function downloadYtdlpAudio(job, destNoExt, afmt, opts = {}) {
-  return withYoutubeFallback(job, (j) => downloadYtdlpAudioRaw(j, destNoExt, afmt, opts));
+  return withYoutubeFallback(job, (j) =>
+    withThumbnailFallback(opts, (o) => downloadYtdlpAudioRaw(j, destNoExt, afmt, o))
+  );
 }
 
 // Strip the audio track out of an already-downloaded file (for 'direct' jobs
@@ -11298,7 +11307,7 @@ async function downloadAudio(res, job, url, afmt, dest) {
     await pipeline(fs.createReadStream(outPath), res);
   } catch (e) {
     console.error('audio download failed:', e);
-    if (!res.headersSent) res.status(422).send('Audio download failed: ' + String(e.message || e));
+    if (!res.headersSent) res.status(422).send('Audio download failed: ' + friendlyDownloadError(String(e.message || e), job.sourceUrl || url));
     else res.destroy();
   } finally {
     for (const f of cleanup) fs.rm(f, { force: true }, () => {});
@@ -11356,7 +11365,7 @@ async function downloadServerVideo(res, job, url, { folder, quality, device }) {
     await pipeline(fs.createReadStream(finalPath), res);
   } catch (e) {
     console.error('server download failed:', e);
-    if (!res.headersSent) res.status(422).send('Download failed: ' + String(e.message || e));
+    if (!res.headersSent) res.status(422).send('Download failed: ' + friendlyDownloadError(String(e.message || e), job.sourceUrl || url));
     else res.destroy();
   } finally {
     for (const f of cleanup) fs.rm(f, { force: true }, () => {});
