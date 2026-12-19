@@ -62,7 +62,7 @@ const { foldName, plainName, titleClose } = require('./name-match');
 const { splitArtists, splitList, splitGenres, addEntity, joinEntityRuns } = require('./name-lists');
 const { musicNorm, artistParts, titleCandidates, namedIn } = require('./music-match');
 const { cleanRuleStr, rulePatternError, ruleTextMatch } = require('./rule-patterns');
-const { isTransientDownloadError, retryDelayMs, isRetryableError } = require('./retry-errors');
+const { isTransientDownloadError, countsAsWatchFailure, retryDelayMs, isRetryableError } = require('./retry-errors');
 const { withThumbnailFallback, friendlyDownloadError } = require('./download-errors');
 const { durationKnown, fmtClock, contentDisposition, safeExt, imageMime } = require('./media-format');
 const sourceMeta = require('./source-meta');
@@ -9217,9 +9217,11 @@ function failJob(job, message, err) {
   // Watcher-queued tracks count their failures so a permanently broken one
   // stops coming back every cycle. Only a permanent failure counts: a track
   // that met a rate limiter on three cycles is not broken, and counting those
-  // retires it from the playlist for good. Callers that hold the error object
+  // retires it from the playlist for good. A host that does not resolve counts
+  // even though it retries in-job (countsAsWatchFailure explains why).
+  // Callers that hold the error object
   // pass it, because its `retryable` flag classifies better than the text.
-  if (job.watch && !isTransientDownloadError(err === undefined ? error : err)) {
+  if (job.watch && countsAsWatchFailure(err === undefined ? error : err)) {
     recordWatchFailure(job.watch.playlistId, job.watch.key);
   }
   recordHistory({

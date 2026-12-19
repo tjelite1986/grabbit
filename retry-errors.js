@@ -2,7 +2,7 @@
 // Download error classification and retry-queue backoff, moved verbatim out of
 // server.js (Phase 2, slice 7). Pure and stateless: no I/O, no requires, no
 // module state. Callers in server.js: the in-job retry loop and the playlist
-// watcher (isTransientDownloadError), the sync save paths and queueJobRetry
+// watcher (countsAsWatchFailure), the sync save paths and queueJobRetry
 // (isRetryableError), and the retry queue (retryDelayMs, isRetryableError).
 
 // Some failures are the server saying "not right now" rather than "no":
@@ -25,6 +25,24 @@ function isTransientDownloadError(e) {
   );
 }
 
+// The playlist watcher retires a track after a few permanent failures and
+// leaves transient ones uncounted, so a rate-limited track is not retired for
+// good. A name that does not resolve is transient for the in-job retry loop and
+// the retry queue (both have their own cap), but the watcher has no other cap:
+// left uncounted, a track whose host never resolves again would come back on
+// every cycle forever. So the NXDOMAIN shapes added for the retry loop count
+// here. "Temporary failure" / EAI_AGAIN were transient (uncounted) before the
+// DNS patterns were added and stay that way.
+const DNS_NOT_FOUND = /Failed to resolve|Name or service not known|getaddrinfo|ENOTFOUND/i;
+const DNS_TRY_AGAIN = /Temporary failure|EAI_AGAIN/i;
+function countsAsWatchFailure(e) {
+  if (e && e.retryable === true) return false;
+  if (e && e.retryable === false) return true;
+  const msg = String((e && e.message) || e || '');
+  if (DNS_NOT_FOUND.test(msg) && !DNS_TRY_AGAIN.test(msg)) return true;
+  return !isTransientDownloadError(e);
+}
+
 const RETRY_BACKOFF_MIN = [20, 40, 60, 120, 180, 240, 360]; // minutes; last repeats
 function retryDelayMs(attempts) {
   return RETRY_BACKOFF_MIN[Math.min(attempts, RETRY_BACKOFF_MIN.length - 1)] * 60 * 1000;
@@ -41,4 +59,4 @@ function isRetryableError(err, msg) {
 
 // RETRY_BACKOFF_MIN stays private: exporting the live array would let a caller
 // change every later retryDelayMs() result.
-module.exports = { isTransientDownloadError, retryDelayMs, isRetryableError };
+module.exports = { isTransientDownloadError, countsAsWatchFailure, retryDelayMs, isRetryableError };
