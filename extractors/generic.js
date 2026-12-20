@@ -275,7 +275,9 @@ async function resolve(url) {
   // orientation. Missing on some sites; routing then treats it as unknown.
   const width = info && Number.isFinite(info.width) ? info.width : null;
   const height = info && Number.isFinite(info.height) ? info.height : null;
-  const job = { kind: 'ytdlp', url, creator, title, description, tags, thumbnail, duration, width, height, filename, sourceUrl, music, probeError, probeFatal, mediaId, site, creatorUrl };
+  // Where the link landed after redirects; sourceUrl stays the pasted URL.
+  const resolvedUrl = info ? info.webpage_url || info.original_url || null : null;
+  const job = { kind: 'ytdlp', url, creator, title, description, tags, thumbnail, duration, width, height, filename, sourceUrl, resolvedUrl, music, probeError, probeFatal, mediaId, site, creatorUrl };
   // What the site itself said, for the item store: its explicit tags and
   // categories (not the hashtags read out of the caption above) and the
   // descriptive part of the info dict.

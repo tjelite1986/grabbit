@@ -59,6 +59,25 @@ test('an item classified 18+ by other means (site age flag) is refused at run ti
   assert.match(String(job.error || ''), /18\+ sources cannot be saved to the music library/);
 });
 
+test('a link that redirects to an adult page is refused at run time', async (t) => {
+  const s = await boot(t, { media: true });
+  // Neither the pasted URL nor the extractor name is adult; the landing page is.
+  const url = s.fakeUrl('video', 'generic', 'Someone', 'nav4', `?resolved=${encodeURIComponent('https://xhamster2.com/videos/x-1')}`);
+  const { job } = await s.runJob({ url, dest: 'navidrome' });
+  assert.equal(job.status, 'error', JSON.stringify(job) + s.logs());
+  assert.match(String(job.error || ''), /18\+ sources cannot be saved to the music library/);
+});
+
+test('an unreadable profile store fails closed for the audio libraries', async (t) => {
+  const seed = (dataDir) => fs.writeFileSync(path.join(dataDir, 'profiles.json'), JSON.stringify({ not: 'a profile store' }));
+  const s = await boot(t, { media: true, seed });
+  const url = s.fakeUrl('video', 'youtube', 'Band', 'nav5');
+  const { started, job } = await s.runJob({ url, dest: 'navidrome' });
+  assert.equal(started.status, 200, JSON.stringify(started.body));
+  assert.equal(job.status, 'error', JSON.stringify(job) + s.logs());
+  assert.match(String(job.error || ''), /could not be checked, so nothing is saved to the music library/);
+});
+
 test('a general source is not refused (it reaches the audio step)', async (t) => {
   const s = await boot(t, { media: true });
   const url = s.fakeUrl('video', 'youtube', 'Band', 'nav2');

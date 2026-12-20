@@ -32,6 +32,8 @@ extractors.resolve = async (url) => {
   job.sourceCreator = job.creator;
   // ?adult=1 stands in for a site's own 18+ flag on the item (yt-dlp age_limit).
   if (u.searchParams.get('adult') === '1') job.audience = 'adult';
+  // ?resolved= stands in for where a redirecting link landed (yt-dlp's webpage_url).
+  if (u.searchParams.get('resolved')) job.resolvedUrl = u.searchParams.get('resolved');
   // ?title= gives two sources the same title (and so the same file name).
   if (u.searchParams.get('title')) job.title = u.searchParams.get('title');
   // ?w=&h= give the pixel size smart routing reads; ?dur= the length.

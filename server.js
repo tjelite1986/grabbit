@@ -4428,8 +4428,12 @@ function classifyJob(destination, job, { readOnly = false, priorRow = null } = {
   if (job && job.sourceCreator !== undefined && job.sourceCreator !== job.creator) {
     c = audience.stricter(c, look(job.sourceCreator));
   }
-  if (storeProblem && c.audience === 'general') return { audience: 'unknown', reasons: [storeProblem], profileId: null };
-  if (storeProblem) c.reasons.push(storeProblem);
+  if (storeProblem && c.audience === 'general') return { audience: 'unknown', reasons: [storeProblem], profileId: null, degraded: true };
+  if (storeProblem) {
+    c.reasons.push(storeProblem);
+    // Not the same as an unclassified creator: the profile check never ran.
+    c.degraded = true;
+  }
   return c;
 }
 
@@ -9437,10 +9441,22 @@ async function runJob(job, params) {
   // does the full classification (site age flag, 18+ profile, source rule,
   // earlier 18+ record). Only a positive 18+ is refused: most music sources are
   // unclassified creators, and refusing those would empty the library.
+  // resolvedUrl is where a redirecting link landed (yt-dlp's webpage_url): a
+  // short link can hand an adult page to the generic extractor.
+  // Fails closed when the classification could not run at all.
   if (isAudioLibraryDest(params.dest)) {
-    const c = classifyJob('main', meta, { readOnly: true });
-    if (audience.isAdultSite(params.url, meta.sourceUrl, meta.site) || (c && c.audience === 'adult')) {
-      return failJob(job, `18+ sources cannot be saved to the ${params.dest === 'audiobooks' ? 'audiobook' : 'music'} library.`);
+    const lib = params.dest === 'audiobooks' ? 'audiobook' : 'music';
+    let c = null;
+    try {
+      c = classifyJob('main', meta, { readOnly: true });
+    } catch (e) {
+      console.error(`job ${job.id}: audience check failed:`, e && e.stack ? e.stack : e);
+    }
+    if (audience.isAdultSite(params.url, meta.sourceUrl, meta.resolvedUrl, meta.site) || (c && c.audience === 'adult')) {
+      return failJob(job, `18+ sources cannot be saved to the ${lib} library.`);
+    }
+    if (!c || c.degraded) {
+      return failJob(job, `The audience of this item could not be checked, so nothing is saved to the ${lib} library.`);
     }
   }
 
