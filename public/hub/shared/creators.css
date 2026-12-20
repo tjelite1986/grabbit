@@ -35,3 +35,5 @@
 .creator-toolbar .sg-inline { margin: 0; flex: 1 1 220px; }
 .creator-toolbar .sg-inline input[type="search"] { flex: 1 1 160px; min-width: 0; }
 .sg-review-who .creator-card { flex: 1; min-width: 0; padding: 0; border: 0; background: transparent; }
+.creator-tile-namerow { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.creator-tile-namerow .creator-tile-name { min-width: 0; }

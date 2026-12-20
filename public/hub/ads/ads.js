@@ -476,7 +476,9 @@
         if (cr) {
           c.followBtn = h('button', { type: 'button', class: 'ads-follow', onclick: () => toggleFollow(c) });
           items.push(h('div', { class: 'ads-who' },
-            h('a', { class: 'ads-who-av', href: link(`creator/${cr.id}`), 'aria-label': `Profile: ${cr.name}` }, avatarDisc(cr.name, cr.avatar, 44)),
+            numId(cr.id)
+              ? h('a', { class: 'ads-who-av', href: link(`creator/${cr.id}`), 'aria-label': `Profile: ${cr.name}` }, avatarDisc(cr.name, cr.avatar, 44))
+              : h('span', { class: 'ads-who-av' }, avatarDisc(cr.name, cr.avatar, 44)),
             c.followBtn));
         }
         c.likeBtn = railBtn('heart', '0', () => toggleLike(c, false), { aria: 'Like' });
@@ -489,7 +491,9 @@
         const rail = h('div', { class: 'tf-rail' }, items);
 
         // Bottom left: who, the title with its tags, the genre.
-        const who = cr ? h('a', { class: 'tf-who', href: link(`creator/${cr.id}`) }, h('span', { class: 'tf-name' }, `@${cr.name}`)) : null;
+        const who = cr && numId(cr.id)
+          ? h('a', { class: 'tf-who', href: link(`creator/${cr.id}`) }, h('span', { class: 'tf-name' }, `@${cr.name}`))
+          : cr ? h('span', { class: 'tf-who' }, h('span', { class: 'tf-name' }, `@${cr.name}`)) : null;
         let titleEl = null;
         const tagLinks = (s.tags || []).filter((t) => TAG_RE.test(t)).map((t) => [' ', h('a', { class: 'tf-mention', href: link(`tag/${enc(t)}`) }, `#${t}`)]);
         if (s.title || tagLinks.length) {
@@ -1342,9 +1346,530 @@
       user, pass, msg, btn);
     }
 
+    // --- Creators: directory, creator page, person page (3.1 P5) ----------
+    // Read + follow only, through the existing gateway contract (P1): the
+    // directory has no server search or paging (the whole upstream list
+    // arrives at once, so search/sort run over the loaded list and say so),
+    // list rows carry no follow state, and create/edit/avatar-upload stay
+    // held (404 through the gateway). Everything here is behind the same
+    // linked-session gate as the feed; nothing reaches a general page.
+    const CR = shared.creators;
+    // The owner-scoped avatar route is the only picture address this module
+    // builds itself; adapter URLs already passed the same-origin check and
+    // foreign ones were dropped there.
+    const scopedAvatar = (id) => (numId(id) ? `${API}/m/avatar/creator/${id}` : null);
+    function adsVm(record) {
+      const vm = CR.fromAdsCreator(record);
+      if (!vm.avatarUrl && record && record.has_avatar) vm.avatarUrl = scopedAvatar(vm.id);
+      return vm;
+    }
+    // A directory tile's picture: cover, else avatar, else the scoped avatar
+    // route, over the initials disc. The gateway's 1x1 placeholder (no
+    // picture upstream) removes itself and leaves the disc.
+    function coverNode(vm) {
+      const src = vm.coverUrl || vm.avatarUrl || scopedAvatar(vm.id);
+      const box = h('span', { class: 'ads-cover', 'data-media-bg': '1' }, CR.avatarDisc(vm, { big: true }));
+      if (src) {
+        box.append(h('img', {
+          alt: '', src, loading: 'lazy', decoding: 'async', 'data-media-bg': '1',
+          onload: (e) => { if (e.currentTarget.naturalWidth <= 1) e.currentTarget.remove(); },
+          onerror: (e) => e.currentTarget.remove(),
+        }));
+      }
+      return box;
+    }
+    // One clips-grid tile, the Explore tile's shape: poster, duration and
+    // state badges, title. The tap opens the player over the grid; the href
+    // is the same address, so a copied or cold link lands on the clip.
+    function clipTile(c, href, onTap) {
+      const thumb = h('span', { class: 'ads-thumb', 'data-media-bg': '1' });
+      if (c.poster) {
+        thumb.append(h('img', {
+          alt: '', src: c.poster, loading: 'lazy', decoding: 'async',
+          onload: (e) => { if (e.currentTarget.naturalWidth <= 1) e.currentTarget.remove(); },
+          onerror: (e) => e.currentTarget.remove(),
+        }));
+      }
+      const ready = c.status === 'ready' && c.deleted !== true;
+      const label = c.title || (c.creator && c.creator.name) || 'Clip';
+      return h('a', {
+        class: 'ads-tile', href, 'data-clip': String(c.id), 'aria-label': label,
+        onclick: (e) => {
+          if (e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+          e.preventDefault();
+          onTap(c.id, e.currentTarget);
+        },
+      },
+      thumb,
+      h('span', { class: 'ads-tile-meta' },
+        c.duration ? h('span', { class: 'ads-dur' }, clockOf(c.duration)) : null,
+        !ready ? h('span', { class: 'ads-badge' }, c.status === 'failed' ? 'failed' : 'processing') : null,
+        c.visibility === 'private' ? h('span', { class: 'ads-badge' }, lu('lock', 11), 'private') : null),
+      h('span', { class: 'ads-tile-title' }, c.title || (c.creator ? `@${c.creator.name}` : '')));
+    }
+
+    function viewProfiles() {
+      const gen = generation;
+      let items = null; // view-models, upstream order
+      let error = null;
+      let sort = 'clips';
+      const input = h('input', {
+        type: 'search', class: 'field', placeholder: 'Search creators', 'aria-label': 'Search creators',
+        autocomplete: 'off', autocapitalize: 'off', spellcheck: 'false', enterkeyhint: 'search', maxlength: '100',
+      });
+      input.value = store.profileWords;
+      const sortSel = h('select', { class: 'field', 'aria-label': 'Sort creators' },
+        h('option', { value: 'clips' }, 'Most clips in Adshortis'),
+        h('option', { value: 'name' }, 'Name A-Z'),
+        h('option', { value: 'upstream' }, 'Adshortis order'));
+      sortSel.value = sort;
+      const note = h('p', { class: 'muted small ads-creator-note', role: 'status' });
+      const listEl = h('div', { class: 'ads-creator-list' });
+      function paint() {
+        if (!live(gen)) return;
+        if (error) {
+          fill(note);
+          fill(listEl, retryBanner(`Creators unavailable: ${errorWords(error, false)}`, load));
+          return;
+        }
+        if (!items) {
+          fill(note, 'Loading creators ...');
+          fill(listEl);
+          return;
+        }
+        const words = input.value.trim();
+        const shown = CR.sortCreators(CR.searchCreators(items, words), sort);
+        fill(note, `${items.length} creator${items.length === 1 ? '' : 's'} loaded. `
+          + 'Search and sorting run over this loaded list in your browser; '
+          + 'the gateway has no server search or paging for this directory yet. '
+          + 'Clip counts are as Adshortis counts them, not Grabbit downloads.');
+        if (!items.length) {
+          fill(listEl, empty('No creators in Adshortis yet.'));
+        } else if (!shown.length) {
+          fill(listEl, empty('No creators match this search.',
+            h('button', {
+              type: 'button', class: 'btn ghost',
+              onclick: () => { input.value = ''; store.profileWords = ''; paint(); input.focus(); },
+            }, 'Clear search')));
+        } else {
+          fill(listEl, h('div', { class: 'ads-creator-grid' },
+            shown.map((vm) => CR.creatorTileCard(vm, { coverNode: coverNode(vm), className: 'ads-creator-tile' }))));
+        }
+      }
+      function load() {
+        error = null;
+        items = null;
+        paint();
+        call('creators')
+          .then((d) => {
+            if (!live(gen)) return;
+            items = (d.items || []).filter((c) => c && numId(c.id)).map(adsVm);
+            paint();
+          })
+          .catch((e) => {
+            if (aborted(e) || !live(gen)) return;
+            error = e;
+            paint();
+          });
+      }
+      input.addEventListener('input', () => { store.profileWords = input.value; paint(); });
+      sortSel.addEventListener('change', () => { sort = sortSel.value; paint(); });
+      load();
+      return [
+        pageHead('Profiles'),
+        h('div', { class: 'creator-toolbar' }, input, sortSel),
+        note,
+        listEl,
+      ];
+    }
+
+    function viewCreator(pr) {
+      const gen = generation;
+      const startId = pr.sub[1];
+      const params = new URLSearchParams(location.hash.split('?')[1] || '');
+      const startClip = numId(params.get('clip'));
+      let detail = null;
+      let vm = null;
+      let finalId = startId;
+      // Clips paging: one page on show, Prev/Next follow the gateway's
+      // opaque cursors; fetched pages are kept so going back is instant
+      // and the player can page forward through the same cache.
+      const pages = new Map(); // key -> { items, next, prev, total }
+      let page = null;
+      let pageNo = 1;
+      let clipsError = null;
+      let clipsLoading = false;
+      const headEl = h('div', { class: 'ads-creator-head' }, h('p', { class: 'muted' }, 'Loading creator ...'));
+      const clipsNote = h('p', { class: 'muted small', role: 'status' });
+      const grid = h('div', { class: 'ads-grid ads-creator-clips' });
+      const pager = h('div', { class: 'ads-pager' });
+      const address = (clip) => link(`creator/${finalId}`, { clip });
+
+      const clipsQuery = (cursor, dir) => {
+        const q = new URLSearchParams();
+        q.set('creator', String(finalId));
+        q.set('limit', String(GRID_PAGE));
+        if (cursor !== null && cursor !== undefined) q.set(dir, String(cursor));
+        return `clips?${q}`;
+      };
+      async function fetchPage(cursor, dir) {
+        const key = cursor === null || cursor === undefined ? 'first' : `${dir}:${cursor}`;
+        if (pages.has(key)) return pages.get(key);
+        const d = await call(clipsQuery(cursor, dir));
+        const got = {
+          items: (d.items || []).filter((c) => c && numId(c.id)),
+          next: CR.cursorValue(d.next),
+          prev: CR.cursorValue(d.prev),
+          total: Number.isSafeInteger(d.total) && d.total >= 0 ? d.total : null,
+        };
+        pages.set(key, got);
+        return got;
+      }
+      function paintClips() {
+        if (!live(gen)) return;
+        if (clipsLoading && !page) {
+          fill(clipsNote, 'Loading clips ...');
+          fill(grid);
+          fill(pager);
+          return;
+        }
+        if (clipsError && !page) {
+          fill(clipsNote);
+          fill(grid, retryBanner(`Clips unavailable: ${errorWords(clipsError, false)}`, () => showPage(null, 'next', 1)));
+          fill(pager);
+          return;
+        }
+        if (!page) return;
+        fill(clipsNote, page.total !== null
+          ? `${page.total} clip${page.total === 1 ? '' : 's'} in Adshortis, page ${pageNo}. Order is Adshortis' own.`
+          : `${page.items.length} clip${page.items.length === 1 ? '' : 's'} on this page, page ${pageNo}. Order is Adshortis' own.`);
+        if (!page.items.length) fill(grid, empty('No clips here yet.'));
+        else fill(grid, page.items.map((c) => clipTile(c, address(c.id), (cid, el) => openPlayer(cid, 'tap', el))));
+        const prevBtn = h('button', {
+          type: 'button', class: 'btn ghost', disabled: page.prev === null || clipsLoading,
+          onclick: () => showPage(page.prev, 'prev', Math.max(1, pageNo - 1)),
+        }, 'Previous');
+        const nextBtn = h('button', {
+          type: 'button', class: 'btn ghost', disabled: page.next === null || clipsLoading,
+          onclick: () => showPage(page.next, 'next', pageNo + 1),
+        }, 'Next');
+        fill(pager, prevBtn, h('span', { class: 'muted' }, `Page ${pageNo}`), nextBtn,
+          clipsError ? h('span', { role: 'status' }, errorWords(clipsError, true)) : null);
+      }
+      async function showPage(cursor, dir, no) {
+        clipsLoading = true;
+        clipsError = null;
+        paintClips();
+        try {
+          const got = await fetchPage(cursor, dir);
+          if (!live(gen)) return;
+          page = got;
+          pageNo = no;
+        } catch (e) {
+          if (aborted(e) || !live(gen)) return;
+          clipsError = e;
+        } finally {
+          clipsLoading = false;
+          paintClips();
+        }
+      }
+
+      // Follow/unfollow: the feed's optimistic paint with rollback on
+      // failure, against the existing endpoints.
+      let followBtn = null;
+      let followPending = false;
+      function paintFollow() {
+        if (!followBtn || !vm) return;
+        const on = !!vm.following;
+        fill(followBtn, on ? 'Following' : 'Follow');
+        followBtn.classList.toggle('on', on);
+        followBtn.setAttribute('aria-pressed', String(on));
+        followBtn.setAttribute('aria-label', on ? `Unfollow ${vm.name}` : `Follow ${vm.name}`);
+      }
+      async function toggleFollow() {
+        if (!vm || followPending) return;
+        followPending = true;
+        const plan = CR.followTogglePlan(vm.following);
+        vm.following = plan.optimistic;
+        followBtn.disabled = true;
+        paintFollow();
+        try {
+          const d = await call(`creators/${finalId}/follow`, { method: plan.method });
+          if (!live(gen)) return;
+          vm.following = !!d.following;
+          hub.toast(d.following ? `Following ${vm.name}` : `Unfollowed ${vm.name}`);
+        } catch (e) {
+          if (aborted(e)) return;
+          vm.following = plan.was;
+          say(e);
+        } finally {
+          followPending = false;
+          if (live(gen)) { followBtn.disabled = false; paintFollow(); }
+        }
+      }
+
+      function paintHead(personDetail, personError) {
+        const links = CR.httpsCreatorLinks(detail.links);
+        followBtn = h('button', { type: 'button', class: 'btn ads-follow-btn', disabled: followPending, onclick: toggleFollow });
+        const extra = [
+          h('div', { class: 'ads-creator-actions' },
+            followBtn,
+            vm.person ? h('a', { class: 'btn ghost', href: link(`person/${vm.person.id}`) },
+              `Person: ${vm.person.name || 'linked person'}`) : null),
+          vm.aliases.length
+            ? h('div', { class: 'ads-creator-aliases' },
+              h('span', { class: 'muted small' }, 'Also known as '), CR.aliasChips(vm))
+            : null,
+          links.length
+            ? h('div', { class: 'ads-creator-links' }, links.map((l) => h('a', {
+              class: 'chip', href: l.url, target: '_blank', rel: 'noopener noreferrer',
+            }, l.label)))
+            : null,
+        ];
+        const linked = [];
+        if (personDetail && Array.isArray(personDetail.profiles) && personDetail.profiles.length > 1) {
+          linked.push(h('h2', { class: 'ads-creator-sub' }, 'Linked profiles'));
+          linked.push(h('div', { class: 'creator-rows' },
+            personDetail.profiles.filter((p) => p && numId(p.id)).map((p) => {
+              const pvm = adsVm(p);
+              if (!pvm.avatarUrl) pvm.avatarUrl = scopedAvatar(pvm.id);
+              return CR.creatorCard(pvm, {
+                avatarNode: avatarDisc(pvm.name, pvm.avatarUrl, 44),
+                subline: String(p.id) === String(finalId) ? 'This profile' : null,
+              });
+            })));
+        } else if (personError) {
+          linked.push(h('p', { class: 'muted small', role: 'status' }, 'Linked profiles unavailable right now.'));
+        }
+        const cover = vm.coverUrl
+          ? h('div', { class: 'ads-creator-cover', 'data-media-bg': '1' }, h('img', {
+            alt: '', src: vm.coverUrl, 'data-media-bg': '1',
+            onload: (e) => { if (e.currentTarget.naturalWidth <= 1) e.currentTarget.parentElement.remove(); },
+            onerror: (e) => e.currentTarget.parentElement.remove(),
+          }))
+          : null;
+        fill(headEl, cover, CR.creatorHeader(vm, {
+          avatarImgSrc: vm.avatarUrl,
+          onAvatarLoad: (e) => { if (e.currentTarget.naturalWidth <= 1) e.currentTarget.remove(); },
+          onAvatarError: (e) => e.currentTarget.remove(),
+          extra,
+        }), linked);
+        paintFollow();
+      }
+
+      async function load() {
+        fill(headEl, h('p', { class: 'muted' }, 'Loading creator ...'));
+        try {
+          const got = await CR.followCreatorRedirects(startId, (id) => call(`creators/${id}`));
+          if (!live(gen)) return;
+          detail = got.detail || {};
+          finalId = String(got.id);
+          if (finalId !== String(startId)) hub.replaceHash(address(startClip));
+          if (!numId(detail.id) && !detail.name) throw new AdsError('Creator not found', 404);
+          vm = adsVm({ ...detail, id: Number(finalId) });
+          paintHead(null, null);
+          showPage(null, 'next', 1);
+          if (vm.person) {
+            call(`persons/${vm.person.id}`)
+              .then((pd) => { if (live(gen)) paintHead(pd, null); })
+              .catch((e) => { if (!aborted(e) && live(gen)) paintHead(null, e); });
+          }
+          if (startClip) setTimeout(() => { if (live(gen)) openPlayer(startClip, 'cold', null); }, 0);
+        } catch (e) {
+          if (aborted(e) || !live(gen)) return;
+          if (e && e.code === 'redirect-loop') {
+            fill(headEl, empty('This creator link loops between merged profiles and cannot be opened.',
+              h('a', { class: 'btn', href: link('profiles') }, 'All creators')));
+          } else if (e && e.status === 404) {
+            fill(headEl, empty('This creator does not exist.',
+              h('a', { class: 'btn', href: link('profiles') }, 'All creators')));
+          } else {
+            fill(headEl, retryBanner(`Creator unavailable: ${errorWords(e, false)}`, load));
+          }
+          fill(clipsNote);
+          fill(grid);
+          fill(pager);
+        }
+      }
+
+      // The player over this creator's grid: the same clipPlayer, card and
+      // routing as Explore; only the list behind it is this creator's clips
+      // (paged forward through the same cursor cache as the grid).
+      function openPlayer(id, how, opener) {
+        if (open.player || !live(gen)) return;
+        const scrollAt = window.scrollY;
+        const known = page && page.items.some((c) => String(c.id) === String(id));
+        let cold = known ? null : numId(id);
+        let first = true;
+        const local = [];
+        let shut = false;
+        const box = h('div', { class: 'viewer ads-viewer', role: 'dialog', 'aria-modal': 'true', 'aria-label': 'Clip player', 'data-feed-player': '' });
+        let head = null;
+        async function loadClips({ cursor }) {
+          if (first) {
+            if (cold && !head) head = await coldClip(cold);
+            if (!page) await showPage(null, 'next', 1);
+            if (!page) throw clipsError || new AdsError('No connection to Grabbit', 0);
+            first = false;
+            cold = null;
+            const items = page.items.filter((c) => !head || c.id !== head.id);
+            return { items: head ? [head, ...items] : items, nextCursor: page.next };
+          }
+          const got = await fetchPage(cursor, 'next');
+          return { items: got.items, nextCursor: got.next };
+        }
+        const backBtn = h('button', { type: 'button', class: 'tf-pill tf-back', 'aria-label': 'Close the player', onclick: () => closeAsked() },
+          lu('chevronLeft', 15), h('span', null, vm ? vm.name : 'Creator'));
+        const P = clipPlayer({
+          route: `creator/${finalId}`,
+          load: loadClips,
+          back: backBtn,
+          start: known ? { focus: Number(id) } : {},
+          empty: () => [h('p', null, 'No clips here yet.')],
+          end: () => [h('p', null, "You've reached the end."),
+            h('button', { type: 'button', class: 'tf-sbtn', onclick: () => closeAsked() }, 'Back to the creator')],
+          onActive: (c) => { if (!shut) hub.replaceHash(address(c.s.id)); },
+          ownHistory: how === 'tap',
+          onClose: () => closeModal(false),
+          onLeave: (fn) => local.push(fn),
+          onHidden: (cid) => {
+            for (const p of pages.values()) p.items = p.items.filter((c) => c.id !== cid);
+            const t = grid.querySelector(`[data-clip="${cid}"]`);
+            if (t) t.remove();
+          },
+        });
+        box.append(P.root);
+        const onKey = (e) => {
+          if (e.key === 'Tab') { trapTab(e); return; }
+          if (e.key !== 'Escape' || e.defaultPrevented || SH.count() || P.fullscreen) return;
+          if (document.querySelector('[role=dialog][aria-modal=true]:not([data-feed-player])')) return;
+          e.preventDefault();
+          closeAsked();
+        };
+        document.addEventListener('keydown', onKey);
+        local.push(() => document.removeEventListener('keydown', onKey));
+        let backAsked = false;
+        function closeAsked() {
+          if (shut || backAsked) return;
+          if (how === 'tap') P.close();
+          else if (how === 'hash') { backAsked = true; history.back(); }
+          else closeModal(false);
+        }
+        function closeModal(leaving) {
+          if (shut) return;
+          shut = true;
+          if (open.player === handle) open.player = null;
+          for (const fn of local.reverse()) {
+            try { fn(); } catch (e) { console.warn('ads: player cleanup failed', e); }
+          }
+          box.remove();
+          if (leaving) return;
+          if (parse(location.hash).clip) hub.replaceHash(address(null));
+          hub.updateNav();
+          window.scrollTo(0, scrollAt);
+          const back = opener && opener.isConnected ? opener : grid.querySelector(`[data-clip="${CSS.escape(String(id))}"]`);
+          if (back) back.focus({ preventScroll: true });
+        }
+        onLeave(() => closeModal(true));
+        const main = document.querySelector('.app > .main');
+        const side = document.getElementById('side');
+        const madeInert = new Set();
+        function setInert(el, on) {
+          if (!el) return;
+          if (on && !el.inert) { el.inert = true; madeInert.add(el); }
+          else if (!on && madeInert.has(el)) { el.inert = false; madeInert.delete(el); }
+        }
+        const paintInert = () => {
+          if (shut) return;
+          const menu = hub.sideOpen();
+          setInert(main, true);
+          setInert(side, !menu);
+          box.setAttribute('aria-modal', String(!menu));
+        };
+        paintInert();
+        window.addEventListener('grabbit:side', paintInert);
+        function trapTab(e) {
+          if (e.defaultPrevented || SH.count()) return;
+          if (document.querySelector('[role=dialog][aria-modal=true]:not([data-feed-player])')) return;
+          const scopes = side && !side.inert ? [side, box] : [box];
+          const items = scopes.flatMap((sc) => [...sc.querySelectorAll('a[href], button, input, textarea, select, [tabindex]:not([tabindex="-1"])')])
+            .filter((el) => !el.disabled && !el.closest('[hidden], [inert]') && el.getClientRects().length);
+          if (!items.length) return;
+          const at = document.activeElement;
+          const inside = scopes.some((sc) => sc.contains(at));
+          if (e.shiftKey && (!inside || at === items[0])) { e.preventDefault(); items[items.length - 1].focus(); }
+          else if (!e.shiftKey && (!inside || at === items[items.length - 1])) { e.preventDefault(); items[0].focus(); }
+        }
+        local.push(() => {
+          window.removeEventListener('grabbit:side', paintInert);
+          for (const el of [...madeInert]) setInert(el, false);
+        });
+        const handle = {
+          modal: true,
+          setClip(cid) { P.goTo(cid); },
+          stop: () => closeModal(false),
+          suspend: () => P.suspend(),
+          resume: () => P.resume(),
+        };
+        open.player = handle;
+        document.body.append(box);
+        const sc = P.root.querySelector('.tf-scroll');
+        if (sc) sc.focus({ preventScroll: true });
+      }
+      open.grid = { openClip: (id) => openPlayer(id, 'hash', null) };
+
+      load();
+      return [headEl, h('h2', { class: 'ads-creator-sub' }, 'Clips'), clipsNote, grid, pager];
+    }
+
+    function viewPerson(pr) {
+      const gen = generation;
+      const id = pr.sub[1];
+      const bodyEl = h('div', { class: 'ads-person' }, h('p', { class: 'muted' }, 'Loading person ...'));
+      function load() {
+        fill(bodyEl, h('p', { class: 'muted' }, 'Loading person ...'));
+        call(`persons/${id}`)
+          .then((d) => {
+            if (!live(gen)) return;
+            const profiles = (d.profiles || []).filter((p) => p && numId(p.id));
+            const vm = adsVm({ name: d.name || 'Person', aliases: d.aliases || [] });
+            const extra = [
+              vm.aliases.length
+                ? h('div', { class: 'ads-creator-aliases' },
+                  h('span', { class: 'muted small' }, 'Also known as '), CR.aliasChips(vm))
+                : null,
+            ];
+            fill(bodyEl,
+              CR.creatorHeader(vm, {
+                stats: [{ value: profiles.length, label: 'Linked profiles' }],
+                extra,
+              }),
+              profiles.length
+                ? h('div', { class: 'creator-rows' }, profiles.map((p) => {
+                  const pvm = adsVm(p);
+                  if (!pvm.avatarUrl) pvm.avatarUrl = scopedAvatar(pvm.id);
+                  return CR.creatorCard(pvm, { avatarNode: avatarDisc(pvm.name, pvm.avatarUrl, 44) });
+                }))
+                : empty('No linked profiles.'));
+          })
+          .catch((e) => {
+            if (aborted(e) || !live(gen)) return;
+            if (e.status === 404) {
+              fill(bodyEl, empty('This person does not exist.',
+                h('a', { class: 'btn', href: link('profiles') }, 'All creators')));
+            } else {
+              fill(bodyEl, retryBanner(`Person unavailable: ${errorWords(e, false)}`, load));
+            }
+          });
+      }
+      load();
+      return [bodyEl];
+    }
+
     // --- Views ---------------------------------------------------------------
     // Sections in the sidebar (UX 2). Admin is phase 4. The first install
-    // lists only what works (B3): Liked is the feed's Liked order. Profiles,
+    // lists only what works (B3): Liked is the feed's Liked order. Profiles
+    // joined in 3.1 P5 (directory, creator and person pages, read + follow).
     // Tags, Playlists, Mine and Upload stay out of the menu until they are
     // built; their routes keep the placeholder below.
     const LIKED = { feed: 'liked' };
@@ -1352,6 +1877,7 @@
       ['feed', 'Feed'],
       ['explore', 'Explore'],
       ['liked', 'Liked', LIKED],
+      ['profiles', 'Profiles'],
       ['settings', 'Settings'],
     ];
     // A detail view lights up the section it belongs to.
@@ -1363,9 +1889,9 @@
     const VIEWS = {
       feed: { title: 'Feed', draw: viewFeed },
       explore: { title: 'Explore', draw: viewExplore },
-      profiles: { title: 'Profiles' },
-      creator: { title: 'Creator', id: numId },
-      person: { title: 'Person', id: numId },
+      profiles: { title: 'Profiles', draw: viewProfiles },
+      creator: { title: 'Creator', id: numId, draw: viewCreator },
+      person: { title: 'Person', id: numId, draw: viewPerson },
       tags: { title: 'Tags' },
       tag: { title: 'Tag', id: (v) => (v && v.length <= 100 ? v : null) },
       playlists: { title: 'Playlists' },

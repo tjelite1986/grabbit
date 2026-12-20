@@ -286,7 +286,7 @@ test('download.js is in the shell, revalidated and loaded before hub.js', () => 
   const at = html.indexOf('<script src="/hub/download.js">');
   assert.ok(at > 0 && at < html.indexOf('<script src="/hub/hub.js">'));
   assert.match(read('public/sw.js'), /'\/hub\/download\.js'/);
-  assert.match(read('public/sw.js'), /const CACHE = 'grabbit-v27';/);
+  assert.match(read('public/sw.js'), /const CACHE = 'grabbit-v28';/);
   assert.match(read('server.js'), /'download\.js',/);
   // Pure model: no fetching, no storage, no markup building.
   const src = read('public/hub/download.js').replace(/^\s*\/\/.*$/gm, '');

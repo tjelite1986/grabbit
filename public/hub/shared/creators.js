@@ -356,7 +356,9 @@
     return el('div', { class: `creator-tile-card${opts.className ? ` ${opts.className}` : ''}` },
       el('a', { class: 'creator-tile', href: opts.tileHref || vm.href, 'aria-label': opts.tileLabel || vm.name },
         opts.coverNode || avatarDisc(vm, { big: true })),
-      el('a', { class: 'creator-tile-name', href: vm.href }, opts.nameText || vm.name),
+      el('span', { class: 'creator-tile-namerow' },
+        el('a', { class: 'creator-tile-name', href: vm.href }, opts.nameText || vm.name),
+        ' ', audienceBadge(vm.status, { hideGeneral: true })),
       counts ? el('small', { class: 'muted' }, counts) : null);
   }
 
@@ -370,7 +372,7 @@
     return el('div', { class: 'pf-head' },
       el('div', { class: 'pf-avatar', 'data-media-bg': '1' },
         avatarDisc(vm, { big: true }),
-        opts.avatarImgSrc ? el('img', { src: opts.avatarImgSrc, alt: '', 'data-media-bg': '1', onerror: opts.onAvatarError || null }) : null),
+        opts.avatarImgSrc ? el('img', { src: opts.avatarImgSrc, alt: '', 'data-media-bg': '1', onerror: opts.onAvatarError || null, onload: opts.onAvatarLoad || null }) : null),
       el('div', { class: 'pf-main' },
         el('h1', null, opts.nameText || vm.name, ' ', audienceBadge(vm.status)),
         opts.subline ? el('p', { class: 'muted pf-sub' }, opts.subline) : null,
@@ -424,6 +426,83 @@
         el('button', { class: 'btn small ghost', type: 'button', onclick: opts.onDismiss || null }, 'Not the same person')));
   }
 
+
+  // --- P5 pure list/detail helpers (no fetching, no audience decision) -----
+  // Directory search over the already-loaded list only: the caller labels
+  // it as such when its source offers no server search. Matches the name
+  // and aliases, case- and accent-folded.
+  const foldText = (v) => String(v || '').toLowerCase().normalize('NFKD')
+    .replace(/[\u0300-\u036f]+/g, '').trim();
+  function searchCreators(vms, words) {
+    const w = foldText(words);
+    if (!w) return (vms || []).slice();
+    return (vms || []).filter((vm) => foldText(vm.name).includes(w)
+      || (vm.aliases || []).some((a) => foldText(a.name).includes(w)));
+  }
+  // Sort the loaded list. 'upstream' keeps the source order; 'name' is A-Z;
+  // 'clips' is most of the labelled count named by countKey first (a creator
+  // without that count sorts last, never as a fake zero among real zeros
+  // is not distinguished: missing counts as -1). Stable for ties.
+  function sortCreators(vms, mode, countKey = 'clips') {
+    const list = (vms || []).map((vm, i) => [vm, i]);
+    if (mode === 'name') list.sort((a, b) => foldText(a[0].name).localeCompare(foldText(b[0].name)) || a[1] - b[1]);
+    else if (mode === 'clips') {
+      const val = (vm) => {
+        const c = (vm.counts || []).find((x) => x.key === countKey);
+        return c ? c.value : -1;
+      };
+      list.sort((a, b) => val(b[0]) - val(a[0]) || a[1] - b[1]);
+    }
+    return list.map(([vm]) => vm);
+  }
+  // Follow a creator detail's redirect/merged_into chain to the surviving
+  // creator, bounded: at most maxHops follows, a loop or an over-long chain
+  // throws { code: 'redirect-loop' } instead of rendering a merged-away
+  // creator as current. load(id) resolves to the raw detail record.
+  async function followCreatorRedirects(startId, load, maxHops = 5) {
+    const seen = new Set();
+    let id = startId;
+    for (let hop = 0; ; hop++) {
+      if (seen.has(id)) throw Object.assign(new Error('Creator redirect loop'), { code: 'redirect-loop' });
+      seen.add(id);
+      const detail = await load(id);
+      const next = detail && Number.isSafeInteger(detail.redirect) && detail.redirect > 0
+        ? detail.redirect
+        : detail && Number.isSafeInteger(detail.merged_into) && detail.merged_into > 0
+          ? detail.merged_into : null;
+      if (!next || next === id) return { detail, id, hops: hop };
+      if (hop >= maxHops) throw Object.assign(new Error('Too many creator redirects'), { code: 'redirect-loop' });
+      id = next;
+    }
+  }
+  // Creator detail links: https only (anything else is dropped, never
+  // rendered), label falls back to kind, then the host. Duplicates by URL
+  // collapse to the first.
+  function httpsCreatorLinks(links) {
+    const out = [];
+    const seen = new Set();
+    for (const l of Array.isArray(links) ? links : []) {
+      const url = l && typeof l.url === 'string' ? l.url : '';
+      if (!/^https:\/\/[^\s]+$/i.test(url) || seen.has(url)) continue;
+      seen.add(url);
+      let host = '';
+      try { host = new URL(url).hostname; } catch { continue; }
+      out.push({ kind: String(l.kind || ''), url, label: String(l.label || l.kind || host) });
+    }
+    return out;
+  }
+  // An opaque integer cursor from a clips page, or null when the source
+  // sent none or something unusable (never invent a page).
+  const cursorValue = (v) => (Number.isSafeInteger(v) ? v : null);
+  // Follow toggle plan for a reported following state: the optimistic value
+  // to paint at once and the method that asks the source; on failure the
+  // caller paints `was` back (the feed's optimistic+rollback pattern).
+  const followTogglePlan = (following) => ({
+    was: !!following,
+    optimistic: !following,
+    method: following ? 'DELETE' : 'POST',
+  });
+
   const creators = {
     fromHubProfile,
     fromAdsCreator,
@@ -445,6 +524,12 @@
     fillMediaGrid,
     mergeBarParts,
     mergeSuggestionCard,
+    searchCreators,
+    sortCreators,
+    followCreatorRedirects,
+    httpsCreatorLinks,
+    cursorValue,
+    followTogglePlan,
   };
   shared.creators = creators;
   if (typeof module !== 'undefined' && module.exports) module.exports = creators;

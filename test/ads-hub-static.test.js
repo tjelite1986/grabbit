@@ -39,7 +39,7 @@ test('SHELL: ads.js and ads.css load after the shared files and before hub.js', 
 
 test('SHELL: the service worker caches the module and the server revalidates it', () => {
   const sw = read('public/sw.js');
-  assert.match(sw, /const CACHE = 'grabbit-v27';/);
+  assert.match(sw, /const CACHE = 'grabbit-v28';/);
   assert.match(sw, /'\/hub\/ads\/ads\.js'/);
   assert.match(sw, /'\/hub\/ads\/ads\.css'/);
   // The worker still leaves the API and the login alone.
@@ -73,9 +73,9 @@ test('NAV-18: Adshortis and Adflix form the 18+ group with its heading', () => {
   // B3: the first install lists only the working sections; Liked is the
   // feed's Liked order. The unbuilt views keep their routes, off the menu.
   const sections = adsJs.slice(adsJs.indexOf('const SECTIONS = ['), adsJs.indexOf('];', adsJs.indexOf('const SECTIONS = [')));
-  assert.deepEqual([...sections.matchAll(/\['[a-z]+', '([A-Za-z]+)'/g)].map((m) => m[1]), ['Feed', 'Explore', 'Liked', 'Settings']);
+  assert.deepEqual([...sections.matchAll(/\['[a-z]+', '([A-Za-z]+)'/g)].map((m) => m[1]), ['Feed', 'Explore', 'Liked', 'Profiles', 'Settings']);
   assert.match(sections, /\['liked', 'Liked', LIKED\]/);
-  for (const v of ['profiles', 'tags', 'playlists', 'mine', 'upload']) assert.match(adsJs, new RegExp(`\\n      ${v}: \\{ title: '`), v);
+  for (const v of ['tags', 'playlists', 'mine', 'upload']) assert.match(adsJs, new RegExp(`\\n      ${v}: \\{ title: '`), v);
   assert.doesNotMatch(adsJs, /'Admin'/, 'admin is phase 4');
 });
 

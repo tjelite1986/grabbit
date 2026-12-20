@@ -120,3 +120,34 @@ body.tik-immersive .ads-viewer { inset: 0; z-index: 40; }
   .ads-search-in { min-height: 44px; }
   .ads-follow { width: 28px; height: 28px; bottom: -12px; }
 }
+
+/* ---- Creators (3.1 P5): directory tiles, creator/person pages ---- */
+.ads-creator-note { margin: 0; }
+.ads-creator-grid {
+  display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 14px 10px;
+}
+.ads-cover { position: absolute; inset: 0; display: grid; place-items: center; }
+.ads-cover .avatar.big { width: 72px; height: 72px; font-size: 28px; }
+.ads-cover img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+.ads-creator-head { min-width: 0; }
+.ads-creator-cover {
+  height: 160px; border-radius: var(--radius); overflow: hidden; margin-bottom: 12px; background: var(--panel-2);
+}
+.ads-creator-cover img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.ads-creator-actions { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 10px; }
+.ads-follow-btn.on { background: var(--panel-2); color: var(--text); border: 1px solid var(--line); }
+.ads-creator-aliases, .ads-creator-links {
+  display: flex; gap: 6px; flex-wrap: wrap; align-items: center; margin-top: 10px;
+}
+.ads-creator-sub { font-size: 16px; margin: 4px 0 0; }
+.ads-creator-clips { grid-template-columns: repeat(auto-fill, minmax(120px, 1fr)); }
+.ads-pager { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+@media (max-width: 600px) {
+  .ads-creator-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .ads-creator-clips { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .ads-creator-cover { height: 110px; }
+}
+@media (pointer: coarse) {
+  .ads-creator-actions .btn, .ads-pager .btn { min-height: 44px; }
+}
+.ads-creator-tile .creator-tile-name { white-space: normal; overflow-wrap: anywhere; }
