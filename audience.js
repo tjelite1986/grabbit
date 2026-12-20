@@ -51,6 +51,10 @@ const ADULT_SITE_DOMAINS = [
   'xxxfollow.com',
 ];
 const ADULT_SITE_SLUGS = new Set(['erome', 'imagefap', 'nuditok', 'onlytik', 'redgifs', 'tikporn', 'xfree', 'xxxfollow', 'pornhub', 'xhamster', 'xvideos']);
+// Sites that serve the same catalogue from numbered or regional mirror
+// domains (xhamster2.com, xhamster19.com, xhamster.desi). A generic-extractor
+// job reports only the mirror's hostname, so the fixed list above misses it.
+const ADULT_SITE_MIRRORS = [/(^|\.)xhamster\d*\.[a-z]{2,}$/];
 
 // The site of a job is a hostname (`redgifs.com`), a slug yt-dlp gave itself
 // (`RedGifs`) or an extractor name. Any of them may name an adult site.
@@ -62,8 +66,10 @@ function isAdultSite(...values) {
     try {
       if (/^[a-z][a-z0-9+.-]*:\/\//.test(s)) host = new URL(s).hostname;
     } catch { /* not a URL */ }
-    host = host.replace(/^(www|m)\./, '');
+    // A fully qualified name (`xhamster2.com.`) resolves the same; drop the dot.
+    host = host.replace(/\.+$/, '').replace(/^(www|m)\./, '');
     if (ADULT_SITE_DOMAINS.some((d) => host === d || host.endsWith(`.${d}`))) return true;
+    if (ADULT_SITE_MIRRORS.some((re) => re.test(host))) return true;
     if (ADULT_SITE_SLUGS.has(s.replace(/[^a-z0-9]+/g, ''))) return true;
   }
   return false;

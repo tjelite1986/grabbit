@@ -9431,6 +9431,19 @@ async function runJob(job, params) {
     if (unavailable) return failJob(job, unavailable);
   }
 
+  // The music and audiobook libraries are general-audience. This is the check
+  // every path meets (watcher, retry, schedule, API): the request-time refusal
+  // only sees the URL as typed, here the resolved source counts too, and so
+  // does the full classification (site age flag, 18+ profile, source rule,
+  // earlier 18+ record). Only a positive 18+ is refused: most music sources are
+  // unclassified creators, and refusing those would empty the library.
+  if (isAudioLibraryDest(params.dest)) {
+    const c = classifyJob('main', meta, { readOnly: true });
+    if (audience.isAdultSite(params.url, meta.sourceUrl, meta.site) || (c && c.audience === 'adult')) {
+      return failJob(job, `18+ sources cannot be saved to the ${params.dest === 'audiobooks' ? 'audiobook' : 'music'} library.`);
+    }
+  }
+
   // A smart route sends portrait to Shorts whatever its length (spec 2026-11-21).
   if (params.dest === 'elite' && mediaType !== 'image' && !params.audio && !params.routeDecision && tooLongForShorts(meta)) {
     return failJob(job, shortsTooLongError(meta));
@@ -10049,6 +10062,11 @@ function startJobFromQuery(query, who, via) {
   if (target === 'adshortis.inbox' && req.query.audio !== '1') {
     const unavailable = shortsUnavailable('18plus');
     if (unavailable) return { status: 422, body: { ok: false, error: unavailable } };
+  }
+  // The music and audiobook libraries are general-audience: an 18+ source is
+  // refused here whoever asks, so it cannot be tagged into either library.
+  if (isAudioLibraryDest(dest) && audience.isAdultSite(url)) {
+    return { status: 422, body: { ok: false, error: `18+ sources cannot be saved to dest=${dest}.` } };
   }
   let params;
   try {
