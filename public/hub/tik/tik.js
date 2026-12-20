@@ -1331,14 +1331,24 @@
           universal: true,
         }));
       };
-      paintGrid('');
+      // The chosen source survives a filter change and Back from the player
+      // (both rebuild this page): kept per person for this module instance.
+      const kept = S.personSource && S.personSource.person === handle ? S.personSource.source : '';
+      const pickSource = (source) => {
+        S.personSource = { person: handle, source: source || '' };
+        paintGrid(source);
+      };
+      paintGrid(kept);
       call(`shorts/people/${enc(handle)}`).then((d) => {
         if (!live(gen)) return;
         const m = (d.person && d.person.members) || [];
         const members = [...new Set(m.map((x) => handleOf(x)).filter(Boolean))];
+        // A kept source that is no longer a linked member falls back to all.
+        const active = kept && members.length > 1 && members.includes(kept) ? kept : '';
+        if (kept && !active) pickSource('');
         if (members.length > 1) {
           fill(switchSlot,
-            CR.universalSourceSwitch(members.map((x) => ({ id: x, label: `@${x}` })), '', paintGrid),
+            CR.universalSourceSwitch(members.map((x) => ({ id: x, label: `@${x}` })), active, pickSource),
             h('p', { class: 'muted small' }, 'Combined from the handles TikShortis links under this person only.'));
         }
         fill(also, ...(m.length

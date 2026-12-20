@@ -464,6 +464,18 @@
       const open = ctx && ctx.src ? (e) => {
         if (e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
         e.preventDefault();
+        // Under the creator page's Photos/Videos tab the viewer walks the
+        // same kind only: a snapshot of the loaded posts of that kind (the
+        // filter covers loaded posts only, so the snapshot does not page).
+        const body = e.currentTarget.closest('.sg-creator-body');
+        const kind = body && body.dataset.uKind;
+        if (kind === 'photos' || kind === 'videos') {
+          const want = kind === 'videos';
+          const keep = ctx.src.items.map((_, i) => i).filter((i) => Boolean(ctx.src.items[i].has_video) === want);
+          const view = { items: keep.map((i) => ctx.src.items[i]), els: keep.map((i) => ctx.src.els[i]), done: true, more: () => Promise.resolve(), listeners: new Set() };
+          openPosts(view, view.els.indexOf(e.currentTarget), lane);
+          return;
+        }
         openPosts(ctx.src, ctx.src.els.indexOf(e.currentTarget), lane);
       } : null;
       return h('a', { class: 'sg-tile', 'data-u-kind': t.has_video ? 'video' : 'image', href: link(`post/${id}`, { ...(query || {}), lane: lane === 'review' ? 'review' : null }), 'aria-label': `Post by ${t.author_handle || 'unknown'}`, onclick: open },

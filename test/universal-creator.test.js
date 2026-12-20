@@ -215,3 +215,20 @@ test('U6 fix: panel content is flattened like el(), so nested arrays render', ()
   assert.match(shared, /panelSlot\.replaceChildren\(\.\.\.\[panel\]\.flat\(Infinity\)\.filter\(Boolean\)\)/);
   assert.doesNotMatch(shared, /panelSlot\.replaceChildren\(\.\.\.\(Array\.isArray\(panel\)/);
 });
+
+test('Social Photos/Videos tab scopes the post viewer to that kind', () => {
+  // Hiding tiles with CSS left the viewer walking the whole loaded list,
+  // so a photo opened under Photos could swipe on into videos.
+  const social = read('public/hub/social/social.js');
+  assert.match(social, /const kind = body && body\.dataset\.uKind;/);
+  assert.match(social, /Boolean\(ctx\.src\.items\[i\]\.has_video\) === want/);
+  assert.match(social, /done: true, more: \(\) => Promise\.resolve\(\)/);
+});
+
+test('TikShortis person keeps the chosen source across filters and Back', () => {
+  const tik = read('public/hub/tik/tik.js');
+  assert.match(tik, /S\.personSource && S\.personSource\.person === handle/);
+  assert.match(tik, /CR\.universalSourceSwitch\([^\n]*, active, pickSource\)/);
+  // A source that is no longer a verified member falls back to all.
+  assert.match(tik, /members\.includes\(kept\) \? kept : ''/);
+});
