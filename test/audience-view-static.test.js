@@ -90,7 +90,7 @@ test('the hub reloads and redraws its tile pages when a classification changes (
   assert.ok(block, 'the audience event handler');
   const body = block[1];
   // Old pictures go first, then the lists, then a redraw from fresh lists.
-  const order = ['audienceGen++', 'dropHubPictures()', 'state.history = null', 'state.media = null', 'state.mediaAdult = null', 'render(false)', "load(['summary', 'history', 'media'])"];
+  const order = ['audienceGen++', 'dropHubPictures()', 'state.history = null', 'state.media = null', 'state.mediaAdult = null', 'render(false)', "load(['summary', 'history', 'media', 'counters'])"];
   let at = -1;
   for (const step of order) {
     const i = body.indexOf(step, at + 1);

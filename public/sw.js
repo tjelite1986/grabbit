@@ -18,12 +18,14 @@
 // v19: the shared Lucide icons (public/hub/shared/icons.js) and the Adshortis feed.
 // v20: Adshortis Explore, search and the player over a grid.
 // v21: shared creator components (public/hub/shared/creators.js) for 3.1 P1.
-const CACHE = 'grabbit-v21';
+// v22: Dashboard Action Center view model (public/hub/dashboard.js) for 3.1 P2.
+const CACHE = 'grabbit-v22';
 const SHELL = [
   '/',
   '/classic/',
   '/hub/hub.js',
   '/hub/hub.css',
+  '/hub/dashboard.js',
   '/hub/shared/links.js',
   '/hub/shared/icons.js',
   '/hub/shared/sheets.js',

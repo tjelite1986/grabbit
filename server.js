@@ -1993,6 +1993,7 @@ const REVALIDATE = new Set([
   // The hub's own shell (public/hub/), same reason.
   'hub.js',
   'hub.css',
+  'dashboard.js',
   // Helpers shared by the native modules (public/hub/shared/).
   'links.js',
   'icons.js',

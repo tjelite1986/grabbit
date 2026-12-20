@@ -200,6 +200,8 @@
     adsError: null,
     playlists: null,
     watchIntervalMinutes: null,
+    // P2 Dashboard Action Center counters (general view; see load below).
+    counters: null,
   };
   const ACTIVE = new Set(['queued', 'running', 'scheduled']);
   const activeJobs = () => [...state.jobs.values()].filter((j) => ACTIVE.has(j.status)).sort((a, b) => a.createdAt - b.createdAt);
@@ -232,6 +234,15 @@
         });
       },
       playlists: () => api('/api/playlists').then((d) => () => { setPlaylists(d, true); }),
+      // P2: the Action Center counters, in the general view like the
+      // dashboard summary and media (no audience parameter, so no 18+
+      // count is ever asked for here). Loaded at boot, on the existing
+      // 60 s refresh and after a classification change - never per render
+      // or on a polling loop of its own: the endpoint loads every open
+      // duplicate group. A failure is an honest unavailable state.
+      counters: () => api('/api/hub/nav-counters')
+        .then((d) => () => { state.counters = d; })
+        .catch(() => () => { state.counters = { error: true }; }),
     };
     await Promise.all(what.map((k) => tasks[k]()
       .then((apply) => { if (apply && gen === audienceGen) apply(); })
@@ -283,7 +294,7 @@
         state.profileMedia = null;
         const onPage = () => AUDIENCE_PAGES.includes(route().id);
         if (onPage()) render(false);
-        load(['summary', 'history', 'media']).then(() => { if (onPage()) render(false); });
+        load(['summary', 'history', 'media', 'counters']).then(() => { if (onPage()) render(false); updateNav(); });
         return;
       }
       if (d.type !== 'job' || !d.job) return;
@@ -337,6 +348,13 @@
   }
 
   // --- Navigation ----------------------------------------------------------
+  // P2: the Dashboard Action Center view model (public/hub/dashboard.js,
+  // loaded before this file): counter cards, stat strip, health line and
+  // the sidebar grouping. Pure shaping; all loading stays here.
+  const DASH = window.GrabbitDashboard;
+  // Grouped Library / Manage / System (dashboard.js navSection). Every page
+  // keeps its route id, label and href; System lists the existing
+  // Conversion, Distribution and Settings pages until P3.
   const PAGES = [
     { id: '', label: 'Dashboard', icon: 'home', live: true, view: viewDashboard },
     { id: 'download', label: 'Download', icon: 'download', view: viewDownload },
@@ -357,15 +375,17 @@
     // Listed only when the server has the 18+ film library mounted.
     { id: 'adflix', label: 'Adflix 18+', icon: 'media', group: '18', ownData: true, show: () => !!(state.config && state.config.adflixLibrary), view: viewAdflix },
     { id: 'profiles', label: 'Profiles', icon: 'profiles', view: viewProfiles },
-    { id: 'review', label: 'Review', icon: 'review', badge: () => (state.review ? state.review.creators.unclassified : 0), view: viewReview },
+    { id: 'review', label: 'Review', icon: 'review', badge: () => DASH.counterBadge(state.counters, 'review') ?? (state.review ? state.review.creators.unclassified : 0), view: viewReview },
     { id: 'inbox', label: 'Inbox', icon: 'inbox', badge: () => (state.inbox && state.inbox.counts ? state.inbox.counts.held || 0 : 0), view: viewInbox },
     // Grabbit 3.0.4: the Smart Duplicate Manager (public/hub/dupes/); the
     // 3.0.3 page stays as the fallback if the module did not load.
-    { id: 'duplicates', label: 'Duplicates', icon: 'dupes', ownData: true, view: viewDuplicatesPage, subnav: () => (dupesNative ? dupesNative.subnav(route()) : null) },
-    { id: 'conversion', label: 'Conversion', icon: 'convert', view: viewConversion },
+    { id: 'duplicates', label: 'Duplicates', icon: 'dupes', ownData: true, badge: () => DASH.counterBadge(state.counters, 'duplicates') ?? 0, view: viewDuplicatesPage, subnav: () => (dupesNative ? dupesNative.subnav(route()) : null) },
     { id: 'metadata', label: 'Metadata & tags', icon: 'tags', ownData: true, view: viewMetadata },
+    { id: 'conversion', label: 'Conversion', icon: 'convert', view: viewConversion },
     { id: 'distribution', label: 'Distribution', icon: 'share', view: viewDistribution },
-    { id: 'settings', label: 'Settings', icon: 'settings', view: viewSettings },
+    // The new-sources counter points at Settings (its decision page), so
+    // its badge lives here until the P3 System page exists.
+    { id: 'settings', label: 'Settings', icon: 'settings', badge: () => DASH.counterBadge(state.counters, 'new-sources') ?? 0, view: viewSettings },
   ];
   // #/<page>[/<sub>/<sub>][?query]. Only a module page (TikShortis native)
   // uses the sub path; the other pages ignore it.
@@ -380,16 +400,20 @@
     const nav = $('#nav');
     nav.replaceChildren(
       ...PAGES.map((p, i) => [
+        // A section heading (Library / Manage / System), before its first
+        // entry (hidden in updateNav when nothing in it is listed).
+        DASH.navSection(p.id) && DASH.navSection(p.id) !== DASH.navSection(PAGES[i - 1] && PAGES[i - 1].id)
+          ? h('div', { class: 'nav-section', 'data-section': DASH.navSection(p.id), role: 'presentation' }, DASH.navSection(p.id)) : null,
         // A group's heading, before its first entry (hidden in updateNav when
         // nothing in the group is listed).
         p.group && (!i || PAGES[i - 1].group !== p.group) ? h('div', { class: 'nav-group', 'data-group': p.group, role: 'presentation' }, `${p.group}+`) : null,
-        h('a', { href: `#/${p.id}`, 'data-page': p.id, 'data-group': p.group || null, hidden: p.show ? !p.show() : null }, icon(p.icon), h('span', null, p.label),
+        h('a', { href: `#/${p.id}`, 'data-page': p.id, 'data-group': p.group || null, 'data-section': DASH.navSection(p.id), hidden: p.show ? !p.show() : null }, icon(p.icon), h('span', null, p.label),
           p.badge ? h('span', { class: 'badge', hidden: true }) : null,
           p.planned ? h('span', { class: 'tag' }, 'planned') : null),
         // A module's own sections, listed under it while it is open.
         p.subnav ? h('div', { class: 'nav-sub', 'data-sub': p.id, hidden: true }) : null,
         // H53: in embed, a plain link to the standalone Adshortis (updateNav).
-        p.id === 'adshortis' ? h('a', { 'data-ads-link': '1', 'data-group': p.group, href: '#', target: '_blank', rel: 'noopener noreferrer', hidden: true }, icon('video'), h('span', null, 'Adshortis 18+ ↗')) : null,
+        p.id === 'adshortis' ? h('a', { 'data-ads-link': '1', 'data-group': p.group, 'data-section': DASH.navSection(p.id), href: '#', target: '_blank', rel: 'noopener noreferrer', hidden: true }, icon('video'), h('span', null, 'Adshortis 18+ ↗')) : null,
       ]).flat().filter(Boolean)
     );
   }
@@ -416,6 +440,9 @@
     }
     for (const g of document.querySelectorAll('#nav > .nav-group')) {
       g.hidden = ![...document.querySelectorAll(`#nav > a[data-group="${g.dataset.group}"]`)].some((a) => !a.hidden);
+    }
+    for (const g of document.querySelectorAll('#nav > .nav-section')) {
+      g.hidden = ![...document.querySelectorAll(`#nav > a[data-section="${g.dataset.section}"]`)].some((a) => !a.hidden);
     }
     for (const box of document.querySelectorAll('#nav .nav-sub')) {
       const p = PAGES.find((x) => x.id === box.dataset.sub);
@@ -1114,48 +1141,52 @@
   }
 
   // --- Views ---------------------------------------------------------------
+  // P2 Dashboard Action Center: stat strip, Add, "Needs you" counters,
+  // active queue and recently downloaded, one health line. The shaping is
+  // dashboard.js; the Add form, job rows and tiles (with their player
+  // routing) are the same builders as before.
   function viewDashboard() {
-    const s = state.summary;
-    const k = (s && s.kinds) || {};
-    const stat = (iconName, value, label, href, extra) =>
-      h('a', { class: 'stat', href }, icon(iconName), h('span', null, h('b', null, s ? num(value) : '-'), h('small', null, label), extra));
     const active = activeJobs();
     const recent = (state.media || []).slice(0, 6);
+    const needs = DASH.counterCards(state.counters);
+    const health = DASH.healthLine(state.health, state.summary);
+    const stripItem = (item) => h('a', { class: `strip-item${item.key === 'free' ? ' strip-free' : ''}`, href: item.href },
+      h('b', null, item.key === 'free'
+        ? (item.freeBytes === null ? '—' : bytes(item.freeBytes))
+        : (item.value === null ? '—' : num(item.value))),
+      ` ${item.label}`,
+      item.extra ? h('span', { class: 'up' }, ` ${item.extra}`) : null);
+    const needCard = (c) => h('a', { class: `need need-${c.state}`, href: c.href },
+      h('span', { class: 'need-n' }, c.state === 'hot' || c.state === 'clear' ? num(c.value) : c.valueText),
+      h('span', { class: 'need-t' }, c.label),
+      h('span', { class: 'need-d' }, c.text),
+      h('span', { class: 'need-a' }, `${c.action} →`));
     return [
       h('h1', null, 'Welcome back'),
       h('p', { class: 'lead' }, 'Grabbit 3.0 - one place to download, sort, convert and hand media to your apps.'),
-      h('div', { class: 'grid-dash' },
-        h('div', { class: 'col' },
-          h('div', { class: 'stats' },
-            stat('download', s && s.files, 'Files', '#/media', s && s.addedToday ? h('span', { class: 'up' }, `+${num(s.addedToday)} today`) : null),
-            stat('video', k.video, 'Videos', '#/media?kind=video'),
-            stat('media', k.image, 'Images', '#/media?kind=image'),
-            stat('audio', k.audio, 'Audio', '#/media?kind=audio'),
-            stat('profiles', s && s.creators, 'Creators', '#/profiles'),
-            stat('sites', s && s.sites.length, 'Sources', '#/distribution')),
-          grabForm({ big: false }),
-          h('div', { class: 'two' },
-            card(`Active queue (${active.length})`, 'queue', { href: '#/queue', label: 'Show all' },
-              active.length ? h('div', { class: 'jobs' }, active.slice(0, 4).map((j) => jobRow(j, true))) : h('p', { class: 'empty' }, 'Nothing is downloading right now.')),
-            card('Recently downloaded', 'media', { href: '#/media', label: 'Show all' },
-              recent.length ? h('div', { class: 'tiles' }, recent.map((it) => tile(it))) : h('p', { class: 'empty' }, state.media ? 'No downloads in the history yet.' : 'Loading ...'))),
-          card('Workflow in Grabbit', 'pulse', null, h('div', { class: 'flow' },
-            flowStep('download', 'Import', 'Fetch media', '#/download'),
-            flowStep('dupes', 'Duplicate check', 'Avoid copies', '#/duplicates'),
-            flowStep('tags', 'Metadata', 'Captions, tags', '#/metadata'),
-            flowStep('convert', 'Conversion', 'Web copies', '#/conversion'),
-            flowStep('profiles', 'Profiles', 'Creators', '#/profiles'),
-            flowStep('share', 'Distribution', 'To the right app', '#/distribution')))),
-        h('div', { class: 'col aside' },
-          card('Profiles', 'profiles', { href: '#/profiles', label: 'Show all' },
-            h('p', { style: 'margin:0' }, s ? `${num(s.creators)} creators named in file names` : 'Loading ...'),
-            h('p', { class: 'empty', style: 'padding-bottom:0' }, 'Link platform accounts, merge and split on the Profiles page.')),
-          card('App routing', 'share', { href: '#/distribution', label: 'Details' }, h('ul', { class: 'rows' }, routeRows())),
-          card('System status', 'pulse', { href: '#/settings', label: 'Details' }, h('ul', { class: 'rows' }, healthRows())))),
+      h('div', { class: 'dash' },
+        h('div', { class: 'stat-strip' }, DASH.statStrip(state.summary).map(stripItem)),
+        grabForm({ big: false }),
+        h('section', { class: 'needs-wrap', 'aria-label': 'Needs you' },
+          h('h2', { class: 'dash-h' }, 'Needs you',
+            needs.allClear ? h('span', { class: 'all-clear' }, 'All clear') : null),
+          needs.allClear
+            ? h('p', { class: 'all-clear-line' }, 'Nothing needs you right now.')
+            : null,
+          h('div', { class: 'needs' }, needs.cards.map(needCard))),
+        h('div', { class: 'dash-grid' },
+          card(`Active queue (${active.length})`, 'queue', { href: '#/queue', label: 'Show all' },
+            active.length
+              ? h('div', { class: 'jobs' }, active.slice(0, 4).map((j) => jobRow(j, true)))
+              : h('p', { class: 'empty queue-empty' }, 'Nothing downloading right now.')),
+          card('Recently downloaded', 'media', { href: '#/media', label: 'Show all' },
+            recent.length ? h('div', { class: 'tiles' }, recent.map((it) => tile(it))) : h('p', { class: 'empty' }, state.media ? 'No downloads in the history yet.' : 'Loading ...'))),
+        h('p', { class: 'health-line' },
+          h('span', { class: `dot ${health.tone === 'ok' ? 'ok' : health.tone === 'warn' ? 'warn' : health.tone === 'bad' ? 'bad' : ''}` }),
+          health.parts.join(' · '),
+          ' · ',
+          h('a', { href: health.href }, health.linkLabel))),
     ];
-  }
-  function flowStep(iconName, title, sub, href) {
-    return h('a', { href }, icon(iconName), h('b', null, title), h('small', null, sub));
   }
 
   function viewDownload() {
@@ -4424,7 +4455,7 @@
   async function boot() {
     buildNav();
     render();
-    await load(['config', 'summary', 'history', 'media', 'jobs', 'review', 'inbox', 'playlists']);
+    await load(['config', 'summary', 'history', 'media', 'jobs', 'review', 'inbox', 'playlists', 'counters']);
     const apps = (state.summary && state.summary.apps) || [];
     if (state.summary && state.summary.brand) $('#brandSub').textContent = state.summary.brand;
     if (apps.length) {
@@ -4439,7 +4470,7 @@
     await load(['health']);
     settle();
     // Refresh the numbers; repaint only pages without inputs of their own.
-    setInterval(() => load(['health', 'summary']).then(() => { if (route().live) render(false); }), 60000);
+    setInterval(() => load(['health', 'summary', 'counters']).then(() => { updateNav(); if (route().live) render(false); }), 60000);
   }
   boot();
 })();
