@@ -99,6 +99,7 @@
     // Shared creator components/adapters (3.1 P4): rendering only; lane,
     // classification and follow behaviour stay this module's.
     const CR = window.GrabbitShared.creators;
+    const PL = window.GrabbitShared.profileLinks;
 
     // --- Module state ----------------------------------------------------------
     const S = {
@@ -1856,7 +1857,7 @@
             all: body, photos: body, videos: body,
             accounts: h('div', null,
               h('p', { class: 'muted small' }, 'Mentions prove only a mention. A verified link below is your confirmed record that this is the same creator in Manage Profiles.'),
-              CR.externalLinkPanel(
+              PL.externalLinkPanel(
                 { app: 'social', kind: 'creator', refId: handle, handle, name: c.display_name || handle, audience: vm.audience },
                 { onChanged: () => hub.rerender() })),
           },

@@ -62,6 +62,7 @@
     // Shared creator components/adapters (3.1 P4): rendering only; routes,
     // feeds, follow state and player routing stay this module's.
     const CR = window.GrabbitShared.creators;
+    const PL = window.GrabbitShared.profileLinks;
 
     // --- Addresses ---------------------------------------------------------
     const BASE = '#/tikshortis';
@@ -1229,7 +1230,7 @@
             accounts: h('div', null,
               h('p', { class: 'muted small' }, 'External links are claims recorded on this TikShortis profile, shown as links only; they do not merge media from other apps.'),
               linksRow(id, d.links || []),
-              CR.externalLinkPanel(
+              PL.externalLinkPanel(
                 { app: 'tikshortis', kind: 'profile', refId: String(id), handle: p.handle || handleOf(p.name), name: p.name, audience: 'general' },
                 { onChanged: () => hub.rerender() })),
           },
@@ -1358,7 +1359,7 @@
           accounts: h('div', null,
             h('p', { class: 'muted small' }, 'Handles TikShortis itself links under this person. Only these verified members are combined; similar names elsewhere are not.'),
             also,
-            CR.externalLinkPanel(
+            PL.externalLinkPanel(
               { app: 'tikshortis', kind: 'person', refId: handle, handle, name: handle, audience: 'general' },
               { onChanged: () => hub.rerender() })),
         },
@@ -1374,7 +1375,7 @@
         const [people, cat, linkData] = await Promise.allSettled([
           call(`shorts/people/${enc(handle)}`),
           catalogue(),
-          CR.linkApi(`/api/hub/profile-links?app=tikshortis&kind=person&refId=${enc(handle)}&handle=${enc(handle)}&audience=general`),
+          PL.linkApi(`/api/hub/profile-links?app=tikshortis&kind=person&refId=${enc(handle)}&handle=${enc(handle)}&audience=general`),
         ]);
         if (!live(gen)) return;
         let members = [];
@@ -1409,8 +1410,8 @@
         let hubProfile = null;
         if (hubLink) {
           const [media, prof] = await Promise.allSettled([
-            CR.linkApi(`/api/hub/profiles/${hubLink.profileId}/media`),
-            CR.linkApi(`/api/hub/profiles/${hubLink.profileId}`),
+            PL.linkApi(`/api/hub/profiles/${hubLink.profileId}/media`),
+            PL.linkApi(`/api/hub/profiles/${hubLink.profileId}`),
           ]);
           if (!live(gen)) return;
           if (media.status === 'fulfilled') hubItems = media.value.items || [];

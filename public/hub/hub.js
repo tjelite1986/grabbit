@@ -3435,7 +3435,7 @@
         },
         activeTab: 'videos',
         panels: {
-          accounts: CR.externalLinkPanel(
+          accounts: PL.externalLinkPanel(
             { app: 'adflix', kind: studio ? 'studio' : 'performer', refId: name, name, audience: 'adult' },
             { onChanged: () => render(false) }),
           videos: [
@@ -4573,6 +4573,7 @@
   // DOM builders + the Hub Profiles view-model adapter. Behaviour, data and
   // audience separation stay exactly as before the extraction.
   const CR = window.GrabbitShared.creators;
+  const PL = window.GrabbitShared.profileLinks;
   const jsonPost = (path, body) => api(path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
   // 'general', 'adult' or 'unknown' (not classified by hand yet).
   const audienceChip = (a) => CR.audienceBadge(a);
@@ -4957,14 +4958,10 @@
               label: `Social & Photos @${c.handle}`, detail: `${num(c.post_count || 0)} posts in Social & Photos` });
           }
         }).catch(() => {}));
-      } else {
-        jobs.push(api('/api/ads/creators').then((d) => {
-          for (const c of d.items || []) {
-            if (!c.id) continue;
-            out.push({ app: 'adshortis', kind: 'creator', refId: String(c.id), handle: null, name: c.name, audience: 'adult',
-              label: `Adshortis creator ${c.name}`, detail: `${num(c.count || 0)} clips in Adshortis` });
-          }
-        }).catch(() => {}));
+      } else if (adsNative && adsNative.linkCandidates) {
+        // Isolation S5: hub.js names no Adshortis API; the module fetches
+        // its own directory and returns plain candidate records.
+        jobs.push(adsNative.linkCandidates().then((list) => out.push(...list)).catch(() => {}));
       }
       await Promise.all(jobs);
       const linkedRefs = new Set(links.map((l) => `${l.app}:${l.kind}:${String(l.refId).toLowerCase()}`));
@@ -4973,7 +4970,7 @@
     const asCandidate = (c) => ({
       label: c.label, detail: c.detail,
       onLink: async () => {
-        await CR.linkApi(`/api/hub/profiles/${p.id}/links`, { app: c.app, kind: c.kind, refId: c.refId, handle: c.handle, name: c.name, audience: c.audience, confirm: true });
+        await PL.linkApi(`/api/hub/profiles/${p.id}/links`, { app: c.app, kind: c.kind, refId: c.refId, handle: c.handle, name: c.name, audience: c.audience, confirm: true });
         render(false);
       },
     });
@@ -4986,7 +4983,7 @@
         const t = exact(term);
         return (await candidates(term)).filter((c) => exact(c.handle).includes(t) || exact(c.name).includes(t)).slice(0, 20).map(asCandidate);
       },
-      onUnlink: async (l) => { await CR.linkApi(`/api/hub/profile-links/${l.id}/unlink`, { confirm: true }); render(false); },
+      onUnlink: async (l) => { await PL.linkApi(`/api/hub/profile-links/${l.id}/unlink`, { confirm: true }); render(false); },
     }));
     paint();
     candidates(p.name).then((all) => {

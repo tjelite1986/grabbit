@@ -2011,6 +2011,7 @@ const REVALIDATE = new Set([
   'feed-player.js',
   'feed-player.css',
   'creators.js',
+  'profile-links.js',
   'creators.css',
   // Grabbit 3.0 native TikShortis pages (public/hub/tik/).
   'tik.js',

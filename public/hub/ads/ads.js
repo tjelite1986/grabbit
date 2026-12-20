@@ -1354,6 +1354,7 @@
     // held (404 through the gateway). Everything here is behind the same
     // linked-session gate as the feed; nothing reaches a general page.
     const CR = shared.creators;
+    const PL = shared.profileLinks;
     // The owner-scoped avatar route is the only picture address this module
     // builds itself; adapter URLs already passed the same-origin check and
     // foreign ones were dropped there.
@@ -1694,9 +1695,9 @@
                 ? 'Profiles Adshortis itself links under this person. Only these verified members are combined; similar names elsewhere are not.'
                 : 'No linked person is recorded for this creator in Adshortis.'),
               linked,
-              CR.externalLinkPanel(
+              PL.externalLinkPanel(
                 { app: 'adshortis', kind: 'creator', refId: String(finalId), name: vm.name, audience: 'adult' },
-                { onChanged: () => hub.rerender() })),
+                { onChanged: () => redraw() })),
           },
           infoOpts: { extra: infoExtra, note: '18+ only. Counts are as Adshortis counts them, not Grabbit downloads.' },
         });
@@ -1957,9 +1958,9 @@
                       return CR.creatorCard(pvm, { avatarNode: avatarDisc(pvm.name, pvm.avatarUrl, 44) });
                     }))
                     : empty('No linked profiles.'),
-                  CR.externalLinkPanel(
+                  PL.externalLinkPanel(
                     { app: 'adshortis', kind: 'person', refId: String(id), name: d.name || 'Person', audience: 'adult' },
-                    { onChanged: () => hub.rerender() })),
+                    { onChanged: () => redraw() })),
               },
               infoOpts: { extra, note: '18+ only. No follow state of its own is reported for a person; combined clips come from its verified linked profiles.' },
             });
@@ -2199,6 +2200,16 @@
       return hit ? link('explore', { clip: hit.id }) : null;
     }
 
-    return { view, leave, reset, subnav, onHash, idle, hasView, link, search, resolveClip };
+    // 3.1.2: creator candidates for the hub profile link panel. The hub
+    // names no Adshortis API (isolation S5); this module fetches its own
+    // directory and hands back plain candidate records.
+    async function linkCandidates() {
+      const d = await call('creators');
+      return (d.items || []).filter((c) => c && numId(c.id)).map((c) => ({
+        app: 'adshortis', kind: 'creator', refId: String(c.id), handle: null, name: c.name, audience: 'adult',
+        label: `Adshortis creator ${c.name}`, detail: `${num(c.count || 0)} clips in Adshortis`,
+      }));
+    }
+    return { view, leave, reset, subnav, onHash, idle, hasView, link, search, resolveClip, linkCandidates };
   }
 })();

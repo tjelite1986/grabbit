@@ -29,7 +29,7 @@
 // v33: 3.1 integration R2 fixes (scoped creator rename, P6 skip note).
 // v34: 3.1.1 version labels stamped from version.js (hub shell + lead).
 // v35: 3.1.1 Universal Creator Experience profile component (U2-U6).
-const CACHE = 'grabbit-v35';
+const CACHE = 'grabbit-v36';
 const SHELL = [
   '/',
   '/share',
@@ -49,6 +49,7 @@ const SHELL = [
   '/hub/shared/feed-player.js',
   '/hub/shared/feed-player.css',
   '/hub/shared/creators.js',
+  '/hub/profile-links.js',
   '/hub/shared/creators.css',
   '/hub/tik/tik.js',
   '/hub/tik/tik.css',

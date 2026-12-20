@@ -1180,7 +1180,7 @@
   // Pure models/panels like the rest of this file: callers fetch and confirm;
   // nothing here links, unlinks or classifies by itself. A suggestion is an
   // exact name/handle match shown for the owner's confirm, never applied.
-  const LINK_APP_LABELS = { tikshortis: 'TikShortis', social: 'Social & Photos', adshortis: 'Adshortis', adflix: 'Adflix' };
+  const LINK_APP_LABELS = { 'tikshortis': 'TikShortis', 'social': 'Social & Photos', 'adshortis': 'Adshortis', 'adflix': 'Adflix' };
   const linkLabel = (l) => `${LINK_APP_LABELS[l.app] || l.app} ${l.kind} ${l.handle ? '@' + l.handle : (l.name || l.refId)}`;
   // Audience rule mirrored for display only (server enforces on write):
   // 18+ only to 18+; general and unclassified may link, never to 18+.
@@ -1324,71 +1324,6 @@
     return box;
   }
 
-  // Thin client for the hub link endpoints (the one fetching helper in
-  // this file; everything above stays pure). Same-origin, admin session.
-  async function linkApi(path, body) {
-    const r = await fetch(path, {
-      credentials: 'same-origin',
-      headers: { accept: 'application/json', ...(body ? { 'content-type': 'application/json' } : {}) },
-      method: body ? 'POST' : 'GET',
-      body: body ? JSON.stringify(body) : undefined,
-    });
-    const d = await r.json().catch(() => null);
-    if (!r.ok || !d || d.ok === false) throw new Error((d && d.error) || `HTTP ${r.status}`);
-    return d;
-  }
-  // Accounts-tab panel for an external entry (TikShortis/Social/Adshortis/
-  // Adflix): current verified link to a hub profile, exact-match
-  // suggestions, search hub profiles and link, unlink. identity:
-  // { app, kind, refId, handle, name, audience }. opts.onChanged(links)
-  // fires after a link/unlink so the entry can repaint its header/media.
-  function externalLinkPanel(identity, opts = {}) {
-    const box = el('div', { class: 'u-link-wrap' }, el('p', { class: 'muted small' }, 'Loading verified links ...'));
-    const q = new URLSearchParams(Object.entries(identity).filter(([, v]) => v != null && v !== ''));
-    let links = [];
-    let suggestions = [];
-    const paint = () => {
-      box.replaceChildren(profileLinkPanel({
-        links,
-        suggestions: suggestions.map((sg) => ({
-          label: `Manage Profiles: ${sg.name}`,
-          detail: `${sg.reason} (${audienceLabel(sg.status)})`,
-          onLink: () => doLink(sg.profileId),
-        })),
-        emptyText: 'No verified link to a Manage Profiles profile yet. A matching name or handle is only a suggestion until you confirm it.',
-        searchLabel: 'Search Manage Profiles to link',
-        onSearch: async (term) => {
-          const d = await linkApi(`/api/hub/profiles?q=${encodeURIComponent(term)}&limit=20`);
-          return (d.items || [])
-            .filter((pr) => linkAudienceOk(pr.status, identity.audience))
-            .filter((pr) => !links.some((l) => l.profileId === pr.id))
-            .map((pr) => ({
-              label: `Manage Profiles: ${pr.name}`,
-              detail: `${audienceLabel(pr.status)} · ${pr.files} downloaded`,
-              onLink: () => doLink(pr.id),
-            }));
-        },
-        onUnlink: async (l) => {
-          await linkApi(`/api/hub/profile-links/${l.id}/unlink`, { confirm: true });
-          await load();
-          if (opts.onChanged) opts.onChanged(links);
-        },
-      }));
-    };
-    const doLink = async (profileId) => {
-      await linkApi(`/api/hub/profiles/${profileId}/links`, { ...identity, confirm: true });
-      await load();
-      if (opts.onChanged) opts.onChanged(links);
-    };
-    const load = async () => {
-      const d = await linkApi(`/api/hub/profile-links?${q}`);
-      links = d.links || [];
-      suggestions = d.suggestions || [];
-      paint();
-    };
-    load().catch((e) => box.replaceChildren(el('p', { class: 'muted small' }, `Verified links unavailable: ${e.message}`)));
-    return box;
-  }
 
   const creators = {
     fromHubProfile,
@@ -1444,7 +1379,7 @@
     cursorValue,
     followTogglePlan,
     LINK_APP_LABELS, linkLabel, linkAudienceOk, isRawIdTitle, displayTitle,
-    mediaDedupeKey, dedupeMediaItems, folderSourceNote, profileLinkPanel, linkApi, externalLinkPanel,
+    mediaDedupeKey, dedupeMediaItems, folderSourceNote, profileLinkPanel,
   };
   shared.creators = creators;
   if (typeof module !== 'undefined' && module.exports) module.exports = creators;

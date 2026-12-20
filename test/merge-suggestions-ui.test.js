@@ -192,7 +192,7 @@ test('P6 success removes the card and refreshes; failure keeps it with a way out
 });
 
 test('P6 card: verbatim score/reasons, direction, keyboard-safe buttons', () => {
-  const card = creatorsJs.slice(creatorsJs.indexOf('function mergeSuggestionCard'));
+  const card = creatorsJs.slice(creatorsJs.indexOf('function mergeSuggestionCard'), creatorsJs.indexOf('// --- 3.1.2'));
   assert.match(card, /Score \$\{num\(opts\.score\)\}/);
   assert.match(card, /audienceBadge\(opts\.audience\)/, 'pair audience always labelled');
   assert.match(card, /Stays — keeps the name/);

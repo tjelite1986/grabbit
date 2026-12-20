@@ -146,7 +146,8 @@ test('U4: every entry grid uses the unified layout controls', () => {
   // Honest filter scope labels.
   assert.match(read('public/hub/ads/ads.js'), /Sort runs over this loaded page only/);
   assert.match(read('public/hub/social/social.js'), /Photos\/Videos filter the loaded posts/);
-  assert.match(read('public/hub/hub.js'), /name-matched library files, not verified links/);
+  assert.match(read('public/hub/hub.js'), /CR\.folderSourceNote\(/);
+  assert.match(read('public/hub/shared/creators.js'), /name-matched library files, not verified links/);
 });
 
 test('U5: combined media only from verified, same-audience groups, deduped', () => {
@@ -171,11 +172,14 @@ test('U5: entries combine only via their verified link records', () => {
   assert.match(read('public/hub/tik/tik.js'), /Combined from the handles TikShortis links under this person only/);
   assert.match(read('public/hub/ads/ads.js'), /CR\.combineVerifiedMedia\(groups, \{ audience: 'adult', source \}\)/);
   assert.match(read('public/hub/ads/ads.js'), /verified: true,/);
-  // Hub disk folders stay labelled name-matched, not verified.
-  assert.match(read('public/hub/hub.js'), /name-matched library folders are labelled as such/);
-  assert.match(read('public/hub/hub.js'), /Display dedupe: the same library object/);
-  // Social and Adflix explicitly do not combine.
-  assert.match(read('public/hub/social/social.js'), /No verified cross-app link is recorded/);
+  // Hub disk folders stay labelled name-matched unless a verified link
+  // to that app exists (3.1.2); dedupe is exact-key display dedupe.
+  assert.match(read('public/hub/hub.js'), /folder sources of a linked app are then labelled verified/);
+  assert.match(read('public/hub/hub.js'), /3\.1\.2 display dedupe/);
+  // Social combines only via a confirmed verified link; mentions alone
+  // never combine.
+  assert.match(read('public/hub/social/social.js'), /Mentions prove only a mention/);
+  assert.match(read('public/hub/social/social.js'), /PL\.externalLinkPanel\(/);
   assert.match(read('public/hub/hub.js'), /they are navigation, not a verified identity link/);
 });
 
@@ -204,8 +208,8 @@ test('U6: isolation and version labels', () => {
   assert.match(shared, /normaliseAudience\(vm\.status\)/);
   assert.match(shared, /normaliseAudience\(g\.audience\) === aud/);
   const version = read('version.js');
-  assert.match(version, /3\.1\.1/);
-  assert.match(read('public/sw.js'), /const CACHE = 'grabbit-v35';/);
+  assert.match(version, /3\.1\.2/);
+  assert.match(read('public/sw.js'), /const CACHE = 'grabbit-v36';/);
 });
 
 test('U6 fix: panel content is flattened like el(), so nested arrays render', () => {
