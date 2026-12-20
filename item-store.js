@@ -22,6 +22,7 @@ const fs = require('fs');
 const path = require('path');
 const itemMeta = require('./item-meta');
 const library = require('./library');
+const mediaViewer = require('./media-viewer');
 
 const GENERAL_DESTINATIONS = ['main', 'platform', 'posts', 'egram'];
 const ADULT_DESTINATIONS = ['18plus'];
@@ -331,8 +332,22 @@ const MIGRATIONS = [
     by TEXT,
     at INTEGER NOT NULL
   );
+  `,  // v7: which audio library a saved audio file was filed into (Navidrome
+  // music or kids, audiobooks, audio stories, other audio), so the library
+  // views can show each in its own section. NULL = not known (not audio, or a
+  // save from before this column whose file could not be found).
+  `
+  ALTER TABLE items ADD COLUMN library TEXT CHECK (library IN ('music', 'kids', 'audiobooks', 'stories', 'audio') OR library IS NULL);
   `,
 ];
+const AUDIO_LIBRARIES = ['music', 'kids', 'audiobooks', 'stories', 'audio'];
+const audioLibraryOf = (v) => (typeof v === 'string' && AUDIO_LIBRARIES.includes(v) ? v : null);
+// The kind a file name says (video, image or audio), or null. Registry rows
+// carry only the file name, and the library places an item by its kind.
+function kindOfFilename(name) {
+  const k = mediaViewer.kindOfName(name);
+  return k === 'other' ? null : k;
+}
 const CLASSIFY_MAX = 5000;
 const SCHEMA_VERSION = MIGRATIONS.length;
 
@@ -494,6 +509,22 @@ function wrap(db, migrationBackup) {
 
   // Inserts or updates an item. The audience only ever moves toward adult;
   // a general item is never made unknown again by a later, weaker look.
+  // Fills an item's kind and audio library where the row has none; never
+  // overwrites a known value. The library column exists from schema v7 (the
+  // migration tests open older schemas). Returns whether the row changed.
+  const hasLibraryColumn = db.prepare("SELECT 1 FROM pragma_table_info('items') WHERE name = 'library'").get() !== undefined;
+  const fillKindSt = db.prepare('UPDATE items SET kind = ? WHERE id = ? AND kind IS NULL');
+  const fillLibSt = hasLibraryColumn
+    ? db.prepare("UPDATE items SET library = ? WHERE id = ? AND library IS NULL AND (kind = 'audio' OR kind IS NULL)")
+    : null;
+  function fillKnown(row, kind, lib) {
+    if (!row) return false;
+    let changed = false;
+    if (kind && !row.kind) changed = fillKindSt.run(kind, row.id).changes > 0 || changed;
+    if (lib && fillLibSt && !row.library) changed = fillLibSt.run(lib, row.id).changes > 0 || changed;
+    return changed;
+  }
+
   function upsert(fields, now = Date.now()) {
     if (!fields || !fields.key) throw new StoreError('an item needs a key');
     const row = {
@@ -627,25 +658,45 @@ function wrap(db, migrationBackup) {
       const list = registryItems(registry);
       let added = 0;
       let tightened = 0;
+      let filled = 0;
       db.transaction(() => {
         for (const { key, entry } of list) {
           const prior = st.get.get(key);
           const audience = audienceOfRegistryChannel(entry.channel);
-          if (prior && tighter(prior.audience, audience) === prior.audience) continue;
-          upsert({
+          // Kind and audio library only fill what a row does not know yet;
+          // neither touches the audience.
+          // A save into an audio library is audio even when its name has no
+          // audio extension (a book split into a folder of chapters).
+          const libOfEntry = audioLibraryOf(entry.lib);
+          const kind = kindOfFilename(entry.filename) || (libOfEntry ? 'audio' : null);
+          const lib = kind === 'audio' ? libOfEntry : null;
+          if (prior && tighter(prior.audience, audience) === prior.audience) {
+            if (fillKnown(prior, kind, lib)) filled++;
+            continue;
+          }
+          const row = upsert({
             key,
             site: siteOfKey(key),
             sourceId: sourceIdOfKey(key),
+            kind,
             filename: entry.filename || null,
             audience,
             reasons: [`registry channel ${entry.channel || 'none'}`],
             origin: 'registry',
           }, Number(entry.at) || now);
+          fillKnown(row, null, lib);
           if (prior) tightened++;
           else added++;
         }
       })();
-      return { registryItems: list.length, added, tightened };
+      return { registryItems: list.length, added, tightened, filled };
+    },
+    // Sets an item's audio library when it has none yet (the one-off backfill
+    // from the files on disk). Returns whether the row changed.
+    fillAudioLibrary(id, lib) {
+      const row = st.byId.get(Number(id));
+      if (!row || !audioLibraryOf(lib)) return false;
+      return fillKnown(row, kindOfFilename(row.filename) || row.kind, lib);
     },
     // --- Instagram inbox ------------------------------------------------------
     // One row per staged drop (a media file with its sidecar, or a profile
@@ -742,6 +793,8 @@ function wrap(db, migrationBackup) {
 
 module.exports = {
   SCHEMA_VERSION,
+  AUDIO_LIBRARIES,
+  kindOfFilename,
   CLASSIFY_MAX,
   GENERAL_DESTINATIONS,
   ADULT_DESTINATIONS,

@@ -46,7 +46,7 @@ test('a v5 database migrates to v6 keeping every row, and the library works on i
   const s = itemStore.open(file);
   t.after(() => s.close());
   t.after(() => s.migrationBackup && fs.rmSync(s.migrationBackup, { force: true }));
-  assert.equal(s.db.pragma('user_version', { simple: true }), 6);
+  assert.equal(s.db.pragma('user_version', { simple: true }), itemStore.SCHEMA_VERSION);
   assert.equal(s.db.prepare('SELECT COUNT(*) AS n FROM items').get().n, 2);
   assert.equal(s.library.mediaTree('general').count, 1);
   assert.equal(s.library.mediaTree('adult').count, 1);

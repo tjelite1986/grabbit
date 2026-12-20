@@ -24,6 +24,7 @@ const sourceMeta = require('./source-meta');
 const audience = require('./audience');
 const profilesLib = require('./profiles');
 const hubLib = require('./hub');
+const mediaViewer = require('./media-viewer');
 
 const SCOPES = ['general', 'adult'];
 const NAME_MAX = 80;
@@ -52,9 +53,15 @@ const GENERAL_SECTIONS = [
   ['shortis', 'Shortis'],
   ['videos', 'Videos'],
   ['music', 'Music'],
+  ['audiobooks', 'Audiobooks'],
+  ['stories', 'Audio Stories'],
+  ['audio', 'Audio'],
   ['movies', 'Movies'],
   ['photos', 'Photos'],
 ];
+// Audio sections without platform subfolders; Music splits off Kids.
+const AUDIO_SECTIONS = new Set(['music', 'audiobooks', 'stories', 'audio']);
+const SUB_LABELS = { kids: 'Kids' };
 const ADULT_SECTIONS = [
   ['shortis-adults', 'Shortis Adults'],
   ['videos-adults', 'Videos Adults'],
@@ -76,7 +83,7 @@ function siteSlug(site) {
   return s.replace(/[^a-z0-9]+/g, '') || 'other';
 }
 
-const slugLabel = (slug) => PLATFORM_LABELS[slug] || (slug === 'other' ? 'Other' : slug.charAt(0).toUpperCase() + slug.slice(1));
+const slugLabel = (slug) => PLATFORM_LABELS[slug] || SUB_LABELS[slug] || (slug === 'other' ? 'Other' : slug.charAt(0).toUpperCase() + slug.slice(1));
 
 function generalPlatform(site, url) {
   const p = audience.platformOfSite(site) || audience.platformOfSite(url);
@@ -112,6 +119,9 @@ function classifyFormat({ url, site, duration }) {
   return { format: 'uncertain', reason: 'duration between short and long' };
 }
 
+// An item's kind; a registry row has none and is read from its file name.
+const kindOf = (r) => r.kind || (mediaViewer.kindOfName(r.filename) === 'other' ? null : mediaViewer.kindOfName(r.filename));
+
 // Where an item sits in the media tree.
 function placement(row, scope) {
   const adult = scope === 'adult';
@@ -119,8 +129,11 @@ function placement(row, scope) {
   let format = null;
   let uncertain = false;
   let section;
-  if (row.kind === 'audio') section = 'music';
-  else if (row.kind === 'image') section = 'photos';
+  // A registry row knows only its file name: read the kind from it.
+  const kind = kindOf(row);
+  if (kind === 'audio') {
+    section = ['audiobooks', 'stories', 'audio'].includes(row.library) ? row.library : 'music';
+  } else if (kind === 'image') section = 'photos';
   else {
     if (row.format_override === 'movie') format = 'movie';
     else if (row.format_override === 'short') format = 'short';
@@ -133,10 +146,11 @@ function placement(row, scope) {
     section = format === 'movie' ? 'movies' : format === 'short' ? 'shortis' : 'videos';
   }
   if (adult) {
-    if (section === 'music' || section === 'movies') return { section: null, sub: null, uncertain };
+    if (AUDIO_SECTIONS.has(section) || section === 'movies') return { section: null, sub: null, uncertain };
     return { section: `${section}-adults`, sub: sub(siteSlug(row.site)), uncertain };
   }
-  if (section === 'music' || section === 'movies') return { section, sub: null, uncertain };
+  if (section === 'music') return { section, sub: row.library === 'kids' ? 'kids' : null, uncertain };
+  if (AUDIO_SECTIONS.has(section) || section === 'movies') return { section, sub: null, uncertain };
   return { section, sub: generalPlatform(row.site, row.source_url), uncertain };
 }
 
@@ -181,6 +195,8 @@ function profileResolver(store) {
 }
 
 function attach(db) {
+  // The audio library column arrives with items.db schema v7.
+  const libraryCol = db.prepare("SELECT 1 FROM pragma_table_info('items') WHERE name = 'library'").get() ? 'i.library' : 'NULL';
   const st = {
     cat: db.prepare('SELECT * FROM categories WHERE id = ?'),
     cats: db.prepare('SELECT * FROM categories WHERE adult = ? ORDER BY norm, id'),
@@ -196,7 +212,7 @@ function attach(db) {
     unlink: db.prepare('DELETE FROM item_categories WHERE item_id = ? AND category_id = ?'),
     moveMembers: db.prepare('INSERT OR IGNORE INTO item_categories (item_id, category_id, at, by) SELECT item_id, ?, ?, ? FROM item_categories WHERE category_id = ?'),
     dropMembers: db.prepare('DELETE FROM item_categories WHERE category_id = ?'),
-    item: db.prepare('SELECT id, audience, kind FROM items WHERE id = ?'),
+    item: db.prepare('SELECT id, audience, kind, filename FROM items WHERE id = ?'),
     setFormat: db.prepare('UPDATE items SET format_override = ?, updated_at = ? WHERE id = ?'),
     log: db.prepare('INSERT INTO library_log (action, detail, by, at) VALUES (?, ?, ?, ?)'),
     tagHits: db.prepare('SELECT item_id, origin, label FROM item_tags WHERE norm = ? ORDER BY origin, item_id'),
@@ -209,7 +225,7 @@ function attach(db) {
   function scopedRows(scope) {
     scopeOf(scope);
     return db.prepare(`
-      SELECT i.id, i.key, i.site, i.kind, i.audience, i.source_url, i.filename, i.format_override, i.profile_id,
+      SELECT i.id, i.key, i.site, i.kind, ${libraryCol} AS library, i.audience, i.source_url, i.filename, i.format_override, i.profile_id,
         COALESCE(i.title_edit, i.title) AS title, COALESCE(i.creator_edit, i.creator) AS creator,
         i.updated_at,
         CASE WHEN json_valid(m.raw) THEN json_extract(m.raw, '$.duration') END AS dur,
@@ -341,7 +357,7 @@ function attach(db) {
         total,
         offset: off,
         items: page.map(({ r, p }) => ({
-          id: r.id, key: r.key, title: r.title, creator: r.creator, site: r.site, kind: r.kind, filename: r.filename,
+          id: r.id, key: r.key, title: r.title, creator: r.creator, site: r.site, kind: kindOf(r), filename: r.filename,
           audience: r.audience, profileId: r.profile_id, section: p.section, sub: p.sub, formatUncertain: p.uncertain,
           formatOverride: r.format_override, categories: cats.get(r.id) || [],
           thumb: typeof r.thumb === 'string' && /^https?:\/\//i.test(r.thumb) ? r.thumb : null, sourceUrl: r.source_url || null,
@@ -361,7 +377,7 @@ function attach(db) {
         for (const id of list) {
           const it = st.item.get(id);
           if (!it || it.audience !== scope) skipped.push({ id, reason: 'no such item' });
-          else if (it.kind !== 'video') skipped.push({ id, reason: 'only videos have a format' });
+          else if (kindOf(it) !== 'video') skipped.push({ id, reason: 'only videos have a format' });
           else {
             st.setFormat.run(value, now, id);
             changed.push(id);

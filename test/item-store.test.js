@@ -95,7 +95,7 @@ test('the registry import is read-only, additive and maps one entry to one item'
   const before = JSON.stringify(registry);
   const r = s.importRegistry(registry);
   assert.equal(JSON.stringify(registry), before, 'the registry object is not changed');
-  assert.deepEqual(r, { registryItems: 4, added: 4, tightened: 0 });
+  assert.deepEqual(r, { registryItems: 4, added: 4, tightened: 0, filled: 0 });
   // A save into a general app is a delivery, not a classification.
   assert.equal(s.get('id:example:1').audience, 'unknown');
   assert.equal(s.get('id:example:2').audience, 'adult');
@@ -103,7 +103,7 @@ test('the registry import is read-only, additive and maps one entry to one item'
   assert.equal(s.get('yt:abc').audience, 'unknown');
   assert.equal(s.get('example.com/v/1'), null);
   // A second import adds nothing.
-  assert.deepEqual(s.importRegistry(registry), { registryItems: 4, added: 0, tightened: 0 });
+  assert.deepEqual(s.importRegistry(registry), { registryItems: 4, added: 0, tightened: 0, filled: 0 });
   // A later 18+ entry for the same item tightens it; a general one never loosens.
   registry['id:example:1'] = { ...registry['id:example:1'], channel: '18plus' };
   assert.equal(s.importRegistry(registry).tightened, 1);

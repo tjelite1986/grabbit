@@ -892,11 +892,32 @@ function markDownloaded(sourceUrl, filename, site, mediaId, channel, job = null,
   }
   const map = readDownloaded();
   const entry = { filename: filename || null, at: Date.now(), channel: channel || null };
+  // An audio-library save remembers which library it was filed into, so the
+  // library views can give audiobooks and stories their own sections.
+  const lib = audioLibraryOfJob(job);
+  if (lib) entry.lib = lib;
   const set = { [mediaKey(sourceUrl)]: entry };
   const key = idKey(site, mediaId);
   if (key) set[key] = entry;
   Object.assign(map, set);
   journalDownloaded({ set });
+  // Audio-library saves never get an item row from a delivery, only from the
+  // registry import, which otherwise runs at boot: add it now so the save
+  // shows in the library at once. Fills only; the audience stays unknown.
+  if (lib) {
+    try {
+      if (ITEM_STORE) ITEM_STORE.importRegistry(set);
+    } catch (e) {
+      console.error(`[grabbit] the library row of ${filename || sourceUrl} was not added: ${e.message}`);
+    }
+  }
+}
+
+// The audio library an audio-library save was filed into, or null.
+function audioLibraryOfJob(job) {
+  if (!job || typeof job.dest !== 'string') return null;
+  if (job.dest === 'navidrome') return job.lib === 'kids' ? 'kids' : 'music';
+  return isBookDest(job.dest) ? job.dest : null;
 }
 
 function downloadedEntry(sourceUrl, site, mediaId) {

@@ -1345,10 +1345,11 @@
   const libUi = { open: new Set(['all']), adultOk: false };
   const FORMAT_LABEL = { short: 'Short', long: 'Long', movie: 'Movie' };
   const LIB_SECTION_LABEL = {
-    shortis: 'Shortis', videos: 'Videos', music: 'Music', movies: 'Movies', photos: 'Photos',
+    shortis: 'Shortis', videos: 'Videos', music: 'Music', audiobooks: 'Audiobooks', stories: 'Audio Stories', audio: 'Audio',
+    movies: 'Movies', photos: 'Photos',
     'shortis-adults': 'Shortis Adults', 'videos-adults': 'Videos Adults', 'photos-adults': 'Photos Adults',
   };
-  const LIB_SUB_LABEL = { tiktok: 'TikTok', youtube: 'YouTube', facebook: 'Facebook', instagram: 'Instagram', other: 'Other' };
+  const LIB_SUB_LABEL = { tiktok: 'TikTok', youtube: 'YouTube', facebook: 'Facebook', instagram: 'Instagram', other: 'Other', kids: 'Kids' };
   const libSubLabel = (s) => LIB_SUB_LABEL[s] || s.charAt(0).toUpperCase() + s.slice(1);
 
   function libHref(params, changes) {
