@@ -267,7 +267,10 @@ const BOOK_LIBS = {
   audio: { root: AUDIO_OTHER_DIR, shelf: 'audio-other', genre: 'Audio', releasetype: null, noun: 'audio' },
 };
 function isBookDest(dest) {
-  return Object.hasOwn(BOOK_LIBS, dest);
+  // Strings only: Object.hasOwn coerces its key, so a repeated query param
+  // (dest[]=stories, an array) would otherwise pass as 'stories' here while
+  // the GDA target mapping, which compares with ===, saw something else.
+  return typeof dest === 'string' && Object.hasOwn(BOOK_LIBS, dest);
 }
 
 // Download destination: elite (shorts import), server (plain library),

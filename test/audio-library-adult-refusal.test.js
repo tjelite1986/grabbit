@@ -99,3 +99,24 @@ test('a general source is not refused (it reaches the audio step)', async (t) =>
   assert.doesNotMatch(String(job.error || ''), /18\+ sources/, JSON.stringify(job));
   assert.match(String(job.error || ''), /audio extract failed/, JSON.stringify(job));
 });
+
+test('a repeated dest param (an array) is not taken for a book library', async (t) => {
+  // Object.hasOwn coerces its key: ['stories'] would pass as 'stories' while
+  // the GDA target mapping (===) saw an unknown dest and chose server.downloads.
+  const s = await boot(t, { media: true });
+  const url = s.fakeUrl('video', 'youtube', 'Band', 'arr1');
+  for (const q of ['dest[]=stories', 'dest=stories&dest=stories']) {
+    const r = await s.call(`/api/jobs/start?${q}&channel=main&device=0&url=${encodeURIComponent(url)}`, { headers: s.headers });
+    if (r.status !== 200) continue; // refused outright is fine too
+    let job = null;
+    for (let i = 0; i < 150 && !job; i++) {
+      const { body } = await s.call('/api/jobs?audience=adult');
+      const j = body.jobs.find((x) => x.id === r.body.jobId);
+      if (j && ['done', 'error', 'failed', 'cancelled'].includes(j.status)) job = j;
+      else await new Promise((res) => setTimeout(res, 100));
+    }
+    assert.equal(typeof job.dest, 'string', `${q}: ${JSON.stringify(job)}`);
+    assert.notEqual(job.dest, 'stories', `${q}: ${JSON.stringify(job)}`);
+  }
+  assert.deepEqual(filesUnder(path.join(s.downloads, 'audio-stories')), []);
+});
