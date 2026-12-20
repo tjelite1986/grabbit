@@ -216,7 +216,7 @@ function groupVideos(features, opts = {}) {
 // A real library has tens of thousands of candidate pairs at ~20 ms each on a
 // Pi; run in one go, that froze every other request for minutes.
 function groupVideosAsync(features, opts = {}) {
-  return runAsync(groupVideosGen(features, opts), { between: opts.between });
+  return runAsync(groupVideosGen(features, opts), { between: opts.between, sliceMs: opts.sliceMs });
 }
 
 function* groupVideosGen(features, opts = {}) {

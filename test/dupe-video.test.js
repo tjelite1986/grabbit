@@ -82,11 +82,18 @@ test('groupVideosAsync yields to the event loop and matches groupVideos', async 
     const buf = packFrames([0, 1, 2, 3, 4, 5].map((t) => ({ t, gray: pattern(100 + g * 10 + t) }))).buf;
     for (let i = 0; i < 25; i++) rows.push({ sha256: `g${g}v${i}`, duration: 6, frames: buf, probes: null });
   }
+  // sliceMs 0 hands back after every comparison, so the check does not
+  // depend on the machine: with the 20 ms default a fast CI runner finished
+  // the whole set inside one slice and never yielded.
   let ticks = 0;
-  const timer = setInterval(() => ticks++, 1);
-  const r = await groupVideosAsync(rows);
-  clearInterval(timer);
-  assert.ok(ticks > 0, 'timers ran while grouping');
+  let running = true;
+  const spin = () => { if (running) { ticks++; setImmediate(spin); } };
+  setImmediate(spin);
+  let handbacks = 0;
+  const r = await groupVideosAsync(rows, { sliceMs: 0, between: () => { handbacks++; } });
+  running = false;
+  assert.ok(handbacks > 0, 'grouping handed the event loop back');
+  assert.ok(ticks > 1, 'other work ran while grouping');
   const s = groupVideos(rows);
   assert.equal(r.candidates, s.candidates);
   assert.deepEqual(r.groups, s.groups);
