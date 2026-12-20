@@ -11,6 +11,17 @@
 // `<root>/.posters/<sha1 of the film's path>.jpg` is a frame the library's
 // earlier player cached for every film; it is the grid thumbnail.
 //
+// Performer pictures come from the library itself, in this order (the
+// server layers a confirmed TPDB override above all of these): an
+// `<actor><thumb>` in a film's .nfo, then the Jellyfin/Kodi `.actors`
+// convention (`<root>/.actors/<Name>.jpg`, also honoured at section and
+// studio level). A thumb may be a path relative to the film's folder or
+// an http(s) URL. A local path is only ever served after the real path
+// is proven inside the root; a remote URL is never hotlinked and never
+// fetched during the scan -- the server fetches it on demand through
+// safeFetch into its own data-dir cache (see adflix-images.js), and
+// only for a performer a listed film actually names.
+//
 // The browser names a film by its path inside the root, and the server only
 // serves a path its own scan listed, after checking that the real path stays
 // inside the root.
@@ -30,6 +41,7 @@ const POSTER_EXTS = ["jpg", "jpeg", "png", "webp"];
 // How deep below a section a film may sit (section/studio/film/part/x.mp4 = 3).
 const MAX_DEPTH = 3;
 const THUMB_DIR = ".posters";
+const ACTORS_DIR = ".actors";
 // Enough for any real .nfo; a bigger file is read only this far.
 const NFO_BYTES = 256 * 1024;
 const MAX_GENRES = 40;
@@ -75,6 +87,37 @@ function tagValues(xml, tag) {
   return out;
 }
 
+// One `<actor><thumb>` value, classified, or null when it is not usable.
+// Remote: an http(s) URL with a host and an image-looking path (the query
+// may carry the real name, so an extensionless path is allowed too; the
+// fetch side re-checks the bytes). Local: a relative path of plain
+// segments (`..` allowed -- Jellyfin writes `../../.actors/Name.jpg`),
+// ending in an image extension. Absolute paths, drive letters, other
+// schemes and anything with a backslash are dropped, never guessed at.
+function classifyActorThumb(value) {
+  const v = String(value || "").trim();
+  if (!v || v.length > 2048) return null;
+  if (/^https?:\/\//i.test(v)) {
+    let u;
+    try {
+      u = new URL(v);
+    } catch {
+      return null;
+    }
+    if (!u.hostname || u.username || u.password) return null;
+    const ext = extOf(u.pathname.split("/").pop() || "");
+    if (ext && !POSTER_EXTS.includes(ext) && ext !== "gif") return null;
+    return { kind: "remote", url: u.toString() };
+  }
+  if (/^[a-z][a-z0-9+.-]*:/i.test(v) || v.startsWith("/") || v.includes("\\"))
+    return null;
+  const segs = v.split("/").filter((seg) => seg && seg !== ".");
+  if (!segs.length || segs.length > 8) return null;
+  if (!segs.every((seg) => seg === ".." || isPlainName(seg))) return null;
+  if (!POSTER_EXTS.includes(extOf(segs[segs.length - 1]))) return null;
+  return { kind: "local", path: segs.join("/") };
+}
+
 // The parts of an .nfo the page shows. -> {} when nothing is usable.
 function parseNfo(xml) {
   const text = String(xml || "");
@@ -98,13 +141,18 @@ function parseNfo(xml) {
   ];
   if (genres.length) out.genres = genres.slice(0, MAX_GENRES);
   const actors = [];
+  const actorThumbs = {};
   const re = /<actor\b[^>]*>([\s\S]*?)<\/actor>/gi;
   let m;
   while ((m = re.exec(text)) && actors.length < MAX_ACTORS) {
     const name = tagValues(m[1], "name")[0];
-    if (name && !actors.includes(name)) actors.push(name);
+    if (!name || actors.includes(name)) continue;
+    actors.push(name);
+    const thumb = classifyActorThumb(tagValues(m[1], "thumb")[0]);
+    if (thumb) actorThumbs[name] = thumb;
   }
   if (actors.length) out.actors = actors;
+  if (Object.keys(actorThumbs).length) out.actorThumbs = actorThumbs;
   return out;
 }
 
@@ -230,6 +278,28 @@ function scanLibrary(
         : {};
       const fromName = titleFromName(stem, studio);
       const poster = posterFor(stem, files, videos.length === 1);
+      // Cast with pictures: a local thumb is stored root-relative (the
+      // .nfo names it relative to the film's folder); one that would
+      // climb out of the root is dropped here, and the real path is
+      // re-proven inside the root again when served.
+      const actorDetails = (nfo.actors || []).map((name) => {
+        const thumb = nfo.actorThumbs && nfo.actorThumbs[name];
+        let thumbLocal = null;
+        let thumbRemote = null;
+        if (thumb && thumb.kind === "remote") thumbRemote = thumb.url;
+        if (thumb && thumb.kind === "local") {
+          const segs = [...parts];
+          let inside = true;
+          for (const seg of thumb.path.split("/")) {
+            if (seg === "..") {
+              if (!segs.length) { inside = false; break; }
+              segs.pop();
+            } else segs.push(seg);
+          }
+          if (inside && segs.length) thumbLocal = segs.join("/");
+        }
+        return { name, thumbLocal, thumbRemote };
+      });
       items.push({
         id: rel.join("/"),
         section: parts[0],
@@ -243,6 +313,7 @@ function scanLibrary(
         runtime: nfo.runtime || null,
         genres: nfo.genres || [],
         actors: nfo.actors || [],
+        actorDetails,
         video: rel.join("/"),
         poster: poster ? [...parts, poster].join("/") : null,
         thumb: thumbs.has(thumb) ? `${THUMB_DIR}/${thumb}` : null,
@@ -263,6 +334,52 @@ function scanLibrary(
   return items.sort((a, b) => b.mtime - a.mtime || a.id.localeCompare(b.id));
 }
 
+// The `.actors` convention: `<Name>.jpg` (jpeg/png/webp too) in a
+// `.actors` folder at the root, in a section, or in a studio folder.
+// -> Map of lower-cased performer name to the root-relative path; the
+// most specific folder wins (studio over section over root), and only
+// plain file names are listed, so nothing here can name a path out.
+function scanActorImages(root, { readdir = fs.readdirSync } = {}) {
+  const byName = new Map();
+  const take = (parts) => {
+    let entries;
+    try {
+      entries = readdir(path.join(root, ...parts, ACTORS_DIR), {
+        withFileTypes: true,
+      });
+    } catch {
+      return;
+    }
+    for (const e of entries) {
+      if (!e.isFile() || !isPlainName(e.name)) continue;
+      if (!POSTER_EXTS.includes(extOf(e.name))) continue;
+      const name = stemOf(e.name).trim().toLowerCase();
+      if (name) byName.set(name, [...parts, ACTORS_DIR, e.name].join("/"));
+    }
+  };
+  take([]);
+  let sections;
+  try {
+    sections = readdir(root, { withFileTypes: true });
+  } catch {
+    return byName;
+  }
+  for (const sec of sections) {
+    if (!sec.isDirectory() || !isListedName(sec.name)) continue;
+    take([sec.name]);
+    let studios;
+    try {
+      studios = readdir(path.join(root, sec.name), { withFileTypes: true });
+    } catch {
+      continue;
+    }
+    for (const st of studios) {
+      if (st.isDirectory() && isListedName(st.name)) take([sec.name, st.name]);
+    }
+  }
+  return byName;
+}
+
 // The scan is cached: the library is a finished collection that changes
 // rarely, and it sits on a network share where a full walk takes a while.
 function createLibrary(
@@ -279,9 +396,37 @@ function createLibrary(
     const t = now();
     if (fresh || !cache || t - cache.at > ttlMs) {
       const items = scan(root);
-      cache = { at: t, items, byId: new Map(items.map((i) => [i.id, i])) };
+      cache = {
+        at: t,
+        items,
+        byId: new Map(items.map((i) => [i.id, i])),
+        actorImages: scanActorImages(root),
+      };
     }
     return cache;
+  }
+  // Where a performer's library picture comes from, or null. Priority
+  // inside the library: a local .nfo thumb, then a remote .nfo thumb,
+  // then the `.actors` folder. (A confirmed TPDB override, held by the
+  // server, outranks all three; no picture means the initial disc.)
+  // Only a name a listed film's cast actually reports can resolve.
+  function performerImageSource(name) {
+    if (typeof name !== "string" || !name.trim()) return null;
+    const { items, actorImages } = load(false);
+    let remote = null;
+    let named = false;
+    for (const it of items) {
+      for (const d of it.actorDetails || []) {
+        if (d.name !== name) continue;
+        named = true;
+        if (d.thumbLocal) return { kind: "local", rel: d.thumbLocal, via: "nfo" };
+        if (!remote && d.thumbRemote) remote = d.thumbRemote;
+      }
+    }
+    if (!named) return null;
+    if (remote) return { kind: "remote", url: remote, via: "nfo" };
+    const rel = actorImages.get(name.trim().toLowerCase());
+    return rel ? { kind: "local", rel, via: "actors" } : null;
   }
   return {
     root,
@@ -305,15 +450,45 @@ function createLibrary(
         return null;
       return insideRoots(path.join(root, ...segs), [root], realpath);
     },
+    performerImageSource,
+    // A performer's local library picture as a real path inside the
+    // root, or null (no picture, or a remote one the server fetches
+    // into its cache instead). The `.actors` segment is the one dot
+    // folder allowed here, exactly as `.posters` is for film frames.
+    resolvePerformerImage(name) {
+      const src = performerImageSource(name);
+      if (!src || src.kind !== "local") return null;
+      const segs = src.rel.split("/");
+      if (!segs.every((seg) => seg === ACTORS_DIR || isPlainName(seg)))
+        return null;
+      if (kindOfName(src.rel) !== "image") return null;
+      return insideRoots(path.join(root, ...segs), [root], realpath);
+    },
+    // Every named performer with a library picture: name -> 'nfo' |
+    // 'actors', for the list payload. Names without one are absent.
+    performerImageKinds() {
+      const out = {};
+      for (const it of load(false).items) {
+        for (const d of it.actorDetails || []) {
+          if (d.name in out) continue;
+          const src = performerImageSource(d.name);
+          if (src) out[d.name] = src.via;
+        }
+      }
+      return out;
+    },
   };
 }
 
 module.exports = {
   THUMB_DIR,
+  ACTORS_DIR,
   thumbName,
+  classifyActorThumb,
   parseNfo,
   titleFromName,
   posterFor,
   scanLibrary,
+  scanActorImages,
   createLibrary,
 };
