@@ -1998,6 +1998,8 @@ const REVALIDATE = new Set([
   'download.js',
   'entry.js',
   'adflix.js',
+  'metadata.js',
+  'review.js',
   // Helpers shared by the native modules (public/hub/shared/).
   'links.js',
   'icons.js',
@@ -2009,6 +2011,9 @@ const REVALIDATE = new Set([
   // Grabbit 3.0 native TikShortis pages (public/hub/tik/).
   'tik.js',
   'tik.css',
+  // Social feed pages (public/hub/social/).
+  'social.js',
+  'social.css',
   // Grabbit 3.0.4 Smart Duplicate Manager (public/hub/dupes/).
   'dupes.js',
   'dupes.css',

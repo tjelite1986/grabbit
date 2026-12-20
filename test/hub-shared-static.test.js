@@ -38,6 +38,22 @@ test('the shared files are in the service worker shell and revalidated', () => {
   }
 });
 
+test('every file the hub page loads is revalidated and in the service worker shell', () => {
+  // A hub file left out of REVALIDATE keeps Cloudflare's 4-hour browser TTL,
+  // so a release ships with a stale copy of it (metadata.js and review.js
+  // were once missing). Read the list from the page, not from memory.
+  const html = read('hub/index.html');
+  const sw = read('sw.js');
+  const server = fs.readFileSync(path.join(__dirname, '..', 'server.js'), 'utf8');
+  const reval = server.slice(server.indexOf('const REVALIDATE = new Set(['), server.indexOf(']);', server.indexOf('const REVALIDATE')));
+  const files = [...html.matchAll(/(?:src|href)="(\/hub\/[^"?#]+\.(?:js|css))"/g)].map((m) => m[1]);
+  assert.ok(files.length >= 20, `found ${files.length} hub files`);
+  for (const f of files) {
+    assert.match(reval, new RegExp(`'${path.basename(f).replace(/\./g, '\\.')}'`), `${f} in REVALIDATE`);
+    assert.ok(sw.includes(`'${f}'`), `${f} in SHELL`);
+  }
+});
+
 test('shared code calls no API and names no product storage key', () => {
   for (const f of SHARED) {
     const src = code(read(f));
