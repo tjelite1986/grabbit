@@ -37,3 +37,20 @@
 .sg-review-who .creator-card { flex: 1; min-width: 0; padding: 0; border: 0; background: transparent; }
 .creator-tile-namerow { display: flex; align-items: center; gap: 6px; min-width: 0; }
 .creator-tile-namerow .creator-tile-name { min-width: 0; }
+/* P6 merge-suggestion card: score/audience head, target <- source pair,
+   verbatim reasons, actions. Stacks on phones; the arrow turns to point
+   up at the profile that stays. */
+.creator-suggestion-head { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-bottom: 10px; }
+.creator-suggestion-score { font-weight: 700; }
+.creator-suggestion-pair { display: grid; grid-template-columns: 1fr auto 1fr; gap: 10px; align-items: start; }
+.creator-suggestion-side { min-width: 0; overflow-wrap: anywhere; }
+.creator-suggestion-side .who a { font-weight: 600; overflow-wrap: anywhere; }
+.creator-suggestion-role { margin: 4px 0 6px; }
+.creator-suggestion-arrow { font-size: 20px; color: var(--muted, #8f86b8); padding-top: 2px; }
+.creator-suggestion-reasons { margin: 10px 0 0; padding-left: 18px; }
+.creator-suggestion-reasons li { margin: 2px 0; overflow-wrap: anywhere; }
+.creator-suggestion-actions { margin: 12px 0 0; }
+@media (max-width: 600px) {
+  .creator-suggestion-pair { grid-template-columns: 1fr; }
+  .creator-suggestion-arrow { transform: rotate(90deg); justify-self: start; padding: 0 0 0 4px; }
+}

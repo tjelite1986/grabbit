@@ -408,22 +408,186 @@
     ];
   }
 
-  // Merge-suggestion card shell for P6. UI only: suggestions come from
-  // GET /api/hub/profiles/merge-suggestions (reason labels render verbatim),
-  // dismissal posts to .../merge-suggestions/dismiss, and accepting must go
-  // through the existing manual merge endpoint with the owner's confirm.
+  // --- P6 merge suggestions: view-model, plan, confirm text (pure) --------
+  // Suggestions come from the hub merge-suggestions endpoint (reason labels
+  // render verbatim), dismissal posts back to its dismiss route, and
+  // accepting must go through the existing manual merge endpoint with the
+  // owner's confirm. Nothing here fetches or merges; the caller owns both.
+  //
+  // One endpoint item -> a view the card and the confirm text share. The
+  // pair audience is normalised like every audience here (anything
+  // unrecognised is 'unknown', never 'general'). Returns null for a payload
+  // that is not two distinct profiles, so the caller drops it instead of
+  // rendering a broken card.
+  function mergeSuggestionView(item) {
+    const it = item || {};
+    const profiles = (Array.isArray(it.profiles) ? it.profiles : []).map(fromHubProfile);
+    if (profiles.length !== 2) return null;
+    const [a, b] = profiles;
+    if (!Number.isSafeInteger(a.id) || !Number.isSafeInteger(b.id) || a.id === b.id) return null;
+    const target = profiles.find((x) => x.id === it.targetId) || a;
+    const source = profiles.find((x) => x.id === it.sourceId && x.id !== target.id)
+      || (target === a ? b : a);
+    const reasons = (Array.isArray(it.reasons) ? it.reasons : []).map((r) => {
+      const reason = r || {};
+      return {
+        code: String(reason.code || ''),
+        label: String(reason.label || reason.detail || reason.code || ''),
+        detail: String(reason.detail || ''),
+        score: Number.isFinite(reason.score) ? reason.score : null,
+      };
+    }).filter((r) => r.label);
+    return {
+      id: String(it.id || `${Math.min(a.id, b.id)}:${Math.max(a.id, b.id)}`),
+      score: Number.isFinite(it.score) ? Math.round(it.score) : null,
+      audience: normaliseAudience(it.audience),
+      bucket: it.bucket === 'adult' ? 'adult' : 'general',
+      reasons,
+      profiles,
+      target,
+      source,
+    };
+  }
+
+  const audienceLabel = (a) => {
+    const aud = normaliseAudience(a);
+    return aud === 'adult' ? '18+' : aud === 'unknown' ? 'unclassified' : 'general';
+  };
+
+  // What accepting a suggestion would do, in the chosen direction. The
+  // existing manual merge keeps the target's name and classification and
+  // moves the source's aliases and accounts into it; the source profile
+  // then goes away. Swapping direction therefore also decides the resulting
+  // name and audience, which the confirm text states before anything runs.
+  function mergeSuggestionPlan(view, swapped = false) {
+    const target = swapped ? view.source : view.target;
+    const source = swapped ? view.target : view.source;
+    return {
+      target,
+      source,
+      swapped: !!swapped,
+      resultName: target.name,
+      resultStatus: target.status,
+      resultAudienceLabel: audienceLabel(target.status),
+      aliasesMoved: source.aliases.length,
+      accountsMoved: source.accounts.length,
+      aliasesAfter: target.aliases.length + source.aliases.length,
+      accountsAfter: target.accounts.length + source.accounts.length,
+      downloadedAfter: (target.files || 0) + (source.files || 0),
+    };
+  }
+
+  // The owner's confirm, naming both profiles and the outcome. Nothing has
+  // merged when this text is shown; cancelling sends nothing.
+  function mergeConfirmText(plan) {
+    const t = plan.target;
+    const s = plan.source;
+    const moved = `${plan.aliasesMoved} alias${plan.aliasesMoved === 1 ? '' : 'es'} and `
+      + `${plan.accountsMoved} account${plan.accountsMoved === 1 ? '' : 's'}`;
+    return [
+      `Merge "${s.name}" (${audienceLabel(s.status)}) into "${t.name}" (${audienceLabel(t.status)})?`,
+      '',
+      `The result keeps the name "${plan.resultName}" and stays ${plan.resultAudienceLabel}. `
+        + `${moved} move from "${s.name}" to "${t.name}" `
+        + `(${plan.aliasesAfter} aliases and ${plan.accountsAfter} accounts in all), `
+        + `and "${s.name}" goes away as its own profile.`,
+      'Nothing on disk changes. A merge can be undone with split.',
+    ].join('\n');
+  }
+
+  // Query for the merge-suggestions endpoint: the audience filter is one of
+  // the contract values or absent (the owner's all-audiences view); anything
+  // else is dropped rather than sent. Limit is clamped to the contract cap.
+  function mergeSuggestionsQuery(audience, limit) {
+    const aud = ['general', 'adult', 'unknown'].includes(audience) ? audience : '';
+    const cap = Math.max(1, Math.min(200, Math.floor(Number(limit)) || 50));
+    return `?${aud ? `audience=${aud}&` : ''}limit=${cap}`;
+  }
+
+  // Merge-suggestion card. pair is [target, source] in the direction the
+  // owner would confirm: the target stays and keeps its name, the source
+  // merges into it. Score and reason labels render verbatim from the
+  // payload; the pair audience badge is always shown (general included) so
+  // an all-audiences list never hides which audience a pair belongs to.
+  // The card itself is not focusable and has no key handler, so Enter can
+  // only ever activate the button or link actually focused — never a merge
+  // confirm by accident. opts: score, audience, reasons (objects or plain
+  // strings), ttlDays, busy/busyAction/busyLabel, error, focusId (stamped
+  // on the buttons as data-focus-key so the caller can restore focus after
+  // a repaint), onAccept, onSwap, onDismiss, onRefresh (shown with error).
   function mergeSuggestionCard(pair, opts = {}) {
-    const [a, b] = pair;
-    const side = (vm) => el('span', { class: 'who' }, avatarDisc(vm),
-      el('a', { href: vm.href }, vm.name), ' ', audienceBadge(vm.status, { hideGeneral: true }));
+    const [target, source] = pair;
+    const num = opts.num || ((n) => String(Number(n) || 0));
+    const busy = !!opts.busy;
+    const focusKey = (action) => (opts.focusId ? `${opts.focusId}:${action}` : null);
+    const side = (vm, role) => {
+      const counts = (vm.counts || [])
+        .map((c) => `${num(c.value)} ${c.value === 1 && c.key === 'aliases' ? 'alias' : c.label.toLowerCase()}`)
+        .join(' · ');
+      const aliases = (vm.aliases || []).slice(0, 6);
+      const moreAliases = (vm.aliases || []).length - aliases.length;
+      return el('div', { class: 'creator-suggestion-side' },
+        el('span', { class: 'who' }, avatarDisc(vm),
+          el('a', { href: vm.href }, vm.name), ' ', audienceBadge(vm.status)),
+        el('div', { class: 'muted small creator-suggestion-role' }, role),
+        vm.accounts.length
+          ? el('div', { class: 'creator-card-accounts' }, accountChips(vm))
+          : vm.sites.length ? el('div', { class: 'muted small' }, vm.sites.join(', ')) : null,
+        aliases.length
+          ? el('div', { class: 'creator-card-accounts' },
+            aliases.map((a) => el('span', { class: 'chip' }, a.name)),
+            moreAliases > 0 ? el('span', { class: 'chip' }, `+${moreAliases} more`) : null)
+          : null,
+        counts ? el('div', { class: 'muted small' }, counts) : null);
+    };
+    const reasons = (opts.reasons || [])
+      .map((r) => (typeof r === 'string' ? { label: r, detail: '' } : r))
+      .filter((r) => r && r.label);
     return el('div', { class: 'creator-suggestion' },
-      el('div', { class: 'creator-suggestion-pair' }, side(a), el('span', { class: 'muted' }, ' + '), side(b)),
-      opts.reasons && opts.reasons.length
-        ? el('p', { class: 'muted small' }, opts.reasons.join(' · '))
+      el('div', { class: 'creator-suggestion-head' },
+        opts.score !== null && opts.score !== undefined
+          ? el('span', {
+            class: 'chip creator-suggestion-score',
+            title: 'How strongly the names and accounts match; a suggestion, not proof',
+          }, `Score ${num(opts.score)}`)
+          : null,
+        opts.audience ? audienceBadge(opts.audience) : null,
+        el('span', { class: 'muted small' }, 'Possible duplicate — nothing merges until you confirm.')),
+      el('div', { class: 'creator-suggestion-pair' },
+        side(target, `Stays — keeps the name "${target.name}"`),
+        el('span', { class: 'creator-suggestion-arrow', 'aria-hidden': 'true' }, '←'),
+        side(source, `Merges into "${target.name}", then goes away`)),
+      reasons.length
+        ? el('ul', { class: 'creator-suggestion-reasons' },
+          reasons.map((r) => el('li', null, r.label,
+            r.detail && r.detail !== r.label
+              ? el('span', { class: 'muted' }, ` — ${r.detail}`)
+              : null)))
         : null,
-      el('div', { class: 'toolbar' },
-        el('button', { class: 'btn small', type: 'button', onclick: opts.onAccept || null }, 'Merge…'),
-        el('button', { class: 'btn small ghost', type: 'button', onclick: opts.onDismiss || null }, 'Not the same person')));
+      opts.error ? el('p', { class: 'bad-t small', role: 'alert' }, opts.error) : null,
+      el('div', { class: 'toolbar creator-suggestion-actions' },
+        el('button', {
+          class: 'btn small', type: 'button', disabled: busy,
+          'data-focus-key': focusKey('merge'), onclick: opts.onAccept || null,
+        }, busy && opts.busyAction === 'merge' && opts.busyLabel ? opts.busyLabel : 'Merge…'),
+        opts.onSwap
+          ? el('button', {
+            class: 'btn small ghost', type: 'button', disabled: busy,
+            'data-focus-key': focusKey('swap'), onclick: opts.onSwap,
+          }, 'Swap direction')
+          : null,
+        el('button', {
+          class: 'btn small ghost', type: 'button', disabled: busy,
+          'data-focus-key': focusKey('dismiss'), onclick: opts.onDismiss || null,
+        }, busy && opts.busyAction === 'dismiss' && opts.busyLabel
+          ? opts.busyLabel
+          : opts.ttlDays ? `Not the same person (${opts.ttlDays} days)` : 'Not the same person'),
+        opts.onRefresh && opts.error
+          ? el('button', {
+            class: 'btn small ghost', type: 'button', disabled: busy,
+            'data-focus-key': focusKey('refresh'), onclick: opts.onRefresh,
+          }, 'Refresh suggestions')
+          : null));
   }
 
 
@@ -524,6 +688,11 @@
     fillMediaGrid,
     mergeBarParts,
     mergeSuggestionCard,
+    mergeSuggestionView,
+    mergeSuggestionPlan,
+    mergeConfirmText,
+    mergeSuggestionsQuery,
+    audienceLabel,
     searchCreators,
     sortCreators,
     followCreatorRedirects,

@@ -250,6 +250,12 @@ tr.selected td { background: color-mix(in srgb, var(--accent) 14%, transparent);
 .scroll-x { overflow-x: auto; }
 .mergebar { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; padding: 10px 14px; margin-bottom: 14px; border: 1px solid var(--accent); border-radius: var(--radius); background: var(--panel); }
 .mergebar[hidden] { display: none; }
+/* P6 merge suggestions section on the Profiles page. */
+.sug-section { margin-bottom: 14px; }
+.sug-head { align-items: center; margin-bottom: 0; }
+.sug-tabs { margin-bottom: 8px; }
+.sug-notice { margin: 10px 0; }
+.sug-foot { margin: 4px 0 0; }
 form.inline { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; flex: 1 1 100%; }
 .back { color: var(--accent-2); text-decoration: none; }
 .lbl { display: flex; flex-direction: column; gap: 6px; margin-bottom: 12px; color: var(--muted); font-size: 13px; }

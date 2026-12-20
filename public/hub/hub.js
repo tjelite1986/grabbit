@@ -4195,6 +4195,217 @@
         box.replaceChildren(h('p', { class: 'empty' }, `Profiles unavailable: ${e.message}`));
       }
     };
+
+    // --- Merge suggestions (3.1 P6) ---------------------------------------
+    // Possible duplicates from GET /api/hub/profiles/merge-suggestions,
+    // fetched lazily the first time the section is opened (the endpoint
+    // takes a moment with thousands of profiles; no polling, and nothing
+    // is added to the dashboard or nav counters). Suggestions are advice
+    // only: every merge goes through the existing manual merge endpoint
+    // after an explicit confirm naming both profiles, and "Not the same
+    // person" dismisses the pair for 90 days. General and 18+ profiles are
+    // never suggested together (enforced server-side); each card is
+    // labelled with its pair audience anyway, and the General tab only
+    // ever asks the server for general pairs.
+    const SUGGESTION_TABS = [['', 'All'], ['general', 'General'], ['adult', '18+'], ['unknown', 'Unclassified']];
+    const sug = {
+      open: false, loaded: false, loading: false, error: null,
+      tab: '', limit: 50, total: 0, ttlDays: 90, items: [],
+      busyId: null, busyAction: '', busyLabel: '', notice: '',
+      cardErrors: new Map(), swapped: new Set(),
+    };
+    const sugBody = h('div', { hidden: true });
+    const sugToggle = h('button', {
+      class: 'btn small ghost', type: 'button', 'aria-expanded': 'false',
+      onclick: () => {
+        sug.open = !sug.open;
+        sugToggle.setAttribute('aria-expanded', String(sug.open));
+        sugBody.hidden = !sug.open;
+        // Lazy: the count and the cards are fetched on first open only.
+        if (sug.open && !sug.loaded && !sug.loading) loadSuggestions();
+        else if (sug.open) paintSuggestions();
+      },
+    }, 'Possible duplicates (merge suggestions)');
+    const sugSection = h('section', { class: 'card sug-section', 'aria-label': 'Merge suggestions' },
+      h('div', { class: 'toolbar sug-head' }, sugToggle,
+        h('span', { class: 'muted small' }, 'Profiles that might be the same creator. Nothing merges automatically.')),
+      sugBody);
+
+    async function loadSuggestions() {
+      sug.loading = true;
+      sug.error = null;
+      paintSuggestions();
+      try {
+        const d = await api(`/api/hub/profiles/merge-suggestions${CR.mergeSuggestionsQuery(sug.tab, sug.limit)}`);
+        sug.items = (d.items || []).map((it) => CR.mergeSuggestionView(it)).filter(Boolean);
+        sug.total = Number(d.total) || 0;
+        sug.ttlDays = Number(d.ttlDays) || 90;
+        sug.loaded = true;
+        sug.cardErrors.clear();
+      } catch (e) {
+        // Unavailable is said plainly, never as "no suggestions".
+        sug.error = e.message;
+        sug.loaded = false;
+      } finally {
+        sug.loading = false;
+        paintSuggestions();
+      }
+    }
+
+    function suggestionCard(view) {
+      const plan = CR.mergeSuggestionPlan(view, sug.swapped.has(view.id));
+      return CR.mergeSuggestionCard([plan.target, plan.source], {
+        num,
+        score: view.score,
+        audience: view.audience,
+        reasons: view.reasons,
+        ttlDays: sug.ttlDays,
+        busy: sug.busyId === view.id,
+        busyAction: sug.busyAction,
+        busyLabel: sug.busyLabel,
+        error: sug.cardErrors.get(view.id) || null,
+        focusId: view.id,
+        onSwap: () => {
+          if (sug.swapped.has(view.id)) sug.swapped.delete(view.id);
+          else sug.swapped.add(view.id);
+          paintSuggestions(`${view.id}:swap`);
+        },
+        onAccept: () => acceptSuggestion(view, plan),
+        onDismiss: () => dismissSuggestion(view),
+        onRefresh: loadSuggestions,
+      });
+    }
+
+    // The one and only suggestion merge path: an explicit confirm naming
+    // both profiles and the outcome, then the existing manual merge
+    // endpoint. Cancelling the confirm sends nothing; there is no bulk or
+    // automatic merge anywhere in this section.
+    async function acceptSuggestion(view, plan) {
+      if (sug.busyId) return;
+      if (!confirm(CR.mergeConfirmText(plan))) return;
+      sug.busyId = view.id;
+      sug.busyAction = 'merge';
+      sug.busyLabel = 'Merging…';
+      sug.cardErrors.delete(view.id);
+      paintSuggestions();
+      try {
+        await jsonPost('/api/hub/profiles/merge', { target: plan.target.id, sources: [plan.source.id] });
+        // The card goes at once, together with any other card naming the
+        // merged-away profile; then suggestions and the profiles list are
+        // refreshed so totals and cards are exact again.
+        sug.items = sug.items.filter((it) => it.profiles.every((x) => x.id !== plan.source.id));
+        sug.swapped.delete(view.id);
+        sug.notice = `Merged "${plan.source.name}" into "${plan.target.name}". `
+          + `The result keeps the name "${plan.resultName}" and stays ${plan.resultAudienceLabel}.`;
+        toast('Merged');
+        fill();
+        loadSuggestions();
+      } catch (e) {
+        // A stale card (merged or deleted elsewhere) or a refusal: the card
+        // stays, with the server's message and a refresh path on the card.
+        sug.cardErrors.set(view.id,
+          `Merge failed: ${e.message} This suggestion may be out of date — refresh to check.`);
+      } finally {
+        sug.busyId = null;
+        sug.busyAction = '';
+        sug.busyLabel = '';
+        paintSuggestions(sug.cardErrors.has(view.id) ? `${view.id}:merge` : null);
+      }
+    }
+
+    async function dismissSuggestion(view) {
+      if (sug.busyId) return;
+      sug.busyId = view.id;
+      sug.busyAction = 'dismiss';
+      sug.busyLabel = 'Dismissing…';
+      sug.cardErrors.delete(view.id);
+      paintSuggestions();
+      try {
+        const d = await jsonPost('/api/hub/profiles/merge-suggestions/dismiss',
+          { a: view.profiles[0].id, b: view.profiles[1].id });
+        sug.items = sug.items.filter((it) => it.id !== view.id);
+        sug.total = Math.max(sug.items.length, sug.total - 1);
+        sug.swapped.delete(view.id);
+        const until = d.dismissal && d.dismissal.expiresAt
+          ? new Date(d.dismissal.expiresAt).toLocaleDateString() : null;
+        sug.notice = `"${view.profiles[0].name}" and "${view.profiles[1].name}" `
+          + `will not be suggested as a merge again for ${sug.ttlDays} days`
+          + `${until ? ` (until ${until})` : ''}.`;
+      } catch (e) {
+        sug.cardErrors.set(view.id,
+          `Dismiss failed: ${e.message} This suggestion may be out of date — refresh to check.`);
+      } finally {
+        sug.busyId = null;
+        sug.busyAction = '';
+        sug.busyLabel = '';
+        paintSuggestions(sug.cardErrors.has(view.id) ? `${view.id}:dismiss` : null);
+      }
+    }
+
+    function paintSuggestions(focusKey) {
+      if (!sug.open) return;
+      const tabs = h('div', { class: 'pf-tabs sug-tabs', role: 'tablist', 'aria-label': 'Suggestion audience' },
+        SUGGESTION_TABS.map(([value, label]) => h('button', {
+          class: `pf-tab${sug.tab === value ? ' on' : ''}`,
+          type: 'button', role: 'tab', 'aria-selected': String(sug.tab === value),
+          disabled: sug.loading || !!sug.busyId,
+          onclick: () => {
+            if (sug.tab === value) return;
+            sug.tab = value;
+            sug.limit = 50;
+            sug.notice = '';
+            loadSuggestions();
+          },
+        }, label)));
+      const parts = [tabs];
+      if (sug.notice) parts.push(h('p', { class: 'note sug-notice', role: 'status' }, sug.notice));
+      if (sug.loading) {
+        parts.push(h('p', { class: 'empty', role: 'status' },
+          'Looking for possible duplicates… with many profiles this can take a few seconds.'));
+      } else if (sug.error) {
+        parts.push(
+          h('p', { class: 'empty', role: 'alert' }, `Merge suggestions unavailable: ${sug.error}`),
+          h('div', { class: 'toolbar' },
+            h('button', { class: 'btn small ghost', type: 'button', onclick: loadSuggestions }, 'Try again')));
+      } else if (sug.loaded) {
+        const tabLabel = SUGGESTION_TABS.find(([v]) => v === sug.tab)[1];
+        parts.push(h('p', { class: 'empty', role: 'status' },
+          sug.total
+            ? `Showing ${num(sug.items.length)} of ${num(sug.total)} `
+              + `suggestion${sug.total === 1 ? '' : 's'}`
+              + `${sug.tab ? ` (${tabLabel})` : ' (all audiences, each card labelled)'}, best matches first. `
+              + 'The score is how strongly the names and accounts match — check both profiles before merging.'
+            : sug.tab === 'general'
+              ? 'No general-audience merge suggestions. General profiles whose names or accounts look alike will appear here.'
+              : sug.tab === 'adult'
+                ? 'No 18+ merge suggestions. 18+ profiles whose names or accounts look alike will appear here.'
+                : sug.tab === 'unknown'
+                  ? 'No merge suggestions involving unclassified profiles.'
+                  : 'No possible duplicates found. Profiles whose names or accounts look alike will appear here.'));
+        parts.push(...sug.items.map(suggestionCard));
+        if (sug.items.length < sug.total) {
+          parts.push(sug.limit < 200
+            ? h('div', { class: 'toolbar' },
+              h('button', {
+                class: 'btn small ghost', type: 'button',
+                onclick: () => { sug.limit = Math.min(200, sug.limit + 50); loadSuggestions(); },
+              }, `Show more (${num(sug.total - sug.items.length)} more)`))
+            : h('p', { class: 'muted small' },
+              `Only the first ${num(sug.items.length)} are shown; merge or dismiss some, then refresh.`));
+        }
+        parts.push(h('div', { class: 'toolbar sug-foot' },
+          h('button', {
+            class: 'btn small ghost', type: 'button', disabled: !!sug.busyId,
+            onclick: loadSuggestions,
+          }, 'Refresh suggestions')));
+      }
+      sugBody.replaceChildren(...parts);
+      if (focusKey) {
+        const btn = sugBody.querySelector(`[data-focus-key="${focusKey}"]`);
+        if (btn) btn.focus();
+      }
+    }
+
     input.addEventListener('input', () => { clearTimeout(timer); timer = setTimeout(fill, 250); });
     aud.addEventListener('change', fill);
     sort.addEventListener('change', paint);
@@ -4204,6 +4415,7 @@
       h('div', { class: 'creator-toolbar' }, input, aud, sort, createBtn),
       createBox,
       mergeBar,
+      sugSection,
       box,
       h('p', { class: 'note' }, 'One profile per creator: linked platform accounts plus the creator names found in downloaded files. Every creator name in a file name belongs to exactly one profile. Merge and split only move names and accounts between profiles; no file is renamed or moved. General and 18+ profiles are kept apart.'),
     ];
