@@ -4121,13 +4121,25 @@
 
   function viewProfiles(params) {
     if (params.get('id')) return viewProfile(params.get('id'));
+    // Search first (3.1 P4): the filter, audience, sort and the Create
+    // button lead; creating is behind its button, the explanation follows
+    // the list. Selection, merge and classify behaviour are unchanged.
     const box = h('div', null, h('p', { class: 'empty' }, 'Loading ...'));
-    const input = h('input', { class: 'field', type: 'search', placeholder: 'Filter by name, alias or handle', value: params.get('q') || '' });
-    const aud = h('select', { class: 'field' },
+    const input = h('input', { class: 'field', type: 'search', placeholder: 'Filter by name, alias or handle', 'aria-label': 'Filter profiles', value: params.get('q') || '' });
+    const aud = h('select', { class: 'field', 'aria-label': 'Audience' },
       h('option', { value: '' }, 'All audiences'), h('option', { value: 'general' }, 'General'), h('option', { value: 'adult' }, '18+'));
+    const sort = h('select', { class: 'field', 'aria-label': 'Sort profiles' },
+      h('option', { value: 'downloaded' }, 'Most downloaded'), h('option', { value: 'name' }, 'Name A-Z'), h('option', { value: 'latest' }, 'Latest first'));
+    const createBox = h('div', { class: 'toolbar', hidden: true }, newProfileForm());
+    const createBtn = h('button', { class: 'btn small ghost', type: 'button', 'aria-expanded': 'false', onclick: () => {
+      createBox.hidden = !createBox.hidden;
+      createBtn.setAttribute('aria-expanded', String(!createBox.hidden));
+      if (!createBox.hidden) createBox.querySelector('input').focus();
+    } }, 'New profile');
     const picked = new Map(); // id -> profile
     const mergeBar = h('div', { class: 'mergebar', hidden: true });
     let timer;
+    let last = null; // last profiles answer, re-sorted without a refetch
 
     function paintMergeBar() {
       const list = [...picked.values()];
@@ -4149,37 +4161,51 @@
       } }, 'Merge');
       mergeBar.replaceChildren(...CR.mergeBarParts({
         count: list.length, mixed, targetSelect: target, mergeButton: go,
-        onClear: () => { picked.clear(); fill(); },
+        onClear: () => { picked.clear(); paint(); },
       }).filter(Boolean));
+    }
+
+    function paint() {
+      if (!last) return;
+      const d = last;
+      const items = d.items.slice();
+      if (sort.value === 'name') items.sort((a, b) => String(a.name).localeCompare(String(b.name)) || a.id - b.id);
+      else if (sort.value === 'latest') items.sort((a, b) => (b.lastAt || 0) - (a.lastAt || 0) || a.id - b.id);
+      else items.sort((a, b) => (b.files || 0) - (a.files || 0) || a.id - b.id);
+      box.replaceChildren(
+        h('p', { class: 'empty' }, `${num(d.total)} profiles${d.total > d.items.length ? `, showing the top ${d.items.length}` : ''}. ${num(d.counts.general)} general, ${num(d.counts.adult)} 18+, ${num(d.counts.linked)} with linked accounts.`),
+        items.length
+          ? h('div', { class: 'scroll-x' }, h('table', null,
+            h('thead', null, h('tr', null, h('th', null, ''), h('th', null, 'Profile'), h('th', null, 'Accounts'), h('th', { class: 'num', title: 'Downloads remembered by the registry, including files deleted since' }, 'Downloaded'), h('th', null, 'Latest'))),
+            h('tbody', null, items.map((p) => CR.creatorRow(CR.fromHubProfile(p), {
+              num, ago,
+              checkbox: h('input', { type: 'checkbox', 'aria-label': `Select ${p.name}`, checked: picked.has(p.id), onchange: (e) => { if (e.target.checked) picked.set(p.id, p); else picked.delete(p.id); paintMergeBar(); } }),
+            })))))
+          : h('p', { class: 'empty' }, input.value.trim() || aud.value ? 'No profile matches. Clear the filter to see every profile.' : 'No profiles yet. Create one with New profile, or download something and its creator appears here.'));
+      paintMergeBar();
     }
 
     const fill = async () => {
       try {
-        const d = await api(`/api/hub/profiles?limit=300&audience=${aud.value}&q=${encodeURIComponent(input.value)}`);
-        box.replaceChildren(
-          h('p', { class: 'empty' }, `${num(d.total)} profiles${d.total > d.items.length ? `, showing the top ${d.items.length}` : ''}. ${num(d.counts.general)} general, ${num(d.counts.adult)} 18+, ${num(d.counts.linked)} with linked accounts.`),
-          h('div', { class: 'scroll-x' }, h('table', null,
-            h('thead', null, h('tr', null, h('th', null, ''), h('th', null, 'Profile'), h('th', null, 'Accounts'), h('th', { class: 'num' }, 'Aliases'), h('th', { class: 'num', title: 'Downloads remembered by the registry, including files deleted since' }, 'Downloaded'), h('th', null, 'Latest'))),
-            h('tbody', null, d.items.map((p) => CR.creatorRow(CR.fromHubProfile(p), {
-              num, ago,
-              checkbox: h('input', { type: 'checkbox', 'aria-label': `Select ${p.name}`, checked: picked.has(p.id), onchange: (e) => { if (e.target.checked) picked.set(p.id, p); else picked.delete(p.id); paintMergeBar(); } }),
-            }))))));
-        paintMergeBar();
+        last = await api(`/api/hub/profiles?limit=300&audience=${aud.value}&q=${encodeURIComponent(input.value)}`);
+        paint();
       } catch (e) {
-        box.replaceChildren(h('p', { class: 'empty' }, e.message));
+        // Unavailable is said plainly, never as an empty/zero list.
+        last = null;
+        box.replaceChildren(h('p', { class: 'empty' }, `Profiles unavailable: ${e.message}`));
       }
     };
     input.addEventListener('input', () => { clearTimeout(timer); timer = setTimeout(fill, 250); });
     aud.addEventListener('change', fill);
+    sort.addEventListener('change', paint);
     fill();
     return [
       h('h1', null, 'Profiles'),
-      h('p', { class: 'lead' }, 'One profile per creator: linked platform accounts plus the creator names found in downloaded files.'),
-      h('p', { class: 'note' }, 'Every creator name in a file name belongs to exactly one profile. Merge and split only move names and accounts between profiles; no file is renamed or moved. General and 18+ profiles are kept apart.'),
-      h('div', { class: 'toolbar', style: 'margin-top:14px' }, input, aud),
-      h('div', { class: 'toolbar' }, newProfileForm()),
+      h('div', { class: 'creator-toolbar' }, input, aud, sort, createBtn),
+      createBox,
       mergeBar,
       box,
+      h('p', { class: 'note' }, 'One profile per creator: linked platform accounts plus the creator names found in downloaded files. Every creator name in a file name belongs to exactly one profile. Merge and split only move names and accounts between profiles; no file is renamed or moved. General and 18+ profiles are kept apart.'),
     ];
   }
 
@@ -4316,6 +4342,7 @@
     const src = first ? thumbSrc(first.thumbnail) : null;
     return CR.creatorHeader(CR.fromHubProfile(p), {
       num,
+      accounts: true,
       avatarImgSrc: src,
       onAvatarError: dropBrokenImg,
       stats: [

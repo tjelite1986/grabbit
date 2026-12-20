@@ -313,9 +313,12 @@ test('3.0.3: @mentions link only to the creators the post names, and a creator h
 
 test('3.0.3: every row of the Creators list has a copy-username button beside its link', () => {
   assert.match(js, /copy: 'M9 9h11v11H9zM5 15H4V4h11v1'/);
-  // The button is a sibling of the row's link (a button inside a link would also open the profile).
-  assert.match(js, /h\('div', \{ class: 'sg-creator-item' \},\s*h\('a', \{ class: 'sg-creator'/);
-  assert.match(js, /copyHandleButton\(c\.handle\)\), \{ emptyText: 'No general creators yet\.' \}/);
+  // 3.1 P4: the row is the shared creator card; the button is its trailing
+  // control, still outside the name link (a button inside a link would also
+  // open the profile).
+  assert.match(js, /CR\.creatorCard\(vm, \{/);
+  assert.match(js, /trailing: copyHandleButton\(c\.handle\),/);
+  assert.match(js, /emptyText: q \?/);
   // The bare handle is copied, without @.
   assert.match(js, /await navigator\.clipboard\.writeText\(handle\);/);
   assert.match(css, /\.sg-creator-copy \{/);

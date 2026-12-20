@@ -23,7 +23,7 @@
 // v24: push notifications land in the Hub (3.1 P3b), not the classic view.
 // v25: advanced download sheet + remaining Classic functions (3.1 P3c).
 // v26: share target, PWA shortcuts, privacy mode, music library (3.1 P3d).
-const CACHE = 'grabbit-v26';
+const CACHE = 'grabbit-v27';
 const SHELL = [
   '/',
   '/share',

@@ -59,6 +59,9 @@
     // The player's icons: Lucide, shared with the other native modules
     // (public/hub/shared/icons.js).
     const lu = window.GrabbitShared.lucide;
+    // Shared creator components/adapters (3.1 P4): rendering only; routes,
+    // feeds, follow state and player routing stay this module's.
+    const CR = window.GrabbitShared.creators;
 
     // --- Addresses ---------------------------------------------------------
     const BASE = '#/tikshortis';
@@ -1134,23 +1137,38 @@
     function viewProfiles(r) {
       const gen = generation;
       const q = h('input', { type: 'search', placeholder: 'Find a creator', 'aria-label': 'Find a creator', value: r.params.get('q') || '' });
+      const sort = h('select', { class: 'field', 'aria-label': 'Sort creators' },
+        h('option', { value: 'clips' }, 'Most clips in TikShortis'), h('option', { value: 'name' }, 'Name A-Z'));
       const listEl = h('div', { class: 'tik-creators' }, h('p', { class: 'muted' }, 'Loading ...'));
-      let all = [];
+      let all = null; // null until loaded: unavailable is never a fake zero
       const paint = () => {
+        if (!all) return;
         const term = q.value.trim().toLowerCase();
         const hits = all.filter((c) => !term || String(c.name).toLowerCase().includes(term) || handleOf(c.name).includes(handleOf(term)));
-        fill(listEl, ...hits.slice(0, 400).map(creatorCard), hits.length ? null : h('p', { class: 'muted' }, all.length ? 'No creator matches.' : 'No creators yet.'));
+        if (sort.value === 'name') hits.sort((a, b) => String(a.name).localeCompare(String(b.name)) || a.id - b.id);
+        else hits.sort((a, b) => (b.clip_count || 0) - (a.clip_count || 0) || a.id - b.id);
+        fill(listEl, ...hits.slice(0, 400).map(creatorCard), hits.length ? null : h('p', { class: 'muted' }, all.length ? 'No creator matches. Clear the search to see every creator.' : 'No creators yet.'));
       };
       q.addEventListener('input', paint);
-      call('shorts/creators').then((d) => { if (!live(gen)) return; all = d.creators || []; paint(); }).catch((e) => { if (live(gen)) fill(listEl, h('p', { class: 'err' }, e.message)); });
-      return [pageHead('Profiles'), h('div', { class: 'tik-controls' }, q), listEl];
+      sort.addEventListener('change', paint);
+      call('shorts/creators').then((d) => { if (!live(gen)) return; all = d.creators || []; paint(); }).catch((e) => { if (live(gen)) fill(listEl, h('p', { class: 'err' }, `Creators unavailable: ${e.message}`)); });
+      return [pageHead('Profiles'), h('div', { class: 'creator-toolbar' }, q, sort), listEl];
     }
+    // One directory card through the shared tile component: the cover tile
+    // opens the profile, the name opens the person page, as before.
     function creatorCard(c) {
-      return h('div', { class: 'tik-creator' },
-        h('a', { class: 'tik-tile', href: link(`profile/${c.id}`), 'aria-label': `Profile ${c.name}` },
-          c.cover_id ? h('img', { src: coverOf(c.cover_id, 'c2'), alt: '', loading: 'lazy', 'data-media-bg': '1', onerror: (e) => e.currentTarget.remove() }) : null),
-        h('a', { class: 'tik-creator-name', href: link(`person/${enc(handleOf(c.name))}`) }, `@${c.name}`),
-        h('small', { class: 'muted' }, `${num(c.clip_count)} clips`));
+      const vm = CR.fromTikCreator(c, {
+        href: link(`person/${enc(handleOf(c.name))}`),
+        coverUrl: c.cover_id ? coverOf(c.cover_id, 'c2') : null,
+      });
+      return CR.creatorTileCard(vm, {
+        num,
+        className: 'tik-creator',
+        tileHref: link(`profile/${c.id}`),
+        tileLabel: `Profile ${c.name}`,
+        nameText: `@${c.name}`,
+        coverNode: c.cover_id ? h('img', { src: coverOf(c.cover_id, 'c2'), alt: '', loading: 'lazy', 'data-media-bg': '1', onerror: (e) => e.currentTarget.remove() }) : null,
+      });
     }
 
     const LINK_KINDS = { tiktok: 'TikTok', instagram: 'Instagram', youtube: 'YouTube', facebook: 'Facebook', other: 'Link' };
@@ -1159,20 +1177,27 @@
       const id = intOf(r.sub[1]);
       if (!id) return [pageHead('Profile'), empty('No such profile.')];
       if (r.sub[2] === 'candidates') return viewCandidates(r, id);
-      const head = h('div', { class: 'tik-profile' }, h('p', { class: 'muted' }, 'Loading ...'));
+      const head = h('div', null, h('p', { class: 'muted' }, 'Loading ...'));
       const lq = lengthQuery(r);
       call(`shorts/profiles/${id}`).then((d) => {
         if (!live(gen)) return;
         const p = d.profile;
-        fill(head, 
-          avatar(p.name, p.avatar_key ? p.id : null, p.avatar_checked_at, 88),
-          h('div', { class: 'tik-profile-main' },
-            h('h1', null, `@${p.name}`),
-            h('div', { class: 'tik-stats' }, h('span', null, h('b', null, num(p.clip_count)), ' clips'), h('span', null, h('b', null, num(p.like_count)), ' likes')),
+        const vm = CR.fromTikCreator(p, { avatarUrl: p.avatar_key ? avatarOf(p.id, p.avatar_checked_at) : null });
+        fill(head, CR.creatorHeader(vm, {
+          num,
+          nameText: `@${p.name}`,
+          avatarImgSrc: vm.avatarUrl,
+          onAvatarError: (e) => e.currentTarget.remove(),
+          stats: [
+            { value: p.clip_count, label: 'clips in TikShortis' },
+            { value: p.like_count, label: 'likes in TikShortis' },
+          ],
+          extra: h('div', null,
             linksRow(id, d.links || []),
             h('div', { class: 'tik-row-btns' },
               h('a', { class: 'btn small ghost', href: link(`person/${enc(p.handle || handleOf(p.name))}`) }, 'All handles of this person'),
-              isAdmin() ? h('a', { class: 'btn small ghost', href: link(`profile/${id}/candidates`) }, 'Source videos') : null)));
+              isAdmin() ? h('a', { class: 'btn small ghost', href: link(`profile/${id}/candidates`) }, 'Source videos') : null)),
+        }));
       }).catch((e) => {
         if (live(gen)) fill(head, h('p', { class: 'err' }, e.status === 404 ? 'This profile is not in TikShortis.' : e.message));
       });
@@ -1259,12 +1284,22 @@
       const gen = generation;
       const handle = handleOf(r.sub[1]);
       if (!handle) return [pageHead('Person'), empty('No such person.')];
-      const also = h('p', { class: 'muted' });
+      // Linked profiles as shared creator rows (3.1 P4). Members arrive as
+      // handles only, so the rows carry no invented counts; each still opens
+      // that handle's person page, and identityKey stays display-only (no
+      // cross-app navigation is built from it).
+      const also = h('div', null);
       call(`shorts/people/${enc(handle)}`).then((d) => {
         if (!live(gen)) return;
         const m = (d.person && d.person.members) || [];
-        fill(also, m.length ? ['also ', ...m.flatMap((x, i) => [i ? ', ' : '', h('a', { href: link(`person/${enc(x)}`) }, `@${x}`)])] : '');
-      }).catch((e) => { if (live(gen)) fill(also, e.status === 404 ? 'Nobody uses this handle.' : ''); });
+        fill(also, ...(m.length
+          ? [h('h2', { class: 'section' }, 'Linked profiles'),
+            h('div', { class: 'creator-rows' }, m.map((x) => {
+              const vm = CR.fromTikCreator({ name: x }, { href: link(`person/${enc(x)}`) });
+              return CR.creatorCard(vm, { num, subline: vm.accounts[0] ? vm.accounts[0].identityKey : null, hideCounts: true });
+            }))]
+          : []));
+      }).catch((e) => { if (live(gen)) fill(also, e.status === 404 ? h('p', { class: 'muted' }, 'Nobody uses this handle.') : h('p', { class: 'err' }, `Linked profiles unavailable: ${e.message}`)); });
       const lq = lengthQuery(r);
       return [pageHead(`@${handle}`), also, grid({
         key: gridKey(r),

@@ -96,6 +96,10 @@
       }
     };
 
+    // Shared creator components/adapters (3.1 P4): rendering only; lane,
+    // classification and follow behaviour stay this module's.
+    const CR = window.GrabbitShared.creators;
+
     // --- Module state ----------------------------------------------------------
     const S = {
       session: undefined, // { linked, user } once loaded
@@ -1659,7 +1663,7 @@
       call(`search?q=${enc(q)}`).then((d) => {
         if (!live(gen)) return;
         fill(top,
-          (d.creators || []).length ? h('div', { class: 'sg-creator-row' }, d.creators.map((c) => h('a', { class: 'sg-creator-chip', href: link(`creator/${enc(c.handle)}`) }, avatar(c.avatar, c.display_name || c.handle, null, 28), h('span', null, c.handle)))) : null,
+          (d.creators || []).length ? h('div', { class: 'sg-creator-row' }, d.creators.map((c) => { const vm = CR.fromSocialCreator(c); return h('a', { class: 'sg-creator-chip', href: vm.href }, avatar(c.avatar, vm.name, null, 28), h('span', null, vm.handle)); })) : null,
           (d.tags || []).length ? h('div', { class: 'sg-chips' }, d.tags.map((t) => h('a', { class: 'sg-chip', href: link(`tag/${enc(t.tag)}`) }, `#${t.tag}`))) : null);
       }).catch((e) => { if (live(gen)) fill(top, h('p', { class: 'muted' }, e.message)); });
       const grid = tileGrid();
@@ -1686,18 +1690,45 @@
       const box = h('div', { class: 'sg-creators' });
       const input = h('input', { type: 'search', value: q, placeholder: 'Find a creator', 'aria-label': 'Find a creator' });
       const form = h('form', { class: 'sg-inline', onsubmit: (e) => { e.preventDefault(); location.hash = link('creators', { q: input.value.trim() }); } }, input, h('button', { type: 'submit', class: 'btn small ghost' }, 'Find'));
+      // The list is server-paged, so sorting can only order what has loaded;
+      // the label says so instead of pretending to sort the whole directory.
+      const sort = h('select', { class: 'field', 'aria-label': 'Sort loaded creators' },
+        h('option', { value: 'posts' }, 'Most posts in Social & Photos (loaded)'), h('option', { value: 'name' }, 'Name A-Z (loaded)'));
+      let sorting = false;
+      const resort = () => {
+        if (sorting) return;
+        sorting = true;
+        const rows = [...box.children];
+        rows.sort((a, b) => sort.value === 'name'
+          ? String(a.dataset.name || '').localeCompare(String(b.dataset.name || ''))
+          : (Number(b.dataset.posts) || 0) - (Number(a.dataset.posts) || 0)
+            || String(a.dataset.name || '').localeCompare(String(b.dataset.name || '')));
+        // Only touch the DOM when the order actually changes: replacing the
+        // children would retrigger the observer and loop.
+        if (rows.some((row, i) => box.children[i] !== row)) box.replaceChildren(...rows);
+        sorting = false;
+      };
+      sort.addEventListener('change', resort);
+      const mo = new MutationObserver(() => resort());
+      mo.observe(box, { childList: true });
+      onLeave(() => mo.disconnect());
       return [
         pageHead('Creators'),
-        form,
+        h('div', { class: 'creator-toolbar' }, form, sort),
         pager(box, async (cur) => {
           const d = await call(`creators?${new URLSearchParams(Object.entries({ q, offset: cur || '' }).filter(([, v]) => v))}`);
           return { items: d.items || [], next: d.next };
-        }, (c) => h('div', { class: 'sg-creator-item' },
-          h('a', { class: 'sg-creator', href: link(`creator/${enc(c.handle)}`) },
-            avatar(c.avatar, c.display_name || c.handle, null, 48),
-            h('span', { class: 'sg-creator-name' }, h('b', null, c.display_name || c.handle), h('span', { class: 'muted small' }, `@${c.handle}`)),
-            h('span', { class: 'muted small' }, plural(c.post_count, 'post', 'posts'))),
-          copyHandleButton(c.handle)), { emptyText: 'No general creators yet.' }),
+        }, (c) => {
+          const vm = CR.fromSocialCreator(c, { avatarUrl: avatarUrl(c.avatar, null) });
+          const posts = vm.counts.find((x) => x.key === 'social-posts');
+          return h('div', { class: 'sg-creator-item', 'data-name': vm.name, 'data-posts': posts ? posts.value : '' },
+            CR.creatorCard(vm, {
+              num,
+              avatarNode: avatar(c.avatar, vm.name, null, 48),
+              subline: `@${vm.handle}`,
+              trailing: copyHandleButton(c.handle),
+            }));
+        }, { emptyText: q ? `No creator matches "${q}". Clear the search to see every creator.` : 'No general creators yet.' }),
       ];
     }
 
@@ -1738,7 +1769,7 @@
       const handle = String(r.sub[1] || '').toLowerCase();
       const lane = r.params.get('lane') === 'review' ? 'review' : null;
       if (!/^[a-z0-9._~-]{1,100}$/.test(handle)) return [pageHead('Creator'), empty('No such creator.')];
-      const head = h('div', { class: 'sg-profile' }, h('p', { class: 'muted' }, 'Loading ...'));
+      const head = h('div', null, h('p', { class: 'muted' }, 'Loading ...'));
       // The tabs and the list wait for the profile: which tab opens first
       // depends on its counts, and a profile that does not open lists nothing.
       const body = h('div', { class: 'sg-creator-body' });
@@ -1774,17 +1805,20 @@
             follow.classList.toggle('ghost', !!d.following);
           } catch (e) { fail(e); } finally { follow.disabled = false; }
         });
-        fill(head,
-          avatar(c.avatar, c.display_name || c.handle, lane, 88),
-          h('div', { class: 'sg-profile-text' },
-            h('h1', null, c.display_name || c.handle),
-            h('p', { class: 'muted' }, c.limited
-              ? `@${c.handle}`
-              : `@${c.handle} · ${plural(c.post_count, 'post', 'posts')} · ${plural(c.follower_count, 'follower', 'followers')}`),
+        const vm = CR.fromSocialCreator(c, { lane, avatarUrl: avatarUrl(c.avatar, lane) });
+        fill(head, CR.creatorHeader(vm, {
+          num,
+          avatarImgSrc: vm.avatarUrl,
+          onAvatarError: (e) => e.currentTarget.remove(),
+          subline: `@${vm.handle}`,
+          // A limited creator shows no counts (as before); otherwise the
+          // labelled Social & Photos counts, never a mentioned-in number.
+          stats: c.limited ? [] : vm.counts.map((x) => ({ value: x.value, label: x.label.replace(' in Social & Photos', '').toLowerCase() + ' in Social & Photos' })),
+          extra: h('div', null,
             c.limited ? h('p', { class: 'muted small sg-limited' }, 'Known only from mentions in other posts. Not classified yet.') : null,
-            c.bio ? h('p', { class: 'sg-bio' }, c.bio) : null,
             h('div', { class: 'sg-inline' }, follow,
-              lane === 'review' && canClassify() ? classifyCreatorButtons([c.handle], () => { location.hash = link('review'); }) : null)));
+              lane === 'review' && canClassify() ? classifyCreatorButtons([c.handle], () => { location.hash = link('review'); }) : null)),
+        }));
       }).catch((e) => { if (live(gen)) fill(head, empty(e.status === 404 ? 'This creator is not in Social & Photos.' : e.message)); });
       return [lane === 'review' ? reviewBanner() : null, head, body];
     }
@@ -1983,11 +2017,18 @@
           });
           // A new page of rows arrives unchosen: "all" turns partial once it is in the list.
           queueMicrotask(sync);
+          const vm = CR.fromSocialCreator(c, { lane: 'review', avatarUrl: avatarUrl(c.avatar, 'review') });
           return h('div', { class: 'sg-review-item', 'data-handle': c.handle },
-            h('label', { class: 'sg-review-who' }, pick, avatar(c.avatar, c.display_name || c.handle, 'review', 40),
-              h('span', { class: 'sg-review-name' }, h('b', null, c.handle), h('span', { class: 'muted small' }, plural(c.post_count, 'post', 'posts')))),
+            h('label', { class: 'sg-review-who' }, CR.creatorCard(vm, {
+              num,
+              leading: pick,
+              avatarNode: avatar(c.avatar, vm.name, 'review', 40),
+              noLink: true,
+              subline: plural(c.post_count, 'post', 'posts') + ' in Social & Photos',
+              hideCounts: true,
+            })),
             h('div', { class: 'sg-review-samples' }, (c.samples || []).map((t) => tile(t, 'review'))),
-            h('a', { class: 'btn small ghost', href: link(`creator/${enc(c.handle)}`, { lane: 'review' }) }, 'All posts'));
+            h('a', { class: 'btn small ghost', href: vm.href }, 'All posts'));
         }, { emptyText: 'No unclassified creators left.' }),
       ];
     }

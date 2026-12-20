@@ -1,10 +1,37 @@
-/* Grabbit 3.1 P1: shared creator components (public/hub/shared/creators.js).
-   Only the new card/suggestion shells live here; the avatar disc, chips and
-   profile-header classes Hub Profiles already uses stay in hub.css so the
-   P1 extraction changes no existing layout. */
-.creator-card { display: flex; gap: 12px; align-items: center; padding: 12px 14px; border: 1px solid var(--line, #2f2950); border-radius: var(--radius, 12px); background: var(--panel, #141126); }
-.creator-card-main { min-width: 0; }
-.creator-card-name { font-weight: 600; }
+/* Grabbit 3.1 shared creator components (public/hub/shared/creators.js).
+   P1: card/suggestion shells. P4: the same card/tile/header shapes are used
+   by Profiles, TikShortis and Social & Photos, so their layout lives here;
+   module CSS keeps only module-specific pieces (cover tiles, samples). */
+.creator-card { display: flex; gap: 12px; align-items: center; padding: 12px 14px; border: 1px solid var(--line, #2f2950); border-radius: var(--radius, 12px); background: var(--panel, #141126); min-width: 0; }
+.creator-card-main { min-width: 0; flex: 1; }
+.creator-card-name { font-weight: 600; overflow-wrap: anywhere; }
+.creator-card-sub { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .creator-card-accounts { display: flex; gap: 6px; flex-wrap: wrap; margin: 6px 0; }
 .creator-suggestion { padding: 12px 14px; border: 1px solid var(--line, #2f2950); border-radius: var(--radius, 12px); background: var(--panel, #141126); margin-bottom: 10px; }
 .creator-suggestion-pair { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+/* Directory tile card: cover tile, name, labelled counts. */
+.creator-tile-card { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.creator-tile { display: grid; place-items: center; aspect-ratio: 3 / 4; margin-bottom: 4px; border-radius: var(--radius, 12px); overflow: hidden; background: var(--panel-2, #1d1836); position: relative; text-decoration: none; }
+.creator-tile img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+.creator-tile-name { font-weight: 600; text-decoration: none; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-height: 24px; }
+.creator-tile-name:hover { color: var(--accent-2, inherit); }
+/* Creator list toolbar (search first, sort + actions beside it) and the
+   linked-profiles row list on a person page. */
+.creator-toolbar { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; margin: 14px 0; }
+.creator-toolbar > input[type="search"] { flex: 1 1 220px; min-width: 0; }
+.creator-rows { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 8px; margin: 0 0 14px; }
+@media (max-width: 600px) { .creator-rows { grid-template-columns: 1fr; } }
+/* P4 fix for the pre-existing header avatar-disc offset (flagged in P1):
+   .avatar.big in hub.css loads after .pf-avatar .avatar at equal
+   specificity, so the 56px disc sat in the corner of the 96px circle.
+   The disc fills the header circle; a picture lays over it. */
+.pf-avatar .avatar.big { width: 100%; height: 100%; font-size: 36px; }
+@media (max-width: 600px) { .pf-avatar .avatar.big { font-size: 28px; } }
+.pf-sub { margin: 0 0 8px; overflow-wrap: anywhere; }
+/* Module placements of the shared card (kept here so module CSS stays
+   module-prefixed): Social copy-button room, search form in the toolbar,
+   and the borderless card inside a Review-lane pick row. */
+.sg-creator-item .creator-card { padding-right: 56px; height: 100%; box-sizing: border-box; }
+.creator-toolbar .sg-inline { margin: 0; flex: 1 1 220px; }
+.creator-toolbar .sg-inline input[type="search"] { flex: 1 1 160px; min-width: 0; }
+.sg-review-who .creator-card { flex: 1; min-width: 0; padding: 0; border: 0; background: transparent; }

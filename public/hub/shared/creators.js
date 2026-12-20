@@ -29,8 +29,13 @@
 //   from the profile media endpoint, not this adapter.
 // - adshortis 'clips': the upstream creator count (clips in Adshortis as
 //   upstream counts them), not downloads and not Grabbit library files.
-// - tik/social adapters (P4) must label gateway posts/clips and followers
-//   as their own keys, never as 'downloaded'.
+// - tikshortis 'tik-clips'/'tik-likes': clips/likes as TikShortis counts
+//   them in the general channel, never Grabbit downloads.
+// - social 'social-posts'/'social-followers': posts/followers as Social &
+//   Photos counts them. A mentioned-in count is never carried: upstream it
+//   may include posts Grabbit hides, so it is not a displayable number.
+// A count the source did not report (or reported negative/non-finite) is
+// omitted, never shown as a fake zero; a reported zero is kept.
 //
 // Cross-app identity: account.identityKey is the stable display-only key
 // 'platform:handle' with both parts normalised (lowercase, leading @ and
@@ -95,6 +100,19 @@
     return { name: String(alias.name || ''), files: Number(alias.files) || 0, lastAt: alias.lastAt || null };
   }
 
+  // Only the three known audiences exist. Anything else the source sent is
+  // 'unknown' (unclassified), never softened to 'general' (P1 review MINOR).
+  const normaliseAudience = (a) => (a === 'adult' || a === 'general' ? a : 'unknown');
+  // A labelled count, or null when the source did not report a usable one.
+  const labelledCount = (key, label, value, title) => (Number.isFinite(value) && value >= 0
+    ? { key, label, value, title: title || null } : null);
+  const countsOf = (...list) => list.filter(Boolean);
+  // Same-origin gateway picture paths only (the calling module builds them
+  // from numeric ids; a foreign/absolute/protocol-relative URL is dropped).
+  // This shared file names no module's API (isolation S5).
+  const gatewayUrl = (u) => (typeof u === 'string' && /^\/[A-Za-z0-9._~%/-]+(\?[A-Za-z0-9._~%&=/:+-]*)?$/.test(u)
+    && !u.startsWith('//') && !u.includes('..') ? u : null);
+
   // Adapter: one Hub Profiles list/detail record -> creator view-model.
   // Behaviour-preserving: every field the Profiles pages show today is
   // carried through; nothing is inferred about audience or identity.
@@ -112,8 +130,8 @@
       avatarUrl: null,
       coverUrl: null,
       href: `#/profiles?id=${profile.id}`,
-      audience: profile.audience || 'unknown',
-      status: profile.status || profile.audience || 'unknown',
+      audience: normaliseAudience(profile.audience),
+      status: normaliseAudience(profile.status || profile.audience),
       counts: [
         { key: 'downloaded', label: 'Downloaded', value: files, title: 'Downloads remembered by the registry, including files deleted since' },
         { key: 'aliases', label: 'Aliases', value: aliases.length, title: null },
@@ -141,8 +159,6 @@
   function fromAdsCreator(c) {
     const creator = c || {};
     const id = Number.isSafeInteger(creator.id) && creator.id > 0 ? creator.id : null;
-    const gatewayUrl = (u) => (typeof u === 'string' && /^\/[A-Za-z0-9._~/-]+$/.test(u)
-      && !u.startsWith('//') && !u.includes('..') ? u : null);
     const aliases = (Array.isArray(creator.aliases) ? creator.aliases : []).map(normaliseAlias);
     return {
       key: `adshortis-creator:${id}`,
@@ -155,9 +171,9 @@
       href: id ? `#/adshortis/creator/${id}` : null,
       audience: 'adult',
       status: 'adult',
-      counts: Number.isSafeInteger(creator.count)
-        ? [{ key: 'clips', label: 'Clips in Adshortis', value: creator.count, title: 'Clips as Adshortis counts them, not Grabbit downloads' }]
-        : [],
+      counts: countsOf(labelledCount('clips', 'Clips in Adshortis',
+        Number.isSafeInteger(creator.count) ? creator.count : NaN,
+        'Clips as Adshortis counts them, not Grabbit downloads')),
       aliases,
       accounts: [],
       sites: [],
@@ -174,12 +190,97 @@
     };
   }
 
+
+  // Adapter: one TikShortis creator/profile/person-member record -> creator
+  // view-model (3.1 P4). The gateway serves the general channel only, so an
+  // absent audience is 'general' by that gating; an audience the record does
+  // report is carried exactly (adult stays adult, anything unrecognised is
+  // 'unknown', never general). The caller passes the already-built same-origin
+  // avatar/cover paths and may override href (directory cards open the
+  // profile, name links and person members open the person page); routes,
+  // feeds and player routing stay the caller's. following is true/false only
+  // when the record reports it, otherwise null. The tiktok account entry is
+  // display-only identity (identityKey); no cross-app navigation is built.
+  function fromTikCreator(c, opts = {}) {
+    const creator = c || {};
+    const id = Number.isSafeInteger(creator.id) && creator.id > 0 ? creator.id : null;
+    const handle = String(creator.handle || creator.name || '').toLowerCase()
+      .replace(/[^a-z0-9._]/g, '').replace(/^[._]+|[._]+$/g, '') || null;
+    const audience = creator.audience === undefined ? 'general' : normaliseAudience(creator.audience);
+    return {
+      key: `tikshortis-creator:${id || handle || ''}`,
+      source: 'tikshortis',
+      id,
+      name: String(creator.name || handle || ''),
+      handle,
+      avatarUrl: gatewayUrl(opts.avatarUrl),
+      coverUrl: gatewayUrl(opts.coverUrl),
+      href: opts.href || (id ? `#/tikshortis/profile/${id}` : handle ? `#/tikshortis/person/${handle}` : null),
+      audience,
+      status: audience,
+      counts: countsOf(
+        labelledCount('tik-clips', 'Clips in TikShortis', creator.clip_count, 'Clips as TikShortis counts them, not Grabbit downloads'),
+        labelledCount('tik-likes', 'Likes in TikShortis', creator.like_count, null)),
+      aliases: [],
+      accounts: handle ? [normaliseAccount({ platform: 'tiktok', handle, url: creator.url || null })] : [],
+      sites: [],
+      following: typeof creator.following === 'boolean' ? creator.following : null,
+      limited: false,
+      note: null,
+      files: 0,
+      lastAt: null,
+    };
+  }
+
+  // Adapter: one Social & Photos creator record -> creator view-model
+  // (3.1 P4). The general lane is general by gateway gating; the Review lane
+  // (opts.lane === 'review') and limited mention-only creators are
+  // 'unknown' (unclassified), never general, and an audience the record
+  // reports is carried exactly. mentioned_count is deliberately not carried
+  // (see header). following is true/false only on the detail record that
+  // reports it; list rows report none, so null. The caller passes the
+  // already-built same-origin avatar path. The social account entry is
+  // display-only identity; no cross-app navigation is built.
+  function fromSocialCreator(c, opts = {}) {
+    const creator = c || {};
+    const rawHandle = String(creator.handle || '').toLowerCase();
+    const handle = /^[a-z0-9._~-]{1,100}$/.test(rawHandle) ? rawHandle : null;
+    const audience = opts.lane === 'review' || creator.limited
+      ? 'unknown'
+      : creator.audience === undefined ? 'general' : normaliseAudience(creator.audience);
+    return {
+      key: `social-creator:${handle || ''}`,
+      source: 'social',
+      id: handle,
+      name: String(creator.display_name || handle || ''),
+      handle,
+      avatarUrl: gatewayUrl(opts.avatarUrl),
+      coverUrl: null,
+      href: handle ? `#/social/creator/${handle}${opts.lane === 'review' ? '?lane=review' : ''}` : null,
+      audience,
+      status: audience,
+      counts: countsOf(
+        labelledCount('social-posts', 'Posts in Social & Photos', creator.post_count, 'Posts as Social & Photos counts them, not Grabbit downloads'),
+        labelledCount('social-followers', 'Followers in Social & Photos', creator.follower_count, null)),
+      aliases: [],
+      accounts: handle ? [normaliseAccount({ platform: 'social', handle, url: creator.url || null })] : [],
+      sites: [],
+      following: typeof creator.following === 'boolean' ? creator.following : null,
+      limited: !!creator.limited,
+      note: creator.bio ? String(creator.bio) : null,
+      files: 0,
+      lastAt: null,
+    };
+  }
+
   // 'general', 'adult' or 'unknown' (not classified by hand yet). Rendering
   // only: the caller decides whether a general badge is shown at all.
   function audienceBadge(a, opts = {}) {
-    if (opts.hideGeneral && a === 'general') return null;
-    return el('span', { class: `chip ${a === 'adult' ? 'adult' : a === 'unknown' ? 'unclassified' : ''}` },
-      a === 'adult' ? '18+' : a === 'unknown' ? 'unclassified' : 'general');
+    // An unrecognised status renders as unclassified, never as general.
+    const aud = normaliseAudience(a);
+    if (opts.hideGeneral && aud === 'general') return null;
+    return el('span', { class: `chip ${aud === 'adult' ? 'adult' : aud === 'unknown' ? 'unclassified' : ''}` },
+      aud === 'adult' ? '18+' : aud === 'unknown' ? 'unclassified' : 'general');
   }
 
   // No picture is stored for a Hub profile, so show a round badge: the first
@@ -209,7 +310,8 @@
   };
 
   // One Hub Profiles table row. The checkbox and the number/date formatters
-  // belong to the caller; layout, classes and text match the pre-P1 row.
+  // belong to the caller. P4 dropped the Aliases column (aliases stay on the
+  // profile page); the count remains in the view-model.
   function creatorRow(vm, opts = {}) {
     const num = opts.num || ((n) => String(Number(n) || 0));
     const ago = opts.ago || (() => '');
@@ -218,22 +320,44 @@
       el('td', null, el('span', { class: 'who' }, avatarDisc(vm), el('a', { href: vm.href }, vm.name)), ' ',
         audienceBadge(vm.status, { hideGeneral: true })),
       el('td', null, vm.accounts.length ? accountChips(vm) : el('span', { class: 'muted' }, vm.sites.join(', '))),
-      el('td', { class: 'num' }, num(countOf(vm, 'aliases'))),
       el('td', { class: 'num' }, num(countOf(vm, 'downloaded'))),
       el('td', null, ago(vm.lastAt)));
   }
 
-  // Generic creator card for directory pages (P4/P5 adoption). Not used by
-  // Hub Profiles in P1, whose table row above keeps today's layout.
+  // Generic creator card for directory pages (P4/P5 adoption). The caller may
+  // supply its own avatar node (a gateway picture over initials), a subline
+  // (handle/counts in its own words), a trailing control (copy, follow) and
+  // a leading control (a review checkbox); without them the card is the
+  // avatar disc, name, badge, account chips and labelled counts. opts.noLink
+  // renders the name as text where the row itself is a pick target.
   function creatorCard(vm, opts = {}) {
     const num = opts.num || ((n) => String(Number(n) || 0));
-    return el('div', { class: 'creator-card' },
-      avatarDisc(vm, { big: true }),
+    const counts = (vm.counts || []).map((c) => `${num(c.value)} ${c.label.toLowerCase()}`).join(' · ');
+    return el('div', { class: `creator-card${opts.className ? ` ${opts.className}` : ''}` },
+      opts.leading || null,
+      opts.avatarNode || avatarDisc(vm, { big: true }),
       el('div', { class: 'creator-card-main' },
-        el('a', { class: 'creator-card-name', href: vm.href }, vm.name),
+        opts.noLink || !vm.href
+          ? el('span', { class: 'creator-card-name' }, vm.name)
+          : el('a', { class: 'creator-card-name', href: vm.href }, vm.name),
         ' ', audienceBadge(vm.status, { hideGeneral: true }),
-        vm.accounts.length ? el('div', { class: 'creator-card-accounts' }, accountChips(vm, { link: opts.linkAccounts })) : null,
-        el('div', { class: 'muted small' }, (vm.counts || []).map((c) => `${num(c.value)} ${c.label.toLowerCase()}`).join(' · '))));
+        opts.subline ? el('div', { class: 'muted small creator-card-sub' }, opts.subline) : null,
+        !opts.subline && vm.accounts.length ? el('div', { class: 'creator-card-accounts' }, accountChips(vm, { link: opts.linkAccounts })) : null,
+        counts && !opts.hideCounts ? el('div', { class: 'muted small' }, counts) : null),
+      opts.trailing || null);
+  }
+
+  // Directory tile card (TikShortis creators): a cover tile opening the
+  // profile, the name opening the person page, labelled counts below. Cover
+  // and name addresses are the caller's existing routes, passed in.
+  function creatorTileCard(vm, opts = {}) {
+    const num = opts.num || ((n) => String(Number(n) || 0));
+    const counts = (vm.counts || []).map((c) => `${num(c.value)} ${c.label.toLowerCase()}`).join(' · ');
+    return el('div', { class: `creator-tile-card${opts.className ? ` ${opts.className}` : ''}` },
+      el('a', { class: 'creator-tile', href: opts.tileHref || vm.href, 'aria-label': opts.tileLabel || vm.name },
+        opts.coverNode || avatarDisc(vm, { big: true })),
+      el('a', { class: 'creator-tile-name', href: vm.href }, opts.nameText || vm.name),
+      counts ? el('small', { class: 'muted' }, counts) : null);
   }
 
   // Creator page header, matching the Hub profile header: avatar disc with
@@ -246,12 +370,14 @@
     return el('div', { class: 'pf-head' },
       el('div', { class: 'pf-avatar', 'data-media-bg': '1' },
         avatarDisc(vm, { big: true }),
-        opts.avatarImgSrc ? el('img', { src: opts.avatarImgSrc, alt: '', onerror: opts.onAvatarError || null }) : null),
+        opts.avatarImgSrc ? el('img', { src: opts.avatarImgSrc, alt: '', 'data-media-bg': '1', onerror: opts.onAvatarError || null }) : null),
       el('div', { class: 'pf-main' },
-        el('h1', null, vm.name, ' ', audienceBadge(vm.status)),
-        el('div', { class: 'pf-stats' }, (opts.stats || []).map(stat)),
-        vm.accounts.length ? el('div', { class: 'pf-accounts' }, accountChips(vm, { link: true })) : null,
-        vm.note ? el('p', { class: 'pf-note' }, vm.note) : null));
+        el('h1', null, opts.nameText || vm.name, ' ', audienceBadge(vm.status)),
+        opts.subline ? el('p', { class: 'muted pf-sub' }, opts.subline) : null,
+        (opts.stats || []).length ? el('div', { class: 'pf-stats' }, (opts.stats || []).map(stat)) : null,
+        opts.accounts && vm.accounts.length ? el('div', { class: 'pf-accounts' }, accountChips(vm, { link: true })) : null,
+        vm.note ? el('p', { class: 'pf-note' }, vm.note) : null,
+        opts.extra || null));
   }
 
   // Media grid shell. Tile rendering stays with the caller so player
@@ -301,6 +427,9 @@
   const creators = {
     fromHubProfile,
     fromAdsCreator,
+    fromTikCreator,
+    fromSocialCreator,
+    normaliseAudience,
     audienceBadge,
     avatarDisc,
     accountChips,
@@ -310,6 +439,7 @@
     identityKey,
     creatorRow,
     creatorCard,
+    creatorTileCard,
     creatorHeader,
     mediaGrid,
     fillMediaGrid,

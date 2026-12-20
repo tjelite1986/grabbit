@@ -147,7 +147,6 @@ html.sg-snap .sg-feed .sg-carousel { max-height: calc(100vh - var(--sg-snap-top,
   background: var(--panel); border: 1px solid var(--line); text-decoration: none;
 }
 .sg-creator-item { position: relative; display: grid; }
-.sg-creator-item .sg-creator { padding-right: 56px; }
 .sg-creator-copy {
   position: absolute; top: 50%; right: 8px; transform: translateY(-50%); width: 40px; height: 40px;
   display: inline-flex; align-items: center; justify-content: center; border-radius: 10px;

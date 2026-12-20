@@ -111,13 +111,7 @@
 .tik-creator-name:hover { color: var(--accent-2); }
 .tik-creator .tik-row-btns { margin-top: 4px; }
 
-/* Profile head */
-.tik-profile { display: flex; gap: 18px; align-items: center; margin: 6px 0 16px; flex-wrap: wrap; }
-.tik-profile .tik-av { font-size: 32px; }
-.tik-profile-main { min-width: 0; flex: 1; }
-.tik-profile-main h1 { margin: 0 0 4px; overflow-wrap: anywhere; }
-.tik-stats { display: flex; gap: 16px; color: var(--muted); }
-.tik-stats b { color: var(--text); }
+/* Profile head is the shared creator header (shared/creators.css); links stay TikShortis'. */
 .tik-links { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; align-items: center; }
 .tik-link { display: inline-flex; align-items: center; gap: 2px; padding: 2px 4px 2px 10px; border: 1px solid var(--line); border-radius: 999px; font-size: 13px; }
 .tik-link a { color: var(--accent-2); text-decoration: none; }
