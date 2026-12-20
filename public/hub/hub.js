@@ -3021,29 +3021,21 @@
   });
 
   // --- Profiles ------------------------------------------------------------
+  // Creator rendering lives in public/hub/shared/creators.js (3.1 P1): pure
+  // DOM builders + the Hub Profiles view-model adapter. Behaviour, data and
+  // audience separation stay exactly as before the extraction.
+  const CR = window.GrabbitShared.creators;
   const jsonPost = (path, body) => api(path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
   // 'general', 'adult' or 'unknown' (not classified by hand yet).
-  const audienceChip = (a) =>
-    h('span', { class: `chip ${a === 'adult' ? 'adult' : a === 'unknown' ? 'unclassified' : ''}` },
-      a === 'adult' ? '18+' : a === 'unknown' ? 'unclassified' : 'general');
+  const audienceChip = (a) => CR.audienceBadge(a);
   const webHref = (u) => (/^https?:\/\//i.test(String(u || '')) ? String(u) : null);
   function skippedNote(r) {
     if (!r.skipped || !r.skipped.length) return '';
     const why = [...new Set(r.skipped.map((x) => x.reason))].join('; ');
     return ` ${r.skipped.length} skipped (${why}).`;
   }
-  const accountLabel = (a) => `${a.platform} @${a.handle}`;
-  const accountKey = (a) => `${a.platform}:${a.handle.toLowerCase()}`;
-
-  // No picture is stored for a profile, so show a round badge: the first letter
-  // of the name on a colour derived from it. The same name always looks the same.
-  function avatar(p, big) {
-    const name = String(p.name || '?').trim();
-    let hash = 0;
-    for (const ch of name) hash = (hash * 31 + ch.codePointAt(0)) >>> 0;
-    const letter = (Array.from(name.replace(/^[^\p{L}\p{N}]+/u, ''))[0] || '?').toUpperCase();
-    return h('span', { class: `avatar${big ? ' big' : ''}`, style: `background:hsl(${hash % 360} 45% 38%)`, 'aria-hidden': 'true' }, letter);
-  }
+  const accountLabel = CR.accountLabel;
+  const accountKey = CR.accountKey;
 
   function viewProfiles(params) {
     if (params.get('id')) return viewProfile(params.get('id'));
@@ -3073,11 +3065,10 @@
           location.hash = `#/profiles?id=${t}`;
         } catch (e) { toast(e.message); go.disabled = false; }
       } }, 'Merge');
-      mergeBar.replaceChildren(
-        h('b', null, `${list.length} selected`),
-        mixed ? h('span', { class: 'bad-t' }, 'General and 18+ profiles are never merged.') : h('span', null, 'Merge into'),
-        mixed ? null : target, mixed ? null : go,
-        h('button', { class: 'btn small ghost', type: 'button', onclick: () => { picked.clear(); fill(); } }, 'Clear'));
+      mergeBar.replaceChildren(...CR.mergeBarParts({
+        count: list.length, mixed, targetSelect: target, mergeButton: go,
+        onClear: () => { picked.clear(); fill(); },
+      }).filter(Boolean));
     }
 
     const fill = async () => {
@@ -3087,13 +3078,10 @@
           h('p', { class: 'empty' }, `${num(d.total)} profiles${d.total > d.items.length ? `, showing the top ${d.items.length}` : ''}. ${num(d.counts.general)} general, ${num(d.counts.adult)} 18+, ${num(d.counts.linked)} with linked accounts.`),
           h('div', { class: 'scroll-x' }, h('table', null,
             h('thead', null, h('tr', null, h('th', null, ''), h('th', null, 'Profile'), h('th', null, 'Accounts'), h('th', { class: 'num' }, 'Aliases'), h('th', { class: 'num', title: 'Downloads remembered by the registry, including files deleted since' }, 'Downloaded'), h('th', null, 'Latest'))),
-            h('tbody', null, d.items.map((p) => h('tr', null,
-              h('td', null, h('input', { type: 'checkbox', 'aria-label': `Select ${p.name}`, checked: picked.has(p.id), onchange: (e) => { if (e.target.checked) picked.set(p.id, p); else picked.delete(p.id); paintMergeBar(); } })),
-              h('td', null, h('span', { class: 'who' }, avatar(p), h('a', { href: `#/profiles?id=${p.id}` }, p.name)), ' ', p.status !== 'general' ? audienceChip(p.status) : null),
-              h('td', null, p.accounts.length ? p.accounts.map((a) => h('span', { class: 'chip' }, accountLabel(a))) : h('span', { class: 'muted' }, p.sites.join(', '))),
-              h('td', { class: 'num' }, num(p.aliases.length)),
-              h('td', { class: 'num' }, num(p.files)),
-              h('td', null, ago(p.lastAt))))))));
+            h('tbody', null, d.items.map((p) => CR.creatorRow(CR.fromHubProfile(p), {
+              num, ago,
+              checkbox: h('input', { type: 'checkbox', 'aria-label': `Select ${p.name}`, checked: picked.has(p.id), onchange: (e) => { if (e.target.checked) picked.set(p.id, p); else picked.delete(p.id); paintMergeBar(); } }),
+            }))))));
         paintMergeBar();
       } catch (e) {
         box.replaceChildren(h('p', { class: 'empty' }, e.message));
@@ -3244,18 +3232,17 @@
     const count = (k) => mine.filter((it) => it.kind === k).length;
     const first = mine.find((it) => it.kind === 'image' && thumbSrc(it.thumbnail)) || mine.find((it) => thumbSrc(it.thumbnail));
     const src = first ? thumbSrc(first.thumbnail) : null;
-    const stat = (n, label) => h('div', { class: 'pf-stat' }, h('b', null, num(n)), h('span', null, label));
-    return h('div', { class: 'pf-head' },
-      h('div', { class: 'pf-avatar', 'data-media-bg': '1' },
-        avatar(p, true),
-        src ? h('img', { src, alt: '', onerror: dropBrokenImg }) : null),
-      h('div', { class: 'pf-main' },
-        h('h1', null, p.name, ' ', audienceChip(p.status)),
-        h('div', { class: 'pf-stats' }, stat(mine.length, 'posts'), stat(count('image'), 'photos'), stat(count('video'), 'videos'), stat(p.aliases.length, 'names')),
-        p.accounts.length ? h('div', { class: 'pf-accounts' }, p.accounts.map((a) => (a.url && /^https?:\/\//i.test(a.url)
-          ? h('a', { class: 'chip', href: a.url, target: '_blank', rel: 'noopener noreferrer' }, accountLabel(a))
-          : h('span', { class: 'chip' }, accountLabel(a))))) : null,
-        p.note ? h('p', { class: 'pf-note' }, p.note) : null));
+    return CR.creatorHeader(CR.fromHubProfile(p), {
+      num,
+      avatarImgSrc: src,
+      onAvatarError: dropBrokenImg,
+      stats: [
+        { value: mine.length, label: 'posts' },
+        { value: count('image'), label: 'photos' },
+        { value: count('video'), label: 'videos' },
+        { value: p.aliases.length, label: 'names' },
+      ],
+    });
   }
 
   // Photos and Videos in separate tabs, as on a creator page. Tiles open the
@@ -3280,9 +3267,8 @@
       const query = new URLSearchParams({ profile: String(p.id), kind });
       // The viewer opens in the Media page's 18+ view when this page is in one.
       if (adult) query.set('aud', 'adult');
-      grid.replaceChildren(...(items.length
-        ? items.slice(0, shown).map((it) => tile(it, query))
-        : [h('p', { class: 'empty' }, pm.error || (mine.length ? `No ${kind === 'image' ? 'photos' : kind === 'video' ? 'videos' : 'audio'} for this profile yet.` : 'No media for this profile in the library folders.'))]));
+      CR.fillMediaGrid(grid, items.slice(0, shown), (it) => tile(it, query),
+        h('p', { class: 'empty' }, pm.error || (mine.length ? `No ${kind === 'image' ? 'photos' : kind === 'video' ? 'videos' : 'audio'} for this profile yet.` : 'No media for this profile in the library folders.')));
       more.replaceChildren(...(items.length > shown
         ? [h('button', { class: 'btn small ghost', type: 'button', onclick: () => { shown += PF_PAGE; draw(); } }, `Show more (${num(items.length - shown)} left)`)]
         : []));

@@ -1998,6 +1998,8 @@ const REVALIDATE = new Set([
   'sheets.js',
   'feed-player.js',
   'feed-player.css',
+  'creators.js',
+  'creators.css',
   // Grabbit 3.0 native TikShortis pages (public/hub/tik/).
   'tik.js',
   'tik.css',

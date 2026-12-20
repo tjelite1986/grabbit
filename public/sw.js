@@ -17,7 +17,8 @@
 // v18: native Adshortis (public/hub/ads/) and the 18+ sidebar group.
 // v19: the shared Lucide icons (public/hub/shared/icons.js) and the Adshortis feed.
 // v20: Adshortis Explore, search and the player over a grid.
-const CACHE = 'grabbit-v20';
+// v21: shared creator components (public/hub/shared/creators.js) for 3.1 P1.
+const CACHE = 'grabbit-v21';
 const SHELL = [
   '/',
   '/classic/',
@@ -28,6 +29,8 @@ const SHELL = [
   '/hub/shared/sheets.js',
   '/hub/shared/feed-player.js',
   '/hub/shared/feed-player.css',
+  '/hub/shared/creators.js',
+  '/hub/shared/creators.css',
   '/hub/tik/tik.js',
   '/hub/tik/tik.css',
   '/hub/social/social.js',

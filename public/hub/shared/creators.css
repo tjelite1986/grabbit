@@ -1,0 +1,10 @@
+/* Grabbit 3.1 P1: shared creator components (public/hub/shared/creators.js).
+   Only the new card/suggestion shells live here; the avatar disc, chips and
+   profile-header classes Hub Profiles already uses stay in hub.css so the
+   P1 extraction changes no existing layout. */
+.creator-card { display: flex; gap: 12px; align-items: center; padding: 12px 14px; border: 1px solid var(--line, #2f2950); border-radius: var(--radius, 12px); background: var(--panel, #141126); }
+.creator-card-main { min-width: 0; }
+.creator-card-name { font-weight: 600; }
+.creator-card-accounts { display: flex; gap: 6px; flex-wrap: wrap; margin: 6px 0; }
+.creator-suggestion { padding: 12px 14px; border: 1px solid var(--line, #2f2950); border-radius: var(--radius, 12px); background: var(--panel, #141126); margin-bottom: 10px; }
+.creator-suggestion-pair { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
