@@ -20,7 +20,8 @@
 // v21: shared creator components (public/hub/shared/creators.js) for 3.1 P1.
 // v22: Dashboard Action Center view model (public/hub/dashboard.js) for 3.1 P2.
 // v23: Unified System page view model (public/hub/system.js) for 3.1 P3a.
-const CACHE = 'grabbit-v23';
+// v24: push notifications land in the Hub (3.1 P3b), not the classic view.
+const CACHE = 'grabbit-v24';
 const SHELL = [
   '/',
   '/classic/',
@@ -85,19 +86,36 @@ self.addEventListener('push', (event) => {
         icon: '/icon-192.png?v=2',
         badge: '/icon-192.png?v=2',
         tag: d.tag || undefined,
-        data: { url: d.url || '/classic/?tab=queue' },
+        data: { url: hubUrl(d.url) },
       });
     })()
   );
 });
 
+// A push payload may only deep-link inside this origin, and old payloads
+// that still point at the classic queue land in the Hub queue instead.
+function hubUrl(url) {
+  const u = String(url || '');
+  if (u.startsWith('/classic')) return '/#/queue';
+  if (u.startsWith('/') && !u.startsWith('//')) return u;
+  return '/#/queue';
+}
+
 self.addEventListener('notificationclick', (event) => {
   event.notification.close();
-  const url = (event.notification.data && event.notification.data.url) || '/';
+  const url = hubUrl(event.notification.data && event.notification.data.url);
   event.waitUntil(
     (async () => {
       const wins = await clients.matchAll({ type: 'window', includeUncontrolled: true });
-      if (wins.length) return wins[0].focus();
+      if (wins.length) {
+        const win = wins[0];
+        // Focus alone would leave the owner wherever the window already
+        // was; navigate it to the notification's page first.
+        if (win.navigate) {
+          try { await win.navigate(url); } catch { /* focus below still helps */ }
+        }
+        return win.focus();
+      }
       return clients.openWindow(url);
     })()
   );

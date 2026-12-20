@@ -4155,15 +4155,16 @@
   }
   const splitTags = (s) => String(s || '').split(/[\s,;]+/).map((t) => t.replace(/^#+/, '').trim()).filter(Boolean);
 
-  // --- Unified System page (3.1 P3a) ---------------------------------------
+  // --- Unified System page (3.1 P3a/P3b) ---------------------------------------
   // One System page replacing the Settings, Distribution and Conversion
   // pages, in tabs: Overview, Routing, Destinations, Storage, Tools. The old
   // addresses (#/settings, #/distribution, #/conversion) alias to the tab
   // that holds their content (system.js resolve, wired in route()). Every
   // function of the three old pages lives in a tab below; the shaping is
-  // public/hub/system.js, the loading and the one write (the owner's source
-  // rule, the same POST the Settings select used) stay here. Classic view
-  // remains the fallback for what is not ported yet (P3b-P3d).
+  // public/hub/system.js, the loading and the writes stay here. P3b added
+  // the Classic settings tabs (Downloads, Rules, Cookies, Notifications,
+  // Retry) on the existing endpoints. Classic view remains the fallback
+  // for what is not ported yet (P3c-P3d).
   const SOURCE_CLASS_LABEL = { general: 'General (suggestion)', review: 'Review', adult: '18+' };
   // Cached for a minute, as the old Settings card did: repaints rebuild this
   // page, and the sources list does not change under the owner.
@@ -4329,7 +4330,7 @@
   function classicNote() {
     return h('section', { class: 'card' },
       h('h2', null, icon('settings'), 'Still in the classic view'),
-      h('p', { class: 'muted sys-sub' }, 'Download options, cookies, rules, playlists and notifications are in the classic view.'),
+      h('p', { class: 'muted sys-sub' }, 'Advanced per-download options, playlists and music management are still in the classic view. Cookies, rules, download defaults, notifications and the retry queue now live in the tabs above.'),
       h('p', null, h('a', { class: 'btn ghost', href: '/classic/' }, 'Open the classic view')));
   }
   function systemOverview() {
@@ -4414,25 +4415,633 @@
             h('span', { class: 'v' }, x.version || 'missing'))))
           : h('p', { class: 'empty' }, 'Loading ...'),
         t && t.retryQueued !== null
-          ? h('p', { class: 'muted sys-sub' }, `Retry queue: ${num(t.retryQueued)} waiting.`)
+          ? h('p', { class: 'muted sys-sub' }, `Retry queue: ${num(t.retryQueued)} waiting. `,
+            h('a', { class: 'sys-link', href: SYS.href('retry') }, 'Open the retry queue →'))
           : null),
       h('p', { class: 'note' }, 'Today: tick "Web copy" when adding a shorts link. Planned: a conversion queue for files already in the library.'),
       card('System status', 'pulse', null, h('ul', { class: 'rows' }, healthRows())),
       classicNote(),
     ];
   }
+  // --- Classic settings parity (3.1 P3b) -----------------------------------
+  // Cookies, download rules, download defaults, push notifications and the
+  // retry queue, ported from Classic's More tab onto the existing
+  // endpoints. Classic stays as the fallback; nothing here removes it.
+  function sysBox(load, fill) {
+    const box = h('div', null, h('p', { class: 'empty' }, 'Loading ...'));
+    load()
+      .then((d) => box.replaceChildren(...[fill(d)].flat(Infinity).filter(Boolean)))
+      .catch((e) => box.replaceChildren(h('p', { class: 'err' }, e.message)));
+    return box;
+  }
+  const fmtDate = (ts) => (ts ? new Date(ts).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' }) : '');
+  const fmtWhen = (ts) => {
+    if (!ts) return '';
+    const d = ts - Date.now();
+    if (d <= 0) return 'due now';
+    const m = Math.round(d / 60000);
+    return m < 60 ? `in ${m} min` : m < 2880 ? `in ${Math.round(m / 60)} h` : `on ${fmtDate(ts)}`;
+  };
+  function sysSelect(label, desc, value, options, onchange) {
+    const sel = h('select', { class: 'field sys-field', 'aria-label': label },
+      options.map(([v, l]) => h('option', { value: v, selected: String(value) === String(v) }, l)));
+    sel.addEventListener('change', () => onchange(sel.value));
+    const row = h('div', { class: 'sys-row' },
+      h('span', { class: 'sys-grow' }, h('b', null, label),
+        desc ? h('span', { class: 'muted' }, ` · ${desc}`) : null),
+      sel);
+    return { row, sel };
+  }
+  function sysCheck(label, desc, checked, onchange) {
+    const box = h('input', { type: 'checkbox', checked: !!checked, 'aria-label': label });
+    box.addEventListener('change', () => onchange(box.checked));
+    const row = h('div', { class: 'sys-row' },
+      h('span', { class: 'sys-grow' }, h('b', null, label),
+        desc ? h('span', { class: 'muted' }, ` · ${desc}`) : null),
+      h('label', { class: 'sys-switch' }, box, h('span', null, checked ? 'On' : 'Off')));
+    box.addEventListener('change', () => { row.querySelector('.sys-switch span').textContent = box.checked ? 'On' : 'Off'; });
+    return { row, box };
+  }
+
+  // Download defaults: the Classic view's settings, in the same browser
+  // storage (grabbit.settings.v1) Classic reads - there is no server
+  // endpoint for them, they belong to this browser. Editing them here
+  // edits the one copy both interfaces use; the Hub Add form's restored
+  // destination follows (except an 18+ default, never restored).
+  const SETTINGS_KEY = 'grabbit.settings.v1';
+  function readDefaults() {
+    let stored = {};
+    try { stored = JSON.parse(localStorage.getItem(SETTINGS_KEY) || '{}'); } catch { /* defaults */ }
+    return SYS.sanitizeDefaults(stored);
+  }
+  function saveDefaults(d) {
+    try { localStorage.setItem(SETTINGS_KEY, JSON.stringify(d)); } catch { /* storage blocked */ }
+    const hubDest = SYS.hubDestForDefaults(d);
+    try {
+      if (hubDest) localStorage.setItem(DEST_KEY, hubDest);
+      else localStorage.removeItem(DEST_KEY);
+    } catch { /* storage blocked */ }
+    grabCache = null; // the Add form rebuilds with the new default
+  }
+  function systemDownloads() {
+    const d = readDefaults();
+    const save = () => { saveDefaults(d); syncRows(); };
+    const dest = sysSelect('Save to', 'Where new downloads go by default', d.dest, [
+      ['', 'Shorts'], ['server', 'Server library'], ['navidrome', 'Navidrome (music)'],
+      ['audiobooks', 'Audiobooks'], ['stories', 'Audio stories'], ['audio', 'Other audio'],
+    ], (v) => { d.dest = v; save(); });
+    const channel = sysSelect('Channel', 'main goes to Tikshortis, 18+ to Adshortis', d.channel, [
+      ['main', 'main'], ['18plus', '18+'],
+    ], (v) => { d.channel = v; save(); });
+    const navLib = sysSelect('Music library', 'Which Navidrome new music goes to', d.navLib, [
+      ['main', 'My music'], ['kids', 'Kids'],
+    ], (v) => { d.navLib = v; save(); });
+    const folder = sysSelect('Library folder', 'Server-library video target', d.folder,
+      [[d.folder, d.folder]], (v) => { d.folder = v; save(); });
+    api('/api/folders').then((r) => {
+      const folders = Array.isArray(r.folders) && r.folders.length ? r.folders : [d.folder];
+      if (!folders.includes(d.folder)) folders.unshift(d.folder);
+      folder.sel.replaceChildren(...folders.map((f) => h('option', { value: f, selected: f === d.folder }, f)));
+    }).catch(() => { /* the current folder stays selectable */ });
+    const quality = sysSelect('Quality', 'Resolution cap (yt-dlp sites)', d.quality, [
+      ['', 'Best'], ['2160', '2160p (4K)'], ['1440', '1440p'], ['1080', '1080p'],
+      ['720', '720p'], ['480', '480p'], ['360', '360p'],
+    ], (v) => { d.quality = v; save(); });
+    const container = sysSelect('Video container', 'Server-library output (mkv/webm need yt-dlp)', d.container, [
+      ['mp4', 'mp4'], ['mkv', 'mkv'], ['webm', 'webm'],
+    ], (v) => { d.container = v; save(); });
+    const afmt = sysSelect('Audio format', 'Default for audio downloads', d.afmt,
+      ['best', 'm4a', 'mp3', 'opus', 'flac', 'wav', 'vorbis', 'aac', 'alac']
+        .map((f) => [f, f === 'best' ? 'Best (source)' : f]),
+      (v) => { d.afmt = v; save(); });
+    const aq = sysSelect('Audio bitrate', 'Default for lossy audio', d.aq, [
+      ['', 'Best'], ['320', '320k'], ['256', '256k'], ['192', '192k'],
+      ['160', '160k'], ['128', '128k'], ['96', '96k'],
+    ], (v) => { d.aq = v; save(); });
+    const device = sysCheck('Download to this device', 'Also stream the file to your device', d.device,
+      (v) => { d.device = v; save(); });
+    const web = sysCheck('Convert to web format', 'Save a web-optimized .web.mp4 (skips the transcoder)', d.web,
+      (v) => { d.web = v; save(); });
+    const smart = sysCheck('Smart video routing', 'Portrait to Shorts, landscape to Long Videos, square and unknown to Review. 18+ always to the 18+ libraries', d.smartRoute,
+      (v) => { d.smartRoute = v; save(); });
+    function syncRows() {
+      channel.row.hidden = d.dest !== '';
+      navLib.row.hidden = d.dest !== 'navidrome';
+      folder.row.hidden = d.dest !== 'server';
+    }
+    syncRows();
+    return [
+      h('p', { class: 'lead sys-lead' }, 'Default download options, shared with the classic view in this browser. Changes save at once.'),
+      card('Default download options', 'download', null,
+        dest.row, channel.row, navLib.row, folder.row, quality.row, container.row,
+        afmt.row, aq.row, device.row, web.row, smart.row,
+        h('p', { class: 'muted sys-sub' },
+          'An 18+ channel default is never restored as the Add form\'s choice; it is picked on purpose there. Per-download options (formats, SponsorBlock, scheduling) are still in the classic view for now.')),
+      h('p', null,
+        h('a', { class: 'sys-link', href: SYS.href('rules') }, 'Download rules →'), '  ',
+        h('a', { class: 'sys-link', href: SYS.href('retry') }, 'Retry queue →')),
+    ];
+  }
+
+  // Download rules: the whole ordered list is saved at once through
+  // /api/rules; the server enum-validates it and a refused pattern comes
+  // back as an error that is shown with the editor left open.
+  let sysRules = null;
+  let sysRuleEdit = -1; // index, or sysRules.length while composing a new rule
+  function systemRules() {
+    const box = h('div', null, h('p', { class: 'empty' }, 'Loading ...'));
+    const channels = (state.config && state.config.channels) || ['main', '18plus'];
+    async function persist(next) {
+      const d = await jsonPost('/api/rules', { rules: next });
+      sysRules = d.rules || next;
+      return sysRules;
+    }
+    function field(label, input) {
+      return h('label', { class: 'lbl sys-lbl' }, label, input);
+    }
+    function textInput(value, placeholder) {
+      return h('input', { class: 'field', type: 'text', autocomplete: 'off', value: value || '', placeholder: placeholder || null });
+    }
+    function selectInput(value, options) {
+      return h('select', { class: 'field' },
+        options.map(([v, l]) => h('option', { value: v, selected: String(value ?? '') === String(v) }, l)));
+    }
+    function editor(rule, isNew) {
+      const m = rule.match || {};
+      const a = rule.apply || {};
+      const name = textInput(rule.name, 'Rule name');
+      const site = textInput(m.site, 'youtube');
+      const creator = textInput(m.creator);
+      const title = textInput(m.title, 'text or /regex/');
+      const type = selectInput(m.mediaType || '', [['', 'Any'], ['video', 'Video'], ['image', 'Image']]);
+      const min = h('input', { class: 'field', type: 'number', min: 1, placeholder: 'min', value: m.minDuration || '', 'aria-label': 'Minimum duration seconds' });
+      const max = h('input', { class: 'field', type: 'number', min: 1, placeholder: 'max', value: m.maxDuration || '', 'aria-label': 'Maximum duration seconds' });
+      const dest = selectInput('dest' in a ? a.dest : '-', [
+        ['-', "Don't change"], ['', 'Shorts'], ['server', 'Server library'], ['navidrome', 'Navidrome (music)'],
+        ['audiobooks', 'Audiobooks'], ['stories', 'Audio stories'], ['audio', 'Other audio'],
+      ]);
+      const channel = selectInput('channel' in a ? a.channel : '-',
+        [['-', "Don't change"], ...channels.map((c) => [c, c === '18plus' ? '18+' : c])]);
+      const lib = selectInput('lib' in a ? a.lib : '-', [['-', "Don't change"], ['main', 'My music'], ['kids', 'Kids']]);
+      const folder = textInput(a.folder, 'videos');
+      const quality = selectInput(a.quality || '', [['', "Don't change"], ['best', 'Best'],
+        ...['2160', '1440', '1080', '720', '480', '360'].map((q) => [q, `${q}p`])]);
+      const afmt = selectInput(a.afmt || '', [['', "Don't change"],
+        ...['best', 'm4a', 'mp3', 'opus', 'flac', 'wav', 'vorbis', 'aac', 'alac'].map((f) => [f, f])]);
+      const aq = selectInput(a.aq || '', [['', "Don't change"], ['best', 'Best'],
+        ...['320', '256', '192', '160', '128', '96'].map((b) => [b, `${b}k`])]);
+      const container = selectInput(a.container || '', [['', "Don't change"], ['mp4', 'mp4'], ['mkv', 'mkv'], ['webm', 'webm']]);
+      const sponsor = selectInput(a.sponsor || '', [['', "Don't change"], ['remove', 'Remove segments'], ['mark', 'Mark segments']]);
+      const device = selectInput('device' in a ? a.device : '', [['', "Don't change"], ['1', 'On'], ['0', 'Off']]);
+      const creatorO = textInput(a.creatorOverride);
+      const audio = h('input', { type: 'checkbox', checked: !!a.audio });
+      const webCopy = h('input', { type: 'checkbox', checked: !!a.web });
+      const auto = h('input', { type: 'checkbox', checked: !!rule.auto });
+      const err = h('p', { class: 'err', hidden: true });
+      const collect = () => {
+        const r = {
+          id: rule.id || '', name: name.value.trim() || 'Rule',
+          enabled: rule.enabled !== false, auto: auto.checked, match: {}, apply: {},
+        };
+        if (site.value.trim()) r.match.site = site.value.trim();
+        if (creator.value.trim()) r.match.creator = creator.value.trim();
+        if (title.value.trim()) r.match.title = title.value.trim();
+        if (type.value) r.match.mediaType = type.value;
+        if (Number(min.value) > 0) r.match.minDuration = Number(min.value);
+        if (Number(max.value) > 0) r.match.maxDuration = Number(max.value);
+        if (dest.value !== '-') r.apply.dest = dest.value;
+        if (channel.value !== '-') r.apply.channel = channel.value;
+        if (lib.value !== '-') r.apply.lib = lib.value;
+        if (folder.value.trim()) r.apply.folder = folder.value.trim();
+        if (quality.value) r.apply.quality = quality.value;
+        if (audio.checked) r.apply.audio = true;
+        if (afmt.value) r.apply.afmt = afmt.value;
+        if (aq.value) r.apply.aq = aq.value;
+        if (container.value) r.apply.container = container.value;
+        if (sponsor.value) r.apply.sponsor = sponsor.value;
+        if (webCopy.checked) r.apply.web = true;
+        if (device.value) r.apply.device = device.value;
+        if (creatorO.value.trim()) r.apply.creatorOverride = creatorO.value.trim();
+        return r;
+      };
+      const saveBtn = h('button', {
+        class: 'btn small', type: 'button',
+        onclick: async () => {
+          const draft = collect();
+          const local = SYS.ruleDraftError(draft);
+          if (local) { err.textContent = local; err.hidden = false; return; }
+          const next = sysRules.slice();
+          if (isNew) next.push(draft); else next[sysRuleEdit] = draft;
+          saveBtn.disabled = true;
+          try {
+            await persist(next);
+            sysRuleEdit = -1;
+            toast('Rule saved');
+            paint();
+          } catch (e) {
+            // The server refused (e.g. a bad pattern): say so here and keep
+            // the editor, and everything typed in it, exactly as it is.
+            err.textContent = e.message;
+            err.hidden = false;
+            saveBtn.disabled = false;
+          }
+        },
+      }, 'Save rule');
+      return h('div', { class: 'sys-rule-edit' },
+        field('Rule name', name),
+        h('h3', { class: 'sys-h' }, 'When'),
+        h('div', { class: 'sys-grid' },
+          field('Site', site), field('Creator', creator), field('Title contains', title),
+          field('Type', type),
+          field('Duration (s, min-max)', h('span', { class: 'sys-pair' }, min, max))),
+        h('h3', { class: 'sys-h' }, 'Then'),
+        h('div', { class: 'sys-grid' },
+          field('Save to', dest), field('Channel', channel), field('Music library', lib),
+          field('Library folder', folder), field('Quality', quality), field('Audio format', afmt),
+          field('Audio bitrate', aq), field('Video container', container),
+          field('SponsorBlock', sponsor), field('Save to this device', device),
+          field('Save under profile name', creatorO)),
+        h('label', { class: 'sys-check' }, audio, ' Extract audio only'),
+        h('label', { class: 'sys-check' }, webCopy, ' Convert to web format'),
+        h('label', { class: 'sys-check' }, auto, ' Fully automatic (shared links start without the options sheet)'),
+        err,
+        h('div', { class: 'sys-actions' }, saveBtn,
+          h('button', { class: 'btn ghost small', type: 'button', onclick: () => { sysRuleEdit = -1; paint(); } }, 'Cancel'),
+          isNew ? null : h('button', {
+            class: 'btn ghost small danger', type: 'button',
+            onclick: async () => {
+              if (!confirm(`Delete the rule "${rule.name || 'Rule'}"?`)) return;
+              try {
+                await persist(sysRules.filter((_, i) => i !== sysRuleEdit));
+                sysRuleEdit = -1;
+                toast('Rule deleted');
+                paint();
+              } catch (e) { err.textContent = e.message; err.hidden = false; }
+            },
+          }, 'Delete')));
+    }
+    function paint() {
+      const rows = sysRules.map((r, i) => {
+        if (i === sysRuleEdit) return editor(r, false);
+        const toggle = h('input', { type: 'checkbox', checked: r.enabled !== false, 'aria-label': `Enable ${r.name || 'rule'}` });
+        toggle.addEventListener('change', async () => {
+          const next = sysRules.map((x, j) => (j === i ? { ...x, enabled: toggle.checked } : x));
+          try { await persist(next); } catch (e) { toast(e.message); }
+          paint();
+        });
+        const move = (dir) => async () => {
+          const j = i + dir;
+          if (j < 0 || j >= sysRules.length) return;
+          const next = sysRules.slice();
+          [next[i], next[j]] = [next[j], next[i]];
+          try { await persist(next); } catch (e) { toast(e.message); }
+          paint();
+        };
+        return h('div', { class: 'sys-row' },
+          h('span', { class: 'sys-grow' },
+            h('b', null, r.name || 'Rule'),
+            r.auto ? h('span', { class: 'chip' }, 'auto') : null,
+            r.enabled === false ? h('span', { class: 'muted' }, ' (off)') : null,
+            h('span', { class: 'muted sys-block' }, SYS.ruleSummary(r))),
+          h('button', { class: 'btn ghost small', type: 'button', 'aria-label': 'Move up', disabled: i === 0, onclick: move(-1) }, '↑'),
+          h('button', { class: 'btn ghost small', type: 'button', 'aria-label': 'Move down', disabled: i === sysRules.length - 1, onclick: move(1) }, '↓'),
+          h('button', {
+            class: 'btn ghost small', type: 'button',
+            onclick: () => { sysRuleEdit = i; paint(); },
+          }, 'Edit'),
+          h('label', { class: 'sys-switch' }, toggle, h('span', null, r.enabled === false ? 'Off' : 'On')));
+      });
+      if (sysRuleEdit === sysRules.length) {
+        rows.push(editor({ name: '', enabled: true, auto: false, match: {}, apply: {} }, true));
+      }
+      box.replaceChildren(card('Rules', 'review', null,
+        h('p', { class: 'muted sys-sub' },
+          'Auto-apply settings when a link matches. The top rule wins. Matching is case-insensitive; wrap a pattern in /slashes/ for regex. An automatic rule starts shared links without opening the options sheet.'),
+        rows.length ? rows : h('p', { class: 'empty' }, 'No rules yet.'),
+        sysRuleEdit === -1
+          ? h('p', { class: 'sys-more' }, h('button', {
+            class: 'btn ghost small', type: 'button',
+            onclick: () => { sysRuleEdit = sysRules.length; paint(); },
+          }, '+ New rule'))
+          : null));
+    }
+    api('/api/rules')
+      .then((d) => { sysRules = d.rules || []; if (sysRuleEdit > sysRules.length) sysRuleEdit = -1; paint(); })
+      .catch((e) => box.replaceChildren(h('p', { class: 'err' }, e.message)));
+    return [
+      h('p', { class: 'lead sys-lead' }, 'Deterministic download rules: when a link matches, its settings are pre-filled.'),
+      box,
+    ];
+  }
+
+  // Cookies: stored cookies.txt files per site. Names, status and dates
+  // only - a cookie value is never shown, and the pasted or picked file
+  // content is cleared as soon as it is saved.
+  function systemCookies() {
+    const box = h('div', null, h('p', { class: 'empty' }, 'Loading ...'));
+    let pickedText = '';
+    let pickedName = '';
+    const nameInput = h('input', {
+      class: 'field', type: 'text', autocomplete: 'off', autocapitalize: 'off',
+      spellcheck: 'false', placeholder: 'youtube.com', 'aria-label': 'Site domain',
+    });
+    const textInputEl = h('textarea', {
+      class: 'field sys-cookie-text', rows: 4, spellcheck: 'false',
+      placeholder: '# Netscape HTTP Cookie File', 'aria-label': 'cookies.txt content',
+    });
+    const fileInput = h('input', { type: 'file', accept: '.txt,text/plain', 'aria-label': 'Pick a cookies.txt file' });
+    const pickedNote = h('p', { class: 'muted sys-sub', hidden: true });
+    fileInput.addEventListener('change', async () => {
+      const file = fileInput.files && fileInput.files[0];
+      pickedText = '';
+      pickedName = '';
+      if (!file) { pickedNote.hidden = true; return; }
+      // Kept in a variable, never rendered back into the page.
+      pickedText = await file.text();
+      pickedName = file.name;
+      pickedNote.textContent = `${file.name} (${bytes(file.size)}) ready to save. Its content is not shown.`;
+      pickedNote.hidden = false;
+    });
+    const err = h('p', { class: 'err', hidden: true });
+    const statusText = (r) => (r.status === 'expired' ? `expired ${fmtDate(r.expiresAt)}`
+      : r.status === 'active' ? `active, earliest expiry ${fmtDate(r.expiresAt)}`
+        : r.status === 'session' ? 'session cookies only' : 'stored');
+    function paint(list) {
+      const rows = SYS.cookieRows(list, state.health && state.health.cookies);
+      const existing = new Set(rows.map((r) => r.name));
+      const saveBtn = h('button', {
+        class: 'btn small', type: 'button',
+        onclick: async () => {
+          const text = textInputEl.value.trim() ? textInputEl.value : pickedText;
+          if (!text.trim()) { err.textContent = 'Paste the cookies.txt content or pick a file first.'; err.hidden = false; return; }
+          const wanted = nameInput.value.trim().toLowerCase().replace(/^https?:\/\//, '').replace(/\/.*$/, '').replace(/^www\./, '') || 'default';
+          if (existing.has(wanted) && !confirm(`Replace the stored "${wanted}" cookie file?`)) return;
+          saveBtn.disabled = true;
+          err.hidden = true;
+          try {
+            const d = await api(`/api/cookies/save?name=${encodeURIComponent(nameInput.value.trim())}`, {
+              method: 'POST', headers: { 'Content-Type': 'text/plain' }, body: text,
+            });
+            textInputEl.value = '';
+            nameInput.value = '';
+            pickedText = '';
+            pickedName = '';
+            fileInput.value = '';
+            pickedNote.hidden = true;
+            toast('Cookies saved - matching sites use them automatically');
+            paint(d.cookies || []);
+          } catch (e) {
+            err.textContent = e.message;
+            err.hidden = false;
+          } finally { saveBtn.disabled = false; }
+        },
+      }, 'Save cookies');
+      box.replaceChildren(card('Cookies for private content', 'sites', null,
+        h('p', { class: 'muted sys-sub' },
+          'Netscape cookies.txt files for logged-in or private content: one default file plus optional per-domain files, picked automatically per download. Values are never shown here.'),
+        rows.length ? rows.map((r) => h('div', { class: 'sys-row' },
+          h('span', { class: `dot ${r.expired ? 'bad' : 'ok'}` }),
+          h('span', { class: 'sys-grow' }, h('b', null, r.name),
+            h('span', { class: 'muted' },
+              ` · ${statusText(r)}${r.count !== null ? ` · ${num(r.count)} cookies` : ''}${r.size !== null ? ` · ${bytes(r.size)}` : ''}${r.updatedAt ? ` · updated ${fmtDate(r.updatedAt)}` : ''}`)),
+          h('span', { class: 'chip' }, 'in use'),
+          h('button', {
+            class: 'btn ghost small danger', type: 'button',
+            onclick: async () => {
+              if (!confirm(`Delete the "${r.name}" cookie file? Downloads for that site lose the logged-in session.`)) return;
+              try {
+                const d = await post(`/api/cookies/delete?name=${encodeURIComponent(r.name)}`);
+                toast(`Deleted the "${r.name}" cookie file`);
+                paint(d.cookies || []);
+              } catch (e) { err.textContent = e.message; err.hidden = false; }
+            },
+          }, 'Delete')))
+          : h('p', { class: 'empty' }, 'No cookie files yet. Export cookies.txt from a browser extension and paste it below - downloads then use it automatically.'),
+        h('label', { class: 'lbl sys-lbl' }, 'Site domain (leave empty for a default used on all sites)', nameInput),
+        h('label', { class: 'lbl sys-lbl' }, 'cookies.txt content (Netscape format, from a browser export)', textInputEl),
+        h('label', { class: 'lbl sys-lbl' }, 'Or pick a cookies.txt file', fileInput),
+        pickedNote,
+        err,
+        h('div', { class: 'sys-actions' }, saveBtn)));
+      void pickedName;
+    }
+    api('/api/cookies')
+      .then((d) => paint(d.cookies || []))
+      .catch((e) => box.replaceChildren(h('p', { class: 'err' }, e.message)));
+    return [
+      h('p', { class: 'lead sys-lead' }, 'Cookie files for private content, per site.'),
+      box,
+    ];
+  }
+
+  // Push notifications: this browser's subscription, the server's VAPID
+  // state, and a test send. The service worker is registered here (the
+  // classic view registered it before); a click lands in the Hub.
+  function vapidKeyBytes(s) {
+    const pad = '='.repeat((4 - (s.length % 4)) % 4);
+    const b = atob((s + pad).replace(/-/g, '+').replace(/_/g, '/'));
+    return Uint8Array.from(b, (c) => c.charCodeAt(0));
+  }
+  function systemNotifications() {
+    const box = h('div', null, h('p', { class: 'empty' }, 'Loading ...'));
+    const supported = 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window;
+    async function paint() {
+      let configured = null;
+      let key = null;
+      let subscribed = null;
+      let reg = null;
+      if (supported) {
+        try {
+          const d = await api('/api/push/key');
+          configured = !!(d.ok && d.key);
+          key = d.key || null;
+        } catch { configured = false; }
+        try {
+          reg = await navigator.serviceWorker.register('/sw.js');
+          subscribed = !!(await reg.pushManager.getSubscription());
+        } catch { subscribed = false; }
+      }
+      const stateNow = SYS.pushState({
+        supported,
+        permission: supported ? Notification.permission : null,
+        configured,
+        subscribed,
+      });
+      const err = h('p', { class: 'err', hidden: true });
+      const fail = (e) => { err.textContent = e.message; err.hidden = false; };
+      const actions = [];
+      if (stateNow.code === 'off') {
+        actions.push(h('button', {
+          class: 'btn small', type: 'button',
+          onclick: async (e) => {
+            e.currentTarget.disabled = true;
+            try {
+              const perm = await Notification.requestPermission();
+              if (perm !== 'granted') throw new Error('Notifications are blocked in the browser.');
+              const sub = await reg.pushManager.subscribe({
+                userVisibleOnly: true, applicationServerKey: vapidKeyBytes(key),
+              });
+              await jsonPost('/api/push/subscribe', { subscription: sub.toJSON() });
+              toast('Notifications on');
+              paint();
+            } catch (ex) { fail(ex); e.currentTarget.disabled = false; }
+          },
+        }, 'Turn on notifications'));
+      }
+      if (stateNow.code === 'on') {
+        actions.push(h('button', {
+          class: 'btn ghost small', type: 'button',
+          onclick: async (e) => {
+            e.currentTarget.disabled = true;
+            try {
+              const sub = await reg.pushManager.getSubscription();
+              if (sub) {
+                await jsonPost('/api/push/unsubscribe', { endpoint: sub.endpoint }).catch(() => {});
+                await sub.unsubscribe();
+              }
+              toast('Notifications off');
+              paint();
+            } catch (ex) { fail(ex); e.currentTarget.disabled = false; }
+          },
+        }, 'Turn off notifications'));
+        actions.push(h('button', {
+          class: 'btn small', type: 'button',
+          onclick: async (e) => {
+            e.currentTarget.disabled = true;
+            try {
+              const d = await jsonPost('/api/push/test', {});
+              toast(`Test notification sent to ${num(d.subscriptions)} subscribed browser${d.subscriptions === 1 ? '' : 's'}`);
+            } catch (ex) { fail(ex); } finally { e.currentTarget.disabled = false; }
+          },
+        }, 'Send a test notification'));
+      }
+      const server = state.health && state.health.push;
+      box.replaceChildren(card('Push notifications', 'pulse', null,
+        h('div', { class: 'sys-row' },
+          h('span', { class: `dot ${stateNow.code === 'on' ? 'ok' : stateNow.code === 'off' ? 'warn' : 'bad'}` }),
+          h('span', { class: 'sys-grow' }, h('b', null, 'Notify when a download finishes'),
+            h('span', { class: 'muted sys-block' }, stateNow.label))),
+        server
+          ? h('p', { class: 'muted sys-sub' },
+            server.enabled
+              ? `Server: push configured, ${num(server.subscriptions)} subscribed browser${server.subscriptions === 1 ? '' : 's'} in total.`
+              : 'Server: no VAPID keys, so nothing can be sent.')
+          : null,
+        h('p', { class: 'muted sys-sub' },
+          'A notification names a general item only; 18+ or unclassified downloads are announced without their title. Tapping one opens the Hub queue.'),
+        err,
+        actions.length ? h('div', { class: 'sys-actions' }, actions) : null));
+    }
+    paint().catch((e) => box.replaceChildren(h('p', { class: 'err' }, e.message)));
+    return [
+      h('p', { class: 'lead sys-lead' }, 'Push notifications for finished downloads, on this browser.'),
+      box,
+    ];
+  }
+
+  // Retry queue: clips parked until their file is published upstream,
+  // labelled 18+ or unknown exactly as the nav counters label them.
+  function systemRetry() {
+    const box = h('div', null, h('p', { class: 'empty' }, 'Loading ...'));
+    const urlInput = h('input', {
+      class: 'field', type: 'url', autocomplete: 'off', spellcheck: 'false',
+      placeholder: 'https://example.com/video', 'aria-label': 'Video URL to retry later',
+    });
+    const adultBox = h('input', { type: 'checkbox' });
+    const err = h('p', { class: 'err', hidden: true });
+    async function reload() {
+      const d = await api('/api/retry');
+      paint(d.items || []);
+    }
+    function paint(items) {
+      const rows = SYS.retryRows(items);
+      const addBtn = h('button', {
+        class: 'btn small', type: 'button',
+        onclick: async () => {
+          const url = urlInput.value.trim();
+          if (!url) { err.textContent = 'Paste a video URL first.'; err.hidden = false; return; }
+          addBtn.disabled = true;
+          err.hidden = true;
+          try {
+            const ch = adultBox.checked ? '18plus' : 'main';
+            const d = await post(`/api/retry/add?channel=${ch}&url=${encodeURIComponent(url)}`);
+            urlInput.value = '';
+            toast(d.added ? 'Queued - downloads automatically once available' : 'Already queued');
+            await reload();
+          } catch (e) { err.textContent = e.message; err.hidden = false; }
+          finally { addBtn.disabled = false; }
+        },
+      }, 'Schedule retry');
+      box.replaceChildren(card('Scheduled retries', 'queue', null,
+        h('p', { class: 'muted sys-sub' },
+          'Clips whose file is not published upstream yet are parked here and downloaded automatically once ready. A failed profile download queues them for you; you can also add one by hand. Entries are labelled 18+ or unknown, never assumed general.'),
+        rows.length ? rows.map((r) => h('div', { class: 'sys-row' },
+          h('span', { class: `dot ${r.due ? 'warn' : 'ok'}` }),
+          h('span', { class: 'sys-grow' },
+            h('b', null, r.label),
+            h('span', { class: `chip ${r.audience === 'adult' ? 'adult' : 'unclassified'}` },
+              r.audience === 'adult' ? '18+' : 'unknown'),
+            h('span', { class: 'muted sys-block' },
+              `try ${num(r.attempts + 1)} · next ${fmtWhen(r.nextAt)}${r.addedAt ? ` · queued ${fmtDate(r.addedAt)}` : ''}${r.error ? ` · ${r.error}` : ''}`)),
+          h('button', {
+            class: 'btn ghost small', type: 'button',
+            onclick: async (e) => {
+              e.currentTarget.disabled = true;
+              try {
+                await post(`/api/retry/run-one?id=${encodeURIComponent(r.id)}`);
+                toast('Retry started');
+                await reload();
+              } catch (ex) { err.textContent = ex.message; err.hidden = false; e.currentTarget.disabled = false; }
+            },
+          }, 'Retry now'),
+          h('button', {
+            class: 'btn ghost small danger', type: 'button',
+            onclick: async () => {
+              if (!confirm(`Cancel the scheduled retry for "${r.label}"?`)) return;
+              try {
+                await post(`/api/retry/remove?id=${encodeURIComponent(r.id)}`);
+                toast('Retry cancelled');
+                await reload();
+              } catch (ex) { err.textContent = ex.message; err.hidden = false; }
+            },
+          }, 'Cancel')))
+          : h('p', { class: 'empty' }, 'Nothing queued. Failed downloads of not-yet-published clips land here automatically.'),
+        h('label', { class: 'lbl sys-lbl' }, 'Video URL to retry later', urlInput),
+        h('label', { class: 'sys-check' }, adultBox, ' Save to 18+ channel'),
+        err,
+        h('div', { class: 'sys-actions' }, addBtn,
+          h('button', {
+            class: 'btn ghost small', type: 'button',
+            onclick: async () => {
+              try { await post('/api/retry/run'); toast('Retry sweep started'); await reload(); }
+              catch (e) { err.textContent = e.message; err.hidden = false; }
+            },
+          }, 'Run due retries now'))));
+    }
+    reload().catch((e) => box.replaceChildren(h('p', { class: 'err' }, e.message)));
+    return [
+      h('p', { class: 'lead sys-lead' }, 'The scheduled retry queue.'),
+      box,
+    ];
+  }
+
   function viewSystem(_params, r) {
     const tab = (r && r.systemTab) || 'overview';
     const body = {
       overview: systemOverview,
       routing: systemRouting,
+      downloads: systemDownloads,
+      rules: systemRules,
+      cookies: systemCookies,
+      notifications: systemNotifications,
+      retry: systemRetry,
       destinations: systemDestinations,
       storage: systemStorage,
       tools: systemTools,
     }[tab]();
     return [
       h('h1', null, 'System'),
-      h('p', { class: 'lead' }, 'Settings, distribution and conversion in one place. Only what needs a decision is shown first.'),
+      h('p', { class: 'lead' }, 'Settings, distribution, conversion and the classic settings in one place. Only what needs a decision is shown first.'),
       h('nav', { class: 'sys-tabs', 'aria-label': 'System sections' },
         SYS.TABS.map((t) => h('a', {
           href: SYS.href(t.id),

@@ -2110,6 +2110,21 @@ app.post('/api/push/unsubscribe', (req, res) => {
   res.json({ ok: true });
 });
 
+// POST /api/push/test -> send one test notification to every subscribed
+// browser (the Hub Notifications tab). Delivery is the push service's, so
+// the answer counts the subscriptions it was handed to, nothing more.
+app.post('/api/push/test', (req, res) => {
+  if (!pushEnabled) return res.status(400).json({ ok: false, error: 'Push is not configured' });
+  if (!pushSubs.length) return res.status(400).json({ ok: false, error: 'No browser is subscribed to notifications' });
+  sendPush({
+    title: 'Grabbit test notification',
+    body: 'Push notifications are working on this browser.',
+    tag: 'grabbit-test',
+    url: '/#/system/notifications',
+  });
+  res.json({ ok: true, subscriptions: pushSubs.length });
+});
+
 function sendPush(payload) {
   if (!pushEnabled || !pushSubs.length) return;
   const body = JSON.stringify(payload);
@@ -2134,8 +2149,8 @@ function notifyJobFinished(j) {
   const name = hidden ? '18+ or unclassified item' : j.title || j.filename || j.sourceUrl || 'download';
   sendPush(
     j.status === 'done'
-      ? { title: 'Download complete', body: name, tag: 'job-' + j.id, url: '/classic/?tab=queue' }
-      : { title: 'Download failed', body: name + (shown.error ? ' — ' + shown.error : ''), tag: 'job-' + j.id, url: '/classic/?tab=queue' }
+      ? { title: 'Download complete', body: name, tag: 'job-' + j.id, url: '/#/queue' }
+      : { title: 'Download failed', body: name + (shown.error ? ' — ' + shown.error : ''), tag: 'job-' + j.id, url: '/#/queue' }
   );
 }
 
@@ -10638,8 +10653,9 @@ async function attemptRetry(entry) {
 }
 
 let retryRunning = false;
+let retryRunQueued = false;
 async function runRetryCycle() {
-  if (retryRunning) return;
+  if (retryRunning) { retryRunQueued = true; return; }
   retryRunning = true;
   try {
     const now = Date.now();
@@ -10668,6 +10684,8 @@ async function runRetryCycle() {
   } finally {
     retryRunning = false;
     flushDownloaded();
+    // A retry-now that landed during this sweep asked for another pass.
+    if (retryRunQueued) { retryRunQueued = false; runRetryCycle(); }
   }
 }
 setInterval(runRetryCycle, 5 * 60 * 1000).unref();
@@ -10699,6 +10717,18 @@ app.post('/api/retry/remove', (req, res) => {
   res.json({ ok: true });
 });
 app.post('/api/retry/run', (req, res) => { runRetryCycle(); res.json({ ok: true }); });
+// POST /api/retry/run-one?id=... -> make one entry due and sweep now (the
+// Hub Retry tab's Retry now). The attempt itself runs in the sweep, with
+// the same backoff/give-up rules as a timed retry.
+app.post('/api/retry/run-one', (req, res) => {
+  const list = readRetryQueue();
+  const entry = list.find((e) => e.id === req.query.id);
+  if (!entry) return res.status(404).json({ ok: false, error: 'Retry entry not found' });
+  entry.nextAt = Date.now();
+  writeRetryQueue(list);
+  runRetryCycle();
+  res.json({ ok: true });
+});
 
 // POST /api/jobs/:id/cancel -> cancel a scheduled or still-queued job.
 app.post('/api/jobs/:id/cancel', (req, res) => {

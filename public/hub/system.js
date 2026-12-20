@@ -1,5 +1,5 @@
 'use strict';
-// Grabbit 3.1 P3a: Unified System page view model.
+// Grabbit 3.1 P3a/P3b: Unified System page view model.
 //
 // Pure shaping only: this file fetches nothing, stores nothing and makes no
 // audience or classification decision. hub.js loads the existing payloads
@@ -21,6 +21,11 @@
   const TABS = [
     { id: 'overview', label: 'Overview' },
     { id: 'routing', label: 'Routing' },
+    { id: 'downloads', label: 'Downloads' },
+    { id: 'rules', label: 'Rules' },
+    { id: 'cookies', label: 'Cookies' },
+    { id: 'notifications', label: 'Notifications' },
+    { id: 'retry', label: 'Retry' },
     { id: 'destinations', label: 'Destinations' },
     { id: 'storage', label: 'Storage' },
     { id: 'tools', label: 'Tools' },
@@ -219,7 +224,169 @@
     };
   }
 
-  const api = { TABS, ALIASES, isTab, href, resolve, sourceRow, decisions, routing, destState, destinations, storageGroups, tools };
+
+  // --- Download defaults (P3b) ---------------------------------------------
+  // The Classic view's default download options, in the same stored shape
+  // (localStorage grabbit.settings.v1, read/written by hub.js): there is no
+  // server endpoint for them, the defaults live in the browser that set
+  // them, and Classic and Hub now edit the one copy. Sanitising mirrors
+  // Classic exactly: known keys only, enum values coerced back to the
+  // default, folder kept a safe string.
+  const DEFAULTS = { dest: '', channel: 'main', navLib: 'main', folder: 'videos', quality: '', device: true, web: false, afmt: 'm4a', aq: '', container: 'mp4', smartRoute: false };
+  const DEFAULT_ENUMS = {
+    dest: ['', 'server', 'navidrome', 'audiobooks', 'stories', 'audio'],
+    channel: ['main', '18plus'],
+    navLib: ['main', 'kids'],
+    quality: ['', '2160', '1440', '1080', '720', '480', '360'],
+    afmt: ['best', 'm4a', 'mp3', 'opus', 'flac', 'wav', 'vorbis', 'aac', 'alac'],
+    aq: ['', '320', '256', '192', '160', '128', '96'],
+    container: ['mp4', 'mkv', 'webm'],
+  };
+  function sanitizeDefaults(stored) {
+    const out = { ...DEFAULTS };
+    const src = stored && typeof stored === 'object' ? stored : {};
+    for (const k of Object.keys(DEFAULTS)) if (k in src) out[k] = src[k];
+    for (const [k, allowed] of Object.entries(DEFAULT_ENUMS)) {
+      if (!allowed.includes(out[k])) out[k] = DEFAULTS[k];
+    }
+    out.folder = String(out.folder || 'videos').replace(/[^a-zA-Z0-9 _-]+/g, '').slice(0, 40) || 'videos';
+    out.device = !!out.device;
+    out.web = !!out.web;
+    out.smartRoute = !!out.smartRoute;
+    return out;
+  }
+  // The Hub Add form's destination value for these defaults, or null when
+  // there is none to restore: an 18+ default is never restored as the Hub
+  // form's choice (chosen on purpose, every time, as before), and smart
+  // routing wins over the plain destination like it does in Classic.
+  function hubDestForDefaults(d) {
+    const s = sanitizeDefaults(d);
+    if (s.smartRoute && (s.dest === '' || s.dest === 'server')) return 'smart';
+    if (s.dest === '') return s.channel === '18plus' ? null : 'main';
+    return s.dest;
+  }
+
+  // --- Download rules (P3b) --------------------------------------------------
+  // One rule from /api/rules: { id, name, enabled, auto, match, apply }.
+  // The summary is Classic's, word for word where it had words.
+  const RULE_DEST_NAMES = { '': 'Shorts', server: 'Server library', navidrome: 'Navidrome', audiobooks: 'Audiobooks', stories: 'Audio stories', audio: 'Other audio' };
+  function ruleSummary(r) {
+    const rule = r && typeof r === 'object' ? r : {};
+    const m = rule.match && typeof rule.match === 'object' ? rule.match : {};
+    const a = rule.apply && typeof rule.apply === 'object' ? rule.apply : {};
+    const when = [
+      m.site && `site ${m.site}`,
+      m.creator && `creator ${m.creator}`,
+      m.title && `title ${m.title}`,
+      m.mediaType,
+      m.minDuration && `≥${m.minDuration}s`,
+      m.maxDuration && `≤${m.maxDuration}s`,
+    ].filter(Boolean).join(', ') || 'everything';
+    const then = [
+      'dest' in a && RULE_DEST_NAMES[a.dest],
+      a.lib === 'kids' && 'kids library',
+      a.channel === '18plus' ? '18+' : a.channel,
+      a.folder && `/${a.folder}`,
+      a.audio && 'audio',
+      a.afmt,
+      a.aq && `${a.aq}k`,
+      a.quality && (a.quality === 'best' ? 'best quality' : `${a.quality}p`),
+      a.container,
+      a.web && 'web format',
+      a.sponsor && `sponsor ${a.sponsor}`,
+      'device' in a && (a.device === '1' ? 'to device' : 'no device'),
+      a.creatorOverride && `as ${a.creatorOverride}`,
+    ].filter(Boolean).join(', ') || 'defaults';
+    return `${when} → ${then}`;
+  }
+  // The editor's client-side checks; the server re-validates every field
+  // (sanitizeRules) and its error is shown verbatim when it refuses.
+  function ruleDraftError(draft) {
+    const d = draft && typeof draft === 'object' ? draft : {};
+    const m = d.match && typeof d.match === 'object' ? d.match : {};
+    if (m.minDuration && m.maxDuration && Number(m.minDuration) > Number(m.maxDuration)) {
+      return 'Minimum duration is longer than the maximum.';
+    }
+    return null;
+  }
+
+  // --- Cookies (P3b) ---------------------------------------------------------
+  // Stored cookie files from /api/cookies ({ name, size, updatedAt }),
+  // enriched by /api/health's cookie rows ({ cookies, expiresAt, expired })
+  // when health has loaded. Names, status and dates only: a cookie value
+  // is never in either payload and never rendered. A file that exists is
+  // in use - the backend has no disable switch, so none is offered.
+  function cookieRows(list, healthCookies) {
+    const health = new Map((Array.isArray(healthCookies) ? healthCookies : [])
+      .filter((c) => c && c.name).map((c) => [String(c.name), c]));
+    return (Array.isArray(list) ? list : [])
+      .filter((c) => c && c.name)
+      .map((c) => {
+        const name = String(c.name);
+        const extra = health.get(name) || null;
+        const expiresAt = extra && Number.isFinite(extra.expiresAt) ? extra.expiresAt : null;
+        const expired = !!(extra && extra.expired);
+        return {
+          name,
+          isDefault: name === 'default',
+          size: Number.isFinite(c.size) ? c.size : null,
+          updatedAt: Number.isFinite(c.updatedAt) ? c.updatedAt : null,
+          count: extra && Number.isSafeInteger(extra.cookies) ? extra.cookies : null,
+          expiresAt,
+          expired,
+          status: expired ? 'expired' : expiresAt ? 'active' : extra ? 'session' : 'unknown',
+        };
+      })
+      .sort((a, b) => a.name.localeCompare(b.name));
+  }
+
+  // --- Push notifications (P3b) ----------------------------------------------
+  // The honest states of this browser + server, in the order they block:
+  // unsupported browser, push not configured on the server (no VAPID keys),
+  // permission denied, subscribed, or ready to subscribe. configured /
+  // subscribed stay null while unknown, never a guessed no.
+  function pushState({ supported, permission, configured, subscribed } = {}) {
+    if (!supported) return { code: 'unsupported', label: 'This browser does not support push notifications.' };
+    if (configured === false) return { code: 'not-configured', label: 'Push is not configured on the server (no VAPID keys).' };
+    if (permission === 'denied') return { code: 'denied', label: 'Notifications are blocked for this site in the browser.' };
+    if (subscribed) return { code: 'on', label: 'Notifications are on for this browser.' };
+    if (configured === null || configured === undefined || subscribed === null || subscribed === undefined) {
+      return { code: 'unknown', label: 'Checking notification status ...' };
+    }
+    return { code: 'off', label: 'Notifications are off for this browser.' };
+  }
+
+  // --- Retry queue (P3b) -------------------------------------------------------
+  // Entries from /api/retry, labelled exactly as the P1 nav counters label
+  // them: 18+ when the entry targets the 18+ channel, a shorts import or
+  // the adults folder; otherwise unknown - a retry entry proves no general
+  // audience, so it is never labelled general. This is the owner view (the
+  // same list Classic showed); nothing here feeds a general surface.
+  function retryAudience(entry) {
+    const e = entry && typeof entry === 'object' ? entry : {};
+    return e.channel === '18plus' || e.dest === 'elite' || /^adults(\/|$)/.test(String(e.folder || ''))
+      ? 'adult' : 'unknown';
+  }
+  function retryRows(items, now = Date.now()) {
+    return (Array.isArray(items) ? items : [])
+      .filter((e) => e && e.id)
+      .map((e) => ({
+        id: String(e.id),
+        label: String(e.title || e.creator || e.url || 'Queued clip'),
+        creator: e.creator ? String(e.creator) : null,
+        url: e.url ? String(e.url) : null,
+        audience: retryAudience(e),
+        attempts: Number.isSafeInteger(e.attempts) && e.attempts >= 0 ? e.attempts : 0,
+        addedAt: Number.isFinite(e.addedAt) ? e.addedAt : null,
+        nextAt: Number.isFinite(e.nextAt) ? e.nextAt : null,
+        due: Number.isFinite(e.nextAt) && e.nextAt <= now,
+        // One line, capped: the full error belongs in the server log.
+        error: e.lastError ? String(e.lastError).split('\n')[0].slice(0, 160) : null,
+      }))
+      .sort((a, b) => (a.nextAt ?? Infinity) - (b.nextAt ?? Infinity));
+  }
+
+  const api = { TABS, ALIASES, isTab, href, resolve, sourceRow, decisions, routing, destState, destinations, storageGroups, tools, DEFAULTS, sanitizeDefaults, hubDestForDefaults, ruleSummary, ruleDraftError, cookieRows, pushState, retryAudience, retryRows };
   root.GrabbitSystem = api;
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
 })();

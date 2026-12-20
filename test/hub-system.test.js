@@ -42,9 +42,11 @@ const HEALTH = {
   ],
 };
 
-test('the five tabs, in mockup order, with stable hrefs', () => {
-  assert.deepEqual(sys.TABS.map((t) => t.id), ['overview', 'routing', 'destinations', 'storage', 'tools']);
-  assert.deepEqual(sys.TABS.map((t) => t.label), ['Overview', 'Routing', 'Destinations', 'Storage', 'Tools']);
+test('the ten tabs, in order, with stable hrefs', () => {
+  assert.deepEqual(sys.TABS.map((t) => t.id),
+    ['overview', 'routing', 'downloads', 'rules', 'cookies', 'notifications', 'retry', 'destinations', 'storage', 'tools']);
+  assert.deepEqual(sys.TABS.map((t) => t.label),
+    ['Overview', 'Routing', 'Downloads', 'Rules', 'Cookies', 'Notifications', 'Retry', 'Destinations', 'Storage', 'Tools']);
   assert.equal(sys.href('overview'), '#/system');
   assert.equal(sys.href('routing'), '#/system/routing');
   assert.equal(sys.href('tools'), '#/system/tools');
@@ -179,7 +181,7 @@ test('hub.js wires one System page, the aliases and the same source-rule write',
   for (const text of [
     'Downloads by source', '18+ destination (Adshortis)', 'Kept apart from every general app',
     'grouped by the disk it sits on', 'Web copy', 'System status',
-    'Download options, cookies, rules, playlists and notifications are in the classic view.',
+    'Advanced per-download options, playlists and music management are still in the classic view.',
     "href: '/classic/'", 'routing.jsonl',
   ]) {
     assert.ok(hubJs.includes(text), text);

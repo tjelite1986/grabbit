@@ -586,3 +586,25 @@ body.tik-immersive .flix-viewer { inset: 0; z-index: 40; }
   .sys-right { text-align: left; }
   .sys-seg button { padding: 7px 10px; }
 }
+
+/* P3b: Classic settings parity tabs (Downloads defaults, Rules, Cookies,
+   Notifications, Retry). Same rows/cards as P3a; forms wrap at phone width. */
+.sys-field { flex: 0 1 240px; padding: 8px 12px; }
+.sys-block { display: block; font-size: 13px; overflow-wrap: anywhere; }
+.sys-switch { display: inline-flex; align-items: center; gap: 7px; flex: none; color: var(--muted); font-size: 13px; cursor: pointer; }
+.sys-switch input { width: 19px; height: 19px; accent-color: var(--accent); }
+.sys-lbl { margin: 12px 0 0; }
+.sys-lbl .field { width: 100%; box-sizing: border-box; }
+.sys-cookie-text { font-family: ui-monospace, monospace; font-size: 12.5px; }
+.sys-actions { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 14px; }
+.sys-h { margin: 16px 0 4px; font-size: 14px; }
+.sys-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 0 16px; }
+.sys-pair { display: flex; gap: 8px; }
+.sys-pair .field { flex: 1 1 0; min-width: 0; }
+.sys-check { display: flex; align-items: center; gap: 8px; margin: 12px 0 0; font-size: 13.5px; color: var(--muted); cursor: pointer; }
+.sys-check input { width: 18px; height: 18px; accent-color: var(--accent); flex: none; }
+.sys-rule-edit { padding: 12px 0; border-bottom: 1px solid rgba(42, 38, 69, 0.6); }
+@media (max-width: 560px) {
+  .sys-field { flex: 1 1 100%; }
+  .sys-grid { grid-template-columns: 1fr; }
+}
