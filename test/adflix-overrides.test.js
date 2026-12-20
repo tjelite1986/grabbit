@@ -117,7 +117,8 @@ function imageStub(body, { status = 200, headers = {} } = {}, calls = []) {
       ok: status >= 200 && status < 300,
       status,
       headers: { get: (k) => headers[k.toLowerCase()] || null },
-      arrayBuffer: async () => body.buffer.slice(body.byteOffset, body.byteOffset + body.byteLength),
+      body: new Response(body).body,
+      arrayBuffer: async () => { throw new Error('the cache must stream, not buffer'); },
     };
   };
 }
@@ -157,6 +158,17 @@ test('the cache refuses non-images, oversize and http failures', async () => {
     fetchImpl: imageStub(JPEG, { headers: { 'content-length': String(99 * 1024 * 1024) } }),
   });
   await assert.rejects(big.ensure('https://images.example.test/big.jpg'), /too large/);
+  // No content-length (chunked): the stream is cut at the cap, not buffered.
+  let pulled = 0;
+  const endless = new ReadableStream({
+    pull(c) { pulled += 1; c.enqueue(new Uint8Array(1024 * 1024).fill(0xff)); },
+  });
+  const chunked = images.createImageCache(cacheDir, {
+    maxBytes: 4 * 1024 * 1024,
+    fetchImpl: async () => ({ ok: true, status: 200, headers: { get: () => null }, body: endless }),
+  });
+  await assert.rejects(chunked.ensure('https://images.example.test/endless.jpg'), /too large/);
+  assert.ok(pulled <= 8, `the reader stopped near the cap (pulled ${pulled} MiB)`);
   const gone = images.createImageCache(cacheDir,
     { fetchImpl: imageStub(JPEG, { status: 404 }) });
   await assert.rejects(gone.ensure('https://images.example.test/gone.jpg'), /404/);

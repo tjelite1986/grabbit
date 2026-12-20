@@ -16,6 +16,7 @@ const fs = require('fs');
 const path = require('path');
 const { safeFetch } = require('./url-guard');
 const { writeFileAtomicSync } = require('./state-file');
+const { readBodyCapped } = require('./bounded');
 
 const MAX_BYTES = 5 * 1024 * 1024;
 const TIMEOUT_MS = 15000;
@@ -70,14 +71,17 @@ function createImageCache(dir, {
       signal: AbortSignal.timeout(timeoutMs),
     });
     if (!res.ok) throw new Error(`image fetch answered HTTP ${res.status}`);
-    const declared = Number(res.headers && res.headers.get
-      ? res.headers.get('content-length')
-      : null);
-    if (Number.isFinite(declared) && declared > maxBytes) {
-      throw new Error('image is too large');
+    // Streamed under the cap (content-length is checked first as an early
+    // reject): arrayBuffer() would buffer a chunked body of any size before
+    // the size check ran.
+    let buf;
+    try {
+      buf = await readBodyCapped(res, maxBytes);
+    } catch (e) {
+      if (e.code === 'BODY_TOO_LARGE') throw new Error('image is too large');
+      throw e;
     }
-    const buf = Buffer.from(await res.arrayBuffer());
-    if (!buf.length || buf.length > maxBytes) throw new Error('image is too large');
+    if (!buf.length) throw new Error('the fetched image is empty');
     const kind = sniffImage(buf);
     if (!kind) throw new Error('the fetched bytes are not an image');
     fs.mkdirSync(dir, { recursive: true });
