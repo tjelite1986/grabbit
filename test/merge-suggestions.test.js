@@ -220,3 +220,46 @@ test('a duplicate-heavy 4,000-profile store answers in seconds, capped, total in
   assert.equal(r.items.length, 50);
   assert.ok(r.total > 10000, `total counts every scored pair, got ${r.total}`);
 });
+
+test('an oversized blocking bucket is reported as skipped, per audience scope', () => {
+  // 3.1 R2 fix 5: a bucket over MERGE_SUGGESTION_BUCKET_MAX is not compared,
+  // and the payload says so instead of a silently smaller total.
+  const raw = (id, name, audience, classifiedAs) => ({
+    id, name, audience, note: '', origin: 'manual', classifiedAs,
+    accounts: [], aliases: [], mergedFrom: [], createdAt: T0, updatedAt: T0,
+  });
+  const profiles = [];
+  // 501 general-bucket profiles share the prefix "zzq": one bucket, skipped.
+  for (let i = 0; i < 499; i++) profiles.push(raw(i + 1, `zzq${i}abc`, 'general', 'general'));
+  profiles.push(raw(500, 'zzqadultone', 'adult', 'adult'), raw(501, 'zzqadulttwo', 'adult', 'adult'));
+  const store = { ...P.emptyStore(), nextId: 502, profiles };
+  const all = P.mergeSuggestions(store, NO_STATS, { now: T0 });
+  assert.ok(all.skippedBuckets >= 1, `skipped ${all.skippedBuckets}`);
+  assert.equal(all.bucketMax, 500);
+  assert.ok(P.mergeSuggestions(store, NO_STATS, { now: T0, audience: 'general' }).skippedBuckets >= 1);
+  // 18+ scope: the two adult profiles were left out of the zzq bucket too.
+  assert.equal(P.mergeSuggestions(store, NO_STATS, { now: T0, audience: 'adult' }).skippedBuckets, 1);
+  // A small store skips nothing.
+  const small = storeWith([general('Quillmoravens'), general('Quillmoravns')]);
+  assert.equal(P.mergeSuggestions(small, NO_STATS, { now: T0 }).skippedBuckets, 0);
+});
+
+test('a bucket skipped only for other audiences is not reported in a scoped view', () => {
+  const raw = (id, name, audience, classifiedAs) => ({
+    id, name, audience, note: '', origin: 'manual', classifiedAs,
+    accounts: [], aliases: [], mergedFrom: [], createdAt: T0, updatedAt: T0,
+  });
+  const profiles = [];
+  for (let i = 0; i < 501; i++) profiles.push(raw(i + 1, `qqx${i}def`, 'adult', 'adult'));
+  profiles.push(raw(502, 'qqxgeneral', 'general', 'general'));
+  const store = { ...P.emptyStore(), nextId: 503, profiles };
+  assert.equal(P.mergeSuggestions(store, NO_STATS, { now: T0, audience: 'general' }).skippedBuckets, 0,
+    'a general view never reports a bucket skipped for 18+ profiles');
+  assert.ok(P.mergeSuggestions(store, NO_STATS, { now: T0, audience: 'adult' }).skippedBuckets >= 1);
+});
+
+test('the P6 card states the skip when the payload reports one', () => {
+  const hubJs = require('node:fs').readFileSync(require('node:path').join(__dirname, '..', 'public', 'hub', 'hub.js'), 'utf8');
+  assert.match(hubJs, /sug\.skippedBuckets = Number\(d\.skippedBuckets\) \|\| 0;/);
+  assert.match(hubJs, /if \(sug\.skippedBuckets > 0\) \{[\s\S]{0,200}This list may be incomplete/);
+});

@@ -4478,6 +4478,8 @@
         sug.items = (d.items || []).map((it) => CR.mergeSuggestionView(it)).filter(Boolean);
         sug.total = Number(d.total) || 0;
         sug.ttlDays = Number(d.ttlDays) || 90;
+        sug.skippedBuckets = Number(d.skippedBuckets) || 0;
+        sug.bucketMax = Number(d.bucketMax) || 500;
         sug.loaded = true;
         sug.cardErrors.clear();
       } catch (e) {
@@ -4620,6 +4622,12 @@
                 : sug.tab === 'unknown'
                   ? 'No merge suggestions involving unclassified profiles.'
                   : 'No possible duplicates found. Profiles whose names or accounts look alike will appear here.'));
+        if (sug.skippedBuckets > 0) {
+          parts.push(h('p', { class: 'note sug-skipped', role: 'note' },
+            `This list may be incomplete: ${num(sug.skippedBuckets)} very common name or account `
+            + `part${sug.skippedBuckets === 1 ? ' is' : 's are'} shared by more than ${num(sug.bucketMax)} profiles `
+            + 'and was not compared pair by pair. Search the profile list by name to check those by hand.'));
+        }
         parts.push(...sug.items.map(suggestionCard));
         if (sug.items.length < sug.total) {
           parts.push(sug.limit < 200

@@ -735,6 +735,7 @@ function suggestionReasons(a, b, preA, preB) {
 // labelled. Dismissed pairs stay out until their dismissal expires
 // (MERGE_SUGGESTION_TTL_MS after the dismissal). `limit` is capped at
 // MERGE_SUGGESTION_MAX; `total` counts every pair that passed, before the cap.
+// `skippedBuckets` counts the oversized blocking buckets left uncompared.
 function mergeSuggestions(store, stats, { limit = 50, audience = '', now = Date.now() } = {}) {
   const statMap = stats instanceof Map ? stats : new Map();
   const dismissed = new Set((store.mergeSuggestionDismissals || [])
@@ -765,9 +766,24 @@ function mergeSuggestions(store, stats, { limit = 50, audience = '', now = Date.
       if (acc.compact.length >= 3) block(`p:${acc.compact.slice(0, 3)}`, p);
     }
   }
+  // A profile that could be in a pair of the requested scope: the skip
+  // signal below counts only buckets the scope's own profiles were left out
+  // of, so a scoped view never reports a bucket for another audience's sake.
+  const inScope = (p) => {
+    if (!audience) return true;
+    const ea = effectiveAudience(p);
+    return audience === 'adult' ? ea === 'adult' : audience === 'general' ? ea === 'general' : ea !== 'adult';
+  };
   const pairs = new Map();
+  let skippedBuckets = 0;
   for (const set of buckets.values()) {
-    if (set.size < 2 || set.size > MERGE_SUGGESTION_BUCKET_MAX) continue;
+    if (set.size < 2) continue;
+    if (set.size > MERGE_SUGGESTION_BUCKET_MAX) {
+      let n = 0;
+      for (const p of set) if (inScope(p) && ++n >= 2) break;
+      if (n >= 2) skippedBuckets++;
+      continue;
+    }
     const sorted = [...set].sort((x, y) => x.id - y.id);
     for (let i = 0; i < sorted.length; i++) {
       for (let j = i + 1; j < sorted.length; j++) {
@@ -801,7 +817,13 @@ function mergeSuggestions(store, stats, { limit = 50, audience = '', now = Date.
       || y.aliases.length - x.aliases.length || x.id - y.id)[0];
     return { ...rest, profiles: views, targetId: target.id, sourceId: target.id === a.id ? b.id : a.id };
   });
-  return { items, total: scored.length, limit: cap, ttlDays: MERGE_SUGGESTION_TTL_MS / 86400000 };
+  // skippedBuckets: blocking buckets over MERGE_SUGGESTION_BUCKET_MAX that
+  // were not compared pair by pair, so `total` may miss duplicates; the UI
+  // states this when it is above zero (3.1 R2 fix 5).
+  return {
+    items, total: scored.length, limit: cap, ttlDays: MERGE_SUGGESTION_TTL_MS / 86400000,
+    skippedBuckets, bucketMax: MERGE_SUGGESTION_BUCKET_MAX,
+  };
 }
 
 // "Not the same person": remember the pair for MERGE_SUGGESTION_TTL_MS, then
