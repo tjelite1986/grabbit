@@ -1089,6 +1089,20 @@ test('smart route + classify on import: General goes to Shorts or Long Videos, 1
   assert.equal(filesUnder(path.join(root, 'downloads', 'review')).length, 0);
 });
 
+test('source rules: an 18+ rule also covers a link that lands on that source', async (t) => {
+  const s = await boot(t, { profileList: [{ name: 'Jane Doe', audience: 'general' }] });
+  const r = await fetch(`${s.base}/api/hub/source-rules`, {
+    method: 'POST', headers: { ...s.headers, 'Content-Type': 'application/json' }, body: JSON.stringify({ source: 'fikfap', rule: 'adult' }),
+  });
+  assert.equal(r.status, 200);
+  // fikfap is not on the built-in 18+ list: only the owner's rule makes it 18+.
+  const url = s.fakeUrl('video', 'generic', 'Jane Doe', 'lr1') + `?resolved=${encodeURIComponent('https://fikfap.com/post/1')}`;
+  const save = await s.save(url, 'main');
+  assert.equal(save.status, 422, JSON.stringify(save.body) + s.logs());
+  assert.match(save.body.error, /18\+/);
+  assert.deepEqual(s.generalFiles(), []);
+});
+
 test('source rules: the owner sets General or 18+ per source in Settings; 18+ still wins; removing a rule stops it', async (t) => {
   const s = await boot(t, { profileList: [{ name: 'Adult Star', audience: 'adult' }] });
   const rule = (source, r) => fetch(`${s.base}/api/hub/source-rules`, {

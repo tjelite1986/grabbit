@@ -49,3 +49,13 @@ test('audience.classify: a General rule never beats an 18+ signal; an 18+ rule a
   assert.equal(c({ creatorKey: 'x', site: 'pornhub', sourceRule: 'general' }), 'adult');
   assert.equal(c({ creatorKey: 'x', site: 'fikfap', sourceRule: 'adult', prior: 'general', priorByHand: true }), 'adult');
 });
+
+test('ruleFor: a landing URL brings in an 18+ rule, never a General one', () => {
+  const rules = SR.sanitize({ fikfap: 'adult', tiktok: 'general' });
+  // A generic short link that lands on the 18+-ruled site.
+  assert.equal(SR.ruleFor(rules, { site: 'generic', sourceUrl: 'https://short.example/x', resolvedUrl: 'https://fikfap.com/post/1' }), 'adult');
+  // The 18+ landing rule beats a General rule for the pasted site.
+  assert.equal(SR.ruleFor(rules, { site: 'tiktok', sourceUrl: 'https://vm.tiktok.com/x', resolvedUrl: 'https://fikfap.com/post/1' }), 'adult');
+  // A General landing site lends nothing.
+  assert.equal(SR.ruleFor(rules, { site: 'generic', sourceUrl: 'https://short.example/x', resolvedUrl: 'https://www.tiktok.com/@a/video/1' }), null);
+});

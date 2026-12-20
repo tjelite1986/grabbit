@@ -60,8 +60,15 @@ function exactIds({ site, extractor, sourceUrl }) {
 // The rule for one job's source, or null. An 18+ rule may match loosely, since
 // that only ever tightens. A General rule applies only to an exact match, so a
 // lookalike host (tiktok.net, tik-tok.com) never borrows a General rule.
-function ruleFor(rules, { site, extractor, sourceUrl } = {}) {
+function ruleFor(rules, { site, extractor, sourceUrl, resolvedUrl } = {}) {
   if (!rules) return null;
+  // Where a redirecting link landed (yt-dlp's webpage_url) can only bring in
+  // an 18+ rule: a short link must not dodge the owner's 18+ rule for the site
+  // it opens, and a landing page never supplies a General rule.
+  if (resolvedUrl) {
+    const landing = smartRouting.classifySource({ sourceUrl: resolvedUrl }).id;
+    if (Object.prototype.hasOwnProperty.call(rules, landing) && rules[landing] === 'adult') return 'adult';
+  }
   const id = smartRouting.classifySource({ site, extractor, sourceUrl }).id;
   if (!Object.prototype.hasOwnProperty.call(rules, id)) return null;
   const rule = rules[id];
