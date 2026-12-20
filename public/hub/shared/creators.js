@@ -683,7 +683,9 @@
           : null,
       ].filter(Boolean));
       const panel = panelFor(activeTab);
-      panelSlot.replaceChildren(...(Array.isArray(panel) ? panel : [panel]).filter(Boolean));
+      // Flattened like el(): callers pass nested arrays (Adflix's Films
+      // panel), and a nested array would otherwise be stringified.
+      panelSlot.replaceChildren(...[panel].flat(Infinity).filter(Boolean));
     }
     // Async entries create the shell with their media body first and fill
     // the header when the profile arrives; body/panel nodes are preserved

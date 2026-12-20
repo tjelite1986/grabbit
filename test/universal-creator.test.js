@@ -207,3 +207,11 @@ test('U6: isolation and version labels', () => {
   assert.match(version, /3\.1\.1/);
   assert.match(read('public/sw.js'), /const CACHE = 'grabbit-v35';/);
 });
+
+test('U6 fix: panel content is flattened like el(), so nested arrays render', () => {
+  // Adflix's Films panel passes [toolbar, [controls, count, grid, more]];
+  // a one-level spread stringified the inner array and hid the film grid.
+  const shared = read('public/hub/shared/creators.js');
+  assert.match(shared, /panelSlot\.replaceChildren\(\.\.\.\[panel\]\.flat\(Infinity\)\.filter\(Boolean\)\)/);
+  assert.doesNotMatch(shared, /panelSlot\.replaceChildren\(\.\.\.\(Array\.isArray\(panel\)/);
+});
