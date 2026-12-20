@@ -263,7 +263,9 @@ const AUDIO_OTHER_DIR = process.env.AUDIO_OTHER_DIR || path.join(DOWNLOAD_DIR, '
 // shown in messages), the default genre tag and the noun used in errors.
 const BOOK_LIBS = {
   audiobooks: { root: AUDIOBOOKS_DIR, shelf: 'audiobooks', genre: 'Audiobook', releasetype: 'audiobook', noun: 'audiobook' },
-  stories: { root: AUDIO_STORIES_DIR, shelf: 'audio-stories', genre: 'Audio Story', releasetype: 'audiobook', noun: 'audio story' },
+  // Stories are filed as a podcast (Audiobookshelf podcast library): the
+  // channel folder is the show, each story one episode file inside it.
+  stories: { root: AUDIO_STORIES_DIR, shelf: 'audio-stories', genre: 'Audio Story', releasetype: null, noun: 'audio story', episodes: true },
   audio: { root: AUDIO_OTHER_DIR, shelf: 'audio-other', genre: 'Audio', releasetype: null, noun: 'audio' },
 };
 function isBookDest(dest) {
@@ -2437,6 +2439,45 @@ function audiobookTags({ author, book, part, track, date, year, genres }, releas
     releasetype,
     // Clear the video-site leftovers (description, watch links) that yt-dlp's
     // --embed-metadata writes.
+    synopsis: '',
+    description: '',
+    comment: '',
+    purl: '',
+  };
+}
+
+// Podcast layout (BOOK_LIBS entries with episodes: true): <root>/<Show>/<Story>.ext,
+// and a chapter split as <Story> - NN - <Part>.ext in the same show folder. The
+// show is the author (the channel); the story is what the book is elsewhere.
+function episodeDir(root, author) {
+  return path.join(root, safeMusicPart(author, 'Unknown Author'));
+}
+function episodeFileName(story, part, ext, track) {
+  const s = clampBytes(safeMusicPart(story, 'Story'), track ? 110 : 180) || 'Story';
+  if (!track) return `${s}.${ext}`;
+  const p = clampBytes(safeMusicPart(part, 'Part'), 70) || 'Part';
+  return `${s} - ${String(track).padStart(2, '0')} - ${p}.${ext}`;
+}
+// The episode already in the show folder under this story's name, whatever its
+// audio extension, or null. The same story saved twice is one episode.
+function existingEpisode(dir, story) {
+  const stem = episodeFileName(story, null, 'x', null).slice(0, -2);
+  try {
+    return fs.readdirSync(dir).find((f) => AUDIO_FILE_RE.test(f) && f.slice(0, f.lastIndexOf('.')) === stem) || null;
+  } catch {
+    return null; // The show folder does not exist yet.
+  }
+}
+// Tags for an episode: album = show, so a player groups the episodes by show.
+function episodeTags({ author, part, date, year, genres }) {
+  return {
+    title: part,
+    artist: [author],
+    albumartist: author,
+    album: author,
+    tracknumber: '',
+    date: year ? date : null,
+    genre: genres,
     synopsis: '',
     description: '',
     comment: '',
@@ -9721,10 +9762,29 @@ async function produceAudio(job, meta, params, onProgress) {
     if (isBookDest(params.dest)) {
       const bl = BOOK_LIBS[params.dest];
       const book = audiobookMeta(meta, params, bl.genre);
-      const libDir = audiobookDir(bl.root, book.author, book.book);
+      const libDir = bl.episodes ? episodeDir(bl.root, book.author) : audiobookDir(bl.root, book.author, book.book);
+      let already = false;
       // Reserve the part number and write inside the folder lock: a second job
       // adding to the same book must not claim the same number.
       const finalName = await withBookFolderLock(libDir, async () => {
+        if (bl.episodes) {
+          // One file per story in the show folder; a story already there is
+          // left as it is instead of being saved a second time.
+          const have = existingEpisode(libDir, book.book);
+          if (have) {
+            already = true;
+            return have;
+          }
+          fs.mkdirSync(libDir, { recursive: true });
+          const name = episodeFileName(book.book, null, realExt, null);
+          try {
+            await tagAudio(outPath, episodeTags({ ...book, part: book.book }));
+          } catch (e) {
+            console.warn('episode tagging failed, saving untagged:', String(e.message || e));
+          }
+          fs.copyFileSync(outPath, path.join(libDir, name));
+          return name;
+        }
         fs.mkdirSync(libDir, { recursive: true });
         const existing = audiobookPartCount(libDir);
         // First file in a fresh book folder stays unnumbered — a one-file story
@@ -9743,10 +9803,14 @@ async function produceAudio(job, meta, params, onProgress) {
       const libPath = path.join(libDir, finalName);
       recordJobHistory(meta, params, `${bl.shelf}/${book.author}`, finalName, false);
       finishJob(job, {
-        saved: true, dest: params.dest, dir: book.book, filename: finalName, mime,
+        saved: true, dest: params.dest, dir: bl.episodes ? book.author : book.book, filename: finalName, mime,
         deliverable: !!params.device, finalPath: params.device ? libPath : null, deliverTemp: false,
         savedPaths: [libPath],
-        message: `Saved to ${bl.shelf}/${book.author}/${book.book}.`,
+        message: already
+          ? `Already in ${bl.shelf}/${book.author}: ${finalName} (not saved again).`
+          : bl.episodes
+            ? `Saved to ${bl.shelf}/${book.author}/${finalName}.`
+            : `Saved to ${bl.shelf}/${book.author}/${book.book}.`,
       });
     } else if (params.dest === 'server' || params.dest === 'navidrome') {
       const nav = params.dest === 'navidrome';
@@ -9882,7 +9946,7 @@ async function produceCut(job, meta, params, onProgress) {
   const bl = toBook ? BOOK_LIBS[params.dest] : null;
   const book = toBook ? audiobookMeta(meta, params, bl.genre) : null;
   const dir = toBook
-    ? audiobookDir(bl.root, book.author, book.book)
+    ? bl.episodes ? episodeDir(bl.root, book.author) : audiobookDir(bl.root, book.author, book.book)
     : audio
       ? AUDIO_DIR
       : serverSaveDir(params.folder, meta.creator);
@@ -9920,19 +9984,26 @@ async function produceCut(job, meta, params, onProgress) {
       // continuing the numbering of whatever the folder already holds.
       savedNames = await withBookFolderLock(dir, async () => {
         fs.mkdirSync(dir, { recursive: true });
-        const offset = audiobookPartCount(dir);
+        // Episodes: the parts of this one story already in the show folder.
+        const partPrefix = bl.episodes ? episodeFileName(book.book, 'x', 'x', 1).replace(/01 - x\.x$/, '') : null;
+        const offset = bl.episodes
+          ? fs.readdirSync(dir).filter((f) => AUDIO_FILE_RE.test(f) && f.startsWith(partPrefix)).length
+          : audiobookPartCount(dir);
         const names = [];
         for (let i = 0; i < files.length; i++) {
           const f = files[i];
           const src = path.join(tmpDir, f);
           const track = offset + i + 1;
           const part = chapterPartTitle(f, `${book.book} ${track}`);
+          const ext = safeExt(path.extname(f).slice(1), 'm4a');
           try {
-            await tagAudio(src, audiobookTags({ ...book, part, track }, bl.releasetype));
+            await tagAudio(src, bl.episodes
+              ? episodeTags({ ...book, part: `${book.book} - ${part}` })
+              : audiobookTags({ ...book, part, track }, bl.releasetype));
           } catch (e) {
             console.warn('audiobook tagging failed, saving untagged:', String(e.message || e));
           }
-          const name = audiobookFileName(part, safeExt(path.extname(f).slice(1), 'm4a'), track);
+          const name = bl.episodes ? episodeFileName(book.book, part, ext, track) : audiobookFileName(part, ext, track);
           fs.copyFileSync(src, path.join(dir, name));
           names.push(name);
         }
@@ -9956,7 +10027,7 @@ async function produceCut(job, meta, params, onProgress) {
     finishJob(job, {
       saved: true,
       dest: toBook ? params.dest : 'server',
-      dir: toBook ? book.book : serverShelf(params.folder, dir),
+      dir: toBook ? (bl.episodes ? book.author : book.book) : serverShelf(params.folder, dir),
       filename: savedNames[0],
       mime: single ? (audio ? audioMime(safeExt(path.extname(single).slice(1), 'm4a')) : videoMime(safeExt(path.extname(single).slice(1), 'mp4'))) : null,
       deliverable: !!params.device && !!single,
@@ -9964,7 +10035,7 @@ async function produceCut(job, meta, params, onProgress) {
       deliverTemp: false,
       savedPaths: savedNames.map((n) => path.join(dir, n)),
       message: toBook
-        ? `Saved ${savedNames.length} part(s) to ${bl.shelf}/${book.author}/${book.book}.`
+        ? `Saved ${savedNames.length} part(s) to ${bl.shelf}/${book.author}${bl.episodes ? '' : '/' + book.book}.`
         : `Saved ${savedNames.length} cut file(s) to library/${serverShelf(params.folder, dir)}.`,
     });
   } finally {

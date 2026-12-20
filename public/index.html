@@ -2709,7 +2709,9 @@
         } else if (isBooks) {
           msg = $('shSplit').checked
             ? 'Each chapter becomes a numbered part inside the book folder.'
-            : 'Audio only: saved as ' + BOOK_SHELF[bookDest] + '/<author>/<book>/. Turn on chapter splitting for a book that comes as one long file.';
+            : bookDest === 'stories'
+              ? 'Audio only: saved as one episode, audio-stories/<channel>/<story>. A story already there is not saved again.'
+              : 'Audio only: saved as ' + BOOK_SHELF[bookDest] + '/<author>/<book>/. Turn on chapter splitting for a book that comes as one long file.';
         } else if (!sheetAll) {
           const imp = sheetTarget && sheetTarget.imported;
           // Images: the same warning applies to both destinations (the photos
