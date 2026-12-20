@@ -164,6 +164,30 @@ test('backend: recentClassifyDecisions reads the log, adult names withheld', () 
   assert.deepEqual(P.classifyProfiles(s, [bert.id], 'general', T0 + 12).changed, []);
 });
 
+test('backend: a creator classified general and later 18+ leaves the general summary', () => {
+  const { store } = seeded();
+  const anna = byName(store, 'anna');
+  const bert = byName(store, 'bert');
+  let s = P.classifyProfiles(store, [anna.id, bert.id], 'general', T0 + 10).store;
+  s = P.classifyProfiles(s, [bert.id], 'adult', T0 + 11).store;
+  const recent = P.recentClassifyDecisions(s);
+  assert.equal(recent.length, 1);
+  assert.equal(recent[0].audience, 'general');
+  assert.deepEqual(recent[0].names, [anna.name], 'the now-18+ creator is not named');
+  assert.equal(recent[0].count, 1, 'nor counted');
+  assert.equal(recent[0].more, 0);
+  // Only that creator in the entry: the entry goes away.
+  let t2 = P.classifyProfiles(store, [bert.id], 'general', T0 + 10).store;
+  t2 = P.classifyProfiles(t2, [bert.id], 'adult', T0 + 11).store;
+  assert.deepEqual(P.recentClassifyDecisions(t2), []);
+  // Opted in, the name is still withheld.
+  const all = P.recentClassifyDecisions(s, 10, { includeAdult: true });
+  assert.ok(all.every((e) => !e.names.includes(bert.name)));
+  // A profile that no longer exists is neither named nor counted.
+  const gone = { ...s, profiles: s.profiles.filter((p) => p.id !== anna.id) };
+  assert.deepEqual(P.recentClassifyDecisions(gone), []);
+});
+
 test('backend: creator site filter narrows matching and list, opt-in only', () => {
   const { store, stats } = seeded();
   const all = P.list(store, stats, { status: 'unknown' });

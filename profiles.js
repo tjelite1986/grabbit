@@ -831,28 +831,38 @@ function dismissMergeSuggestion(store, aId, bId, now) {
 
 // The latest creator classification decisions from the store log, newest
 // first (3.1 P8 Review Center). Read-only shaping. The Review page is a
-// general context with no confirmed 18+ view, so 18+ decisions are left out
-// entirely unless the caller asks for them (includeAdult); even then an 18+
-// entry carries a count, never names. There is no revert here: 18+ is final
-// and no endpoint returns a general decision to unclassified.
+// general context with no confirmed 18+ view, so by default nothing 18+
+// reaches it: 18+ decisions are left out, and so is every profile that is
+// 18+ NOW (a creator classified general and later 18+ must not stay named,
+// or counted, under the old general entry), as is a profile that no longer
+// exists, whose audience cannot be checked. includeAdult keeps 18+ entries,
+// as counts only; names are never given for a profile that is 18+ now.
+// There is no revert here: 18+ is final and no endpoint returns a general
+// decision to unclassified.
 function recentClassifyDecisions(store, limit = 10, { includeAdult = false } = {}) {
-  const byId = new Map((store.profiles || []).map((p) => [p.id, p.name]));
+  const byId = new Map((store.profiles || []).map((p) => [p.id, p]));
+  const adultNow = (id) => { const p = byId.get(Number(id)); return Boolean(p) && effectiveAudience(p) === 'adult'; };
   const cap = Math.max(1, Math.min(50, Number(limit) || 10));
   return (Array.isArray(store.log) ? store.log : [])
     .filter((e) => e && e.action === 'classify' && AUDIENCES.includes(e.audience) && Array.isArray(e.ids) && e.ids.length)
-    .filter((e) => includeAdult || e.audience !== 'adult')
+    .map((e) => {
+      if (e.audience === 'adult' || includeAdult) return { e, ids: e.ids };
+      return { e, ids: e.ids.filter((id) => byId.has(Number(id)) && !adultNow(id)) };
+    })
+    .filter(({ e, ids }) => ids.length && (includeAdult || e.audience !== 'adult'))
     .slice(-cap)
     .reverse()
-    .map((e) => {
-      const names = e.audience === 'adult' ? [] : e.ids.map((id) => byId.get(Number(id))).filter(Boolean).slice(0, 5);
+    .map(({ e, ids }) => {
+      const names = e.audience === 'adult' ? []
+        : ids.filter((id) => !adultNow(id)).map((id) => byId.get(Number(id))).filter(Boolean).map((p) => p.name).slice(0, 5);
       return {
         at: Number(e.at) || null,
         kind: 'creators',
         audience: e.audience,
         reason: CLASSIFY_REASONS.includes(e.reason) ? e.reason : 'hand',
-        count: e.ids.length,
+        count: ids.length,
         names,
-        more: Math.max(0, e.ids.length - names.length),
+        more: Math.max(0, ids.length - names.length),
       };
     });
 }
