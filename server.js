@@ -9455,7 +9455,8 @@ async function runJob(job, params) {
     if (audience.isAdultSite(params.url, meta.sourceUrl, meta.resolvedUrl, meta.site) || (c && c.audience === 'adult')) {
       return failJob(job, `18+ sources cannot be saved to the ${lib} library.`);
     }
-    if (!c || c.degraded) {
+    // No item store means an earlier 18+ record cannot be read either.
+    if (!c || c.degraded || !ITEM_STORE) {
       return failJob(job, `The audience of this item could not be checked, so nothing is saved to the ${lib} library.`);
     }
   }

@@ -78,6 +78,17 @@ test('an unreadable profile store fails closed for the audio libraries', async (
   assert.match(String(job.error || ''), /could not be checked, so nothing is saved to the music library/);
 });
 
+test('an unavailable item store fails closed for the audio libraries', async (t) => {
+  // A directory where the SQLite file should be: the store cannot open.
+  const seed = (dataDir) => fs.mkdirSync(path.join(dataDir, 'items.db'));
+  const s = await boot(t, { media: true, seed });
+  const url = s.fakeUrl('video', 'youtube', 'Band', 'nav6');
+  const { started, job } = await s.runJob({ url, dest: 'navidrome' });
+  assert.equal(started.status, 200, JSON.stringify(started.body));
+  assert.equal(job.status, 'error', JSON.stringify(job) + s.logs());
+  assert.match(String(job.error || ''), /could not be checked, so nothing is saved to the music library/);
+});
+
 test('a general source is not refused (it reaches the audio step)', async (t) => {
   const s = await boot(t, { media: true });
   const url = s.fakeUrl('video', 'youtube', 'Band', 'nav2');
