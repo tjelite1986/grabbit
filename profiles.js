@@ -807,7 +807,8 @@ function mergeSuggestions(store, stats, { limit = 50, audience = '', now = Date.
     scored.push({ id: key, score, audience: pairAudience, bucket: a.audience, reasons, a, b });
   }
   scored.sort((x, y) => y.score - x.score || x.a.id - y.a.id || x.b.id - y.b.id);
-  const cap = Math.max(1, Math.min(MERGE_SUGGESTION_MAX, Number(limit) || 50));
+  const n = Math.floor(Number(limit));
+  const cap = Math.max(1, Math.min(MERGE_SUGGESTION_MAX, Number.isFinite(n) ? n : 50));
   // Profile views are built only for the page returned: a duplicate-heavy
   // store can score tens of thousands of pairs, and view() per pair (with
   // its history walk) was most of the endpoint's cost.
@@ -830,7 +831,18 @@ function mergeSuggestions(store, stats, { limit = 50, audience = '', now = Date.
 // it may be suggested again (the profiles may have changed meanwhile).
 // Additive store field only; audited in the store log like every other
 // profile decision. Re-dismissing refreshes the expiry.
+// A profile id as the dismiss body may carry it: a positive whole number,
+// or its decimal digits as a string. true, [1], '0x2', ' 2', 1.5 and the
+// like are refused rather than coerced by Number() into some profile id.
+function dismissId(v) {
+  if (typeof v === 'number' && Number.isSafeInteger(v) && v > 0) return v;
+  if (typeof v === 'string' && /^[1-9]\d{0,15}$/.test(v)) return Number(v);
+  throw bad('a and b must be profile ids');
+}
+
 function dismissMergeSuggestion(store, aId, bId, now) {
+  aId = dismissId(aId);
+  bId = dismissId(bId);
   const a = findProfile(store, aId);
   const b = findProfile(store, bId);
   if (a.id === b.id) throw bad('a profile cannot be dismissed against itself');

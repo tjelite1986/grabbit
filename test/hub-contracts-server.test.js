@@ -80,6 +80,29 @@ test('merge suggestions, dismiss and nav counters answer over HTTP', async (t) =
   assert.equal(all.body.items[0].reasons[0].code, 'similar_name');
   assert.equal((await get('/api/hub/profiles/merge-suggestions?audience=adult')).body.total, 0);
   assert.equal((await get('/api/hub/profiles/merge-suggestions?audience=bogus')).status, 400);
+  // limit: one plain whole number, clamped; anything else is refused (R2 fix 6).
+  assert.equal((await get('/api/hub/profiles/merge-suggestions?limit=1')).body.limit, 1);
+  assert.equal((await get('/api/hub/profiles/merge-suggestions?limit=9999')).body.limit, 200);
+  assert.equal((await get('/api/hub/profiles/merge-suggestions?limit=0')).body.limit, 1);
+  for (const bad of ['abc', '-5', '1e3', '0x10', '2.5', '', '1&limit=2']) {
+    const r = await get(`/api/hub/profiles/merge-suggestions?limit=${bad}`);
+    assert.equal(r.status, 400, `limit=${bad}: ${JSON.stringify(r.body)}`);
+  }
+  const post = async (body) => {
+    const r = await fetch(`${base}/api/hub/profiles/merge-suggestions/dismiss`, {
+      method: 'POST',
+      headers: { Cookie: cookie, 'Content-Type': 'application/json', Accept: 'application/json' },
+      body: JSON.stringify(body),
+    });
+    return { status: r.status, body: await r.json() };
+  };
+  // Dismiss ids: a positive whole number or its digits; never coerced.
+  for (const [a, b] of [[true, 2], [[1], 2], ['0x1', 2], [' 1', 2], [1.5, 2], [null, 2], [1, {}], [-1, 2], [0, 2], ['01', 2]]) {
+    const r = await post({ a, b });
+    assert.equal(r.status, 400, `${JSON.stringify({ a, b })}: ${JSON.stringify(r.body)}`);
+  }
+  assert.equal((await post({ a: 1, b: 999 })).status, 404, 'a well-formed unknown id is still 404');
+  assert.equal((await get('/api/hub/profiles/merge-suggestions')).body.total, 1, 'refused input dismissed nothing');
 
   const dismiss = await fetch(`${base}/api/hub/profiles/merge-suggestions/dismiss`, {
     method: 'POST',

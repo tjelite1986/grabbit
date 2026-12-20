@@ -4752,10 +4752,16 @@ app.get('/api/hub/profiles/merge-suggestions', (req, res) => {
   if (!['', 'general', 'adult', 'unknown'].includes(audience)) {
     return res.status(400).json({ ok: false, error: 'audience must be general, adult or unknown' });
   }
+  // limit: absent means 50; otherwise one plain whole number (no repeats,
+  // signs, exponents or hex), clamped to 1..200 by mergeSuggestions.
+  const rawLimit = req.query.limit;
+  if (rawLimit !== undefined && (typeof rawLimit !== 'string' || !/^\d{1,6}$/.test(rawLimit))) {
+    return res.status(400).json({ ok: false, error: 'limit must be a whole number' });
+  }
   try {
     const { store, stats } = readProfiles();
     res.set('Cache-Control', 'private, no-store');
-    res.json({ ok: true, ...profiles.mergeSuggestions(store, stats, { audience, limit: Number(req.query.limit) || 50 }) });
+    res.json({ ok: true, ...profiles.mergeSuggestions(store, stats, { audience, limit: rawLimit === undefined ? 50 : Number(rawLimit) }) });
   } catch (e) {
     profileError(res, e);
   }
