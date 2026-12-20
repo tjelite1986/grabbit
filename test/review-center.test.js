@@ -235,6 +235,7 @@ test('wiring: shared creator cards, existing endpoints, counter href, sw precach
   const reviewRoute = serverJs.slice(serverJs.indexOf("app.get('/api/hub/review',"), serverJs.indexOf("app.get('/api/hub/review/groups'"));
   assert.doesNotMatch(reviewRoute, /items: ITEM_STORE \? ITEM_STORE\.counts\(\)/);
   assert.doesNotMatch(reviewRoute, /counts\.adult|counts\.items\b/);
+  // The behaviour itself is checked over HTTP in audience-gate.test.js.
   assert.match(serverJs, /itemSites: ITEM_STORE && ITEM_STORE\.unknownSites/);
   assert.match(read('public/hub/index.html'), /<script src="\/hub\/review\.js"><\/script>/);
   const sw = read('public/sw.js');

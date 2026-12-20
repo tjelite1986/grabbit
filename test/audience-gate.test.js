@@ -446,6 +446,11 @@ test('review queue: a creator once delivered is refused until classified by hand
   assert.deepEqual(refused.body.changed, []);
   assert.equal((await s.save(adultUrl, 'main')).status, 422);
   assert.equal((await jpost('/api/hub/review/items', { audience: 'maybe', ids: [1] })).status, 400);
+  // The general Review summary carries no adult count and no total one
+  // could be derived from (R2 fix 3), although an 18+ item now exists.
+  const summary = await jget('/api/hub/review');
+  assert.deepEqual(Object.keys(summary.items).sort(), ['general', 'refusedUnknown', 'unknown']);
+  assert.ok(summary.recent.every((e) => e.audience !== 'adult'), JSON.stringify(summary.recent));
 });
 
 test('review groups: a whole group is classified only with its exact count, and only that group', async (t) => {
