@@ -46,6 +46,9 @@ const inbox = require('./inbox');
 const mediaViewer = require('./media-viewer');
 const adshortisLibrary = require('./adshortis-library');
 const adflixLibrary = require('./adflix-library');
+const adflixOverrides = require('./adflix-overrides');
+const adflixImages = require('./adflix-images');
+const tpdb = require('./tpdb');
 const { copyInto } = require('./safe-copy');
 const { clampBytes, safeCreator, safeTitle, safeMusicPart } = require('./name-safety');
 const {
@@ -7087,28 +7090,117 @@ if (ADS_FOLDER_PAGE) app.get('/api/hub/adshortis/file', (req, res) => {
 // ADFLIX_LIBRARY: an 18+ film library (`<section>/<studio>/...` with .nfo
 // metadata and posters), mounted read-only. Opt-in: unset, the hub has no
 // Adflix page and these routes answer 404. See adflix-library.js.
+//
+// TPDB metadata (3.1.2): TPDB_API_KEY in the environment turns on the
+// metadata search in the Adflix page (see tpdb.js; the key is read from
+// the env at call time and never logged or returned). A candidate the
+// owner confirms is stored as an override in the data dir
+// (adflix-overrides.js) -- the library itself is never written -- and
+// applied, labelled source TPDB, over the library metadata. Remote
+// pictures (an .nfo thumb URL, a confirmed override's image, a search
+// candidate's image) are fetched server-side into a data-dir cache
+// (adflix-images.js), never hotlinked. Everything here stays behind
+// the same gate as the films: no Adflix library, no routes; nothing
+// reaches the dashboard, general search or the nav counters.
 const ADFLIX_LIBRARY = process.env.ADFLIX_LIBRARY ? adflixLibrary.createLibrary(process.env.ADFLIX_LIBRARY) : null;
+const ADFLIX_OVERRIDES = adflixOverrides.createStore(path.join(DATA_DIR, 'adflix-overrides.json'));
+const ADFLIX_IMAGE_CACHE = adflixImages.createImageCache(path.join(DATA_DIR, 'adflix-image-cache'));
+const TPDB_PROVIDER = tpdb.createProvider();
+// Candidate image URLs a search just returned, so the picker can show
+// them through the cache without the image route becoming an open
+// proxy: only a URL named here, by a confirmed override, or by a
+// listed film's .nfo is ever fetched. Bounded, expiring, in memory.
+const adflixCandidateImages = new Map(); // url -> expiry ms
+function rememberCandidateImages(candidates) {
+  const now = Date.now();
+  for (const [url, expiry] of adflixCandidateImages) {
+    if (expiry <= now) adflixCandidateImages.delete(url);
+  }
+  for (const c of candidates) {
+    if (c.imageUrl) adflixCandidateImages.set(c.imageUrl, now + 60 * 60000);
+  }
+  while (adflixCandidateImages.size > 1000) {
+    adflixCandidateImages.delete(adflixCandidateImages.keys().next().value);
+  }
+}
+const adflixNotConfigured = (res) =>
+  res.status(404).json({ ok: false, error: 'The Adflix library is not configured' });
+function sendAdflixImage(res, file) {
+  res.setHeader('Content-Security-Policy', "sandbox; default-src 'none'");
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.sendFile(file, { dotfiles: 'allow', cacheControl: false, headers: { 'Cache-Control': 'private, no-store' } }, (err) => {
+    if (err && !res.headersSent) res.status(404).end();
+  });
+}
+// A remote picture through the cache, or a plain 404 the page reads as
+// "no picture" (initial-disc fallback), never an error page.
+async function sendAdflixRemoteImage(res, url) {
+  try {
+    sendAdflixImage(res, await ADFLIX_IMAGE_CACHE.ensure(url));
+  } catch {
+    if (!res.headersSent) res.status(404).json({ ok: false, error: 'No picture available' });
+  }
+}
 
 // GET /api/hub/adflix -> every film with its metadata, newest first.
+// A confirmed TPDB override replaces the descriptive fields (title,
+// year, date, plot, runtime, genres, cast) and is labelled metaSource
+// 'tpdb'; the studio stays the library folder name, because that is
+// what groups the film, and the override's studio rides along in the
+// override summary. `performers` names every cast member who has a
+// picture (override > .nfo thumb > .actors) or a TPDB override.
 app.get('/api/hub/adflix', (req, res) => {
-  if (!ADFLIX_LIBRARY) return res.status(404).json({ ok: false, error: 'The Adflix library is not configured' });
-  const items = ADFLIX_LIBRARY.list({ fresh: req.query.fresh === '1' }).map((i) => ({
-    id: i.id,
-    studio: i.studio,
-    title: i.title,
-    year: i.year,
-    date: i.date,
-    plot: i.plot,
-    runtime: i.runtime,
-    genres: i.genres,
-    actors: i.actors,
-    poster: !!i.poster,
-    thumb: !!i.thumb,
-    bytes: i.bytes,
-    mtime: i.mtime,
-  }));
+  if (!ADFLIX_LIBRARY) return adflixNotConfigured(res);
+  const imageKinds = ADFLIX_LIBRARY.performerImageKinds();
+  const items = ADFLIX_LIBRARY.list({ fresh: req.query.fresh === '1' }).map((i) => {
+    const o = ADFLIX_OVERRIDES.film(i.id);
+    return {
+      id: i.id,
+      studio: i.studio,
+      title: (o && o.title) || i.title,
+      year: (o && o.year) || i.year,
+      date: (o && o.date) || i.date,
+      plot: (o && o.plot) || i.plot,
+      runtime: (o && o.runtime) || i.runtime,
+      genres: o && o.genres.length ? o.genres : i.genres,
+      actors: o && o.actors.length ? o.actors : i.actors,
+      poster: !!i.poster,
+      thumb: !!i.thumb,
+      bytes: i.bytes,
+      mtime: i.mtime,
+      metaSource: o ? 'tpdb' : null,
+      overrideImage: !!(o && o.imageUrl),
+      override: o ? {
+        provider: o.provider, kind: o.kind, providerId: o.providerId,
+        studio: o.studio, savedAt: o.savedAt,
+      } : null,
+    };
+  });
+  const performers = {};
+  const named = new Set();
+  for (const i of items) for (const name of i.actors) named.add(name);
+  for (const name of named) {
+    const o = ADFLIX_OVERRIDES.performer(name);
+    const image = o && o.imageUrl ? 'override' : imageKinds[name] || null;
+    if (!image && !o) continue;
+    performers[name] = {
+      image,
+      metaSource: o ? 'tpdb' : null,
+      override: o ? {
+        provider: o.provider, providerId: o.providerId, name: o.name,
+        aliases: o.aliases, gender: o.gender, birthday: o.birthday,
+        nationality: o.nationality, savedAt: o.savedAt,
+      } : null,
+    };
+  }
   res.setHeader('Cache-Control', 'private, no-store');
-  res.json({ ok: true, total: items.length, items });
+  res.json({
+    ok: true,
+    total: items.length,
+    items,
+    performers,
+    tpdbConfigured: TPDB_PROVIDER.isConfigured(),
+  });
 });
 
 // GET /api/hub/adflix/file?id=<film id>&v=video|poster|thumb[&download=1]
@@ -7123,6 +7215,128 @@ app.get('/api/hub/adflix/file', (req, res) => {
   res.sendFile(file, { dotfiles: 'allow', cacheControl: false, headers: { 'Cache-Control': 'private, max-age=3600' } }, (err) => {
     if (err && !res.headersSent) res.status(err.status === 416 ? 416 : 404).end();
   });
+});
+
+// GET /api/hub/adflix/performer-image?name=<cast name> -> the
+// performer's picture by priority: confirmed TPDB override image,
+// then the library's own (.nfo thumb, then .actors). 404 = no
+// picture; the page shows the initial disc.
+app.get('/api/hub/adflix/performer-image', async (req, res) => {
+  if (!ADFLIX_LIBRARY) return adflixNotConfigured(res);
+  const name = String(req.query.name || '');
+  const o = ADFLIX_OVERRIDES.performer(name);
+  if (o && o.imageUrl) return sendAdflixRemoteImage(res, o.imageUrl);
+  const local = ADFLIX_LIBRARY.resolvePerformerImage(name);
+  if (local) return sendAdflixImage(res, local);
+  const src = ADFLIX_LIBRARY.performerImageSource(name);
+  if (src && src.kind === 'remote') return sendAdflixRemoteImage(res, src.url);
+  return res.status(404).json({ ok: false, error: 'No picture available' });
+});
+
+// GET /api/hub/adflix/film-image?id=<film id> -> the confirmed TPDB
+// override's image for a film, through the cache. 404 without one;
+// the tile keeps its library frame/poster.
+app.get('/api/hub/adflix/film-image', async (req, res) => {
+  if (!ADFLIX_LIBRARY) return adflixNotConfigured(res);
+  const id = String(req.query.id || '');
+  const o = ADFLIX_LIBRARY.get(id) ? ADFLIX_OVERRIDES.film(id) : null;
+  if (!o || !o.imageUrl) return res.status(404).json({ ok: false, error: 'No picture available' });
+  return sendAdflixRemoteImage(res, o.imageUrl);
+});
+
+// GET /api/hub/adflix/meta/status -> whether TPDB search is configured
+// (the key itself is never reported, in any form).
+app.get('/api/hub/adflix/meta/status', (req, res) => {
+  if (!ADFLIX_LIBRARY) return adflixNotConfigured(res);
+  res.setHeader('Cache-Control', 'private, no-store');
+  res.json({ ok: true, provider: 'tpdb', configured: TPDB_PROVIDER.isConfigured() });
+});
+
+// GET /api/hub/adflix/meta/search?kind=film|performer&q=... -> ranked
+// TPDB candidates for the picker. Searching changes nothing; only an
+// explicit confirm below stores an override. Candidate images are
+// addressed through the candidate-image route, never hotlinked.
+app.get('/api/hub/adflix/meta/search', async (req, res) => {
+  if (!ADFLIX_LIBRARY) return adflixNotConfigured(res);
+  const kind = req.query.kind === 'performer' ? 'performer' : 'film';
+  const q = String(req.query.q || '').trim().slice(0, 200);
+  if (!q) return res.status(400).json({ ok: false, error: 'Missing q' });
+  try {
+    const { candidates, warnings } = kind === 'performer'
+      ? await TPDB_PROVIDER.searchPerformers(q)
+      : await TPDB_PROVIDER.searchFilms(q);
+    rememberCandidateImages(candidates);
+    res.setHeader('Cache-Control', 'private, no-store');
+    res.json({
+      ok: true,
+      kind,
+      warnings,
+      candidates: candidates.map((c) => ({
+        ...c,
+        image: c.imageUrl
+          ? `/api/hub/adflix/meta/candidate-image?url=${encodeURIComponent(c.imageUrl)}`
+          : null,
+      })),
+    });
+  } catch (e) {
+    const code = e instanceof tpdb.TpdbError ? e.code : 'http';
+    const status = code === 'not-configured' ? 503 : code === 'rate-limited' ? 429 : 502;
+    res.status(status).json({ ok: false, code, error: String(e.message || e) });
+  }
+});
+
+// GET /api/hub/adflix/meta/candidate-image?url=... -> a candidate
+// picture a search just returned, through the cache. Any other URL
+// is refused: this route is not a general image proxy.
+app.get('/api/hub/adflix/meta/candidate-image', async (req, res) => {
+  if (!ADFLIX_LIBRARY) return adflixNotConfigured(res);
+  const url = String(req.query.url || '');
+  const expiry = adflixCandidateImages.get(url);
+  if (!expiry || expiry <= Date.now()) {
+    return res.status(404).json({ ok: false, error: 'No picture available' });
+  }
+  return sendAdflixRemoteImage(res, url);
+});
+
+// POST /api/hub/adflix/meta/confirm { targetType, target, candidate }
+// -> store the owner's picked candidate as the override for a listed
+// film (target = film id) or a named performer (target = cast name).
+// This explicit confirm is the only way metadata is ever applied.
+app.post('/api/hub/adflix/meta/confirm', (req, res) => {
+  if (!ADFLIX_LIBRARY) return adflixNotConfigured(res);
+  const body = req.body && typeof req.body === 'object' ? req.body : {};
+  const target = typeof body.target === 'string' ? body.target : '';
+  let row = null;
+  if (body.targetType === 'film') {
+    if (!ADFLIX_LIBRARY.get(target)) {
+      return res.status(404).json({ ok: false, error: 'That film is not in the Adflix library' });
+    }
+    row = ADFLIX_OVERRIDES.confirmFilm(target, body.candidate);
+  } else if (body.targetType === 'performer') {
+    const named = ADFLIX_LIBRARY.list()
+      .some((i) => (i.actors || []).includes(target));
+    if (!named) {
+      return res.status(404).json({ ok: false, error: 'That performer is not named in the Adflix library' });
+    }
+    row = ADFLIX_OVERRIDES.confirmPerformer(target, body.candidate);
+  } else {
+    return res.status(400).json({ ok: false, error: 'targetType must be film or performer' });
+  }
+  if (!row) return res.status(400).json({ ok: false, error: 'The candidate names no TPDB record' });
+  res.json({ ok: true, override: row });
+});
+
+// POST /api/hub/adflix/meta/unlink { targetType, target } -> remove
+// the override; the film/performer returns to its library metadata.
+app.post('/api/hub/adflix/meta/unlink', (req, res) => {
+  if (!ADFLIX_LIBRARY) return adflixNotConfigured(res);
+  const body = req.body && typeof req.body === 'object' ? req.body : {};
+  const target = typeof body.target === 'string' ? body.target : '';
+  let removed;
+  if (body.targetType === 'film') removed = ADFLIX_OVERRIDES.unlinkFilm(target);
+  else if (body.targetType === 'performer') removed = ADFLIX_OVERRIDES.unlinkPerformer(target);
+  else return res.status(400).json({ ok: false, error: 'targetType must be film or performer' });
+  res.json({ ok: true, removed });
 });
 
 app.get('/api/folders', (_req, res) => {
