@@ -24,7 +24,8 @@
 // v25: advanced download sheet + remaining Classic functions (3.1 P3c).
 // v26: share target, PWA shortcuts, privacy mode, music library (3.1 P3d).
 // v30: Metadata & Tags Workbench view model (public/hub/metadata.js) for 3.1 P7.
-const CACHE = 'grabbit-v30';
+// v31: Review Center view model (public/hub/review.js) for 3.1 P8.
+const CACHE = 'grabbit-v31';
 const SHELL = [
   '/',
   '/share',
@@ -34,6 +35,7 @@ const SHELL = [
   '/hub/dashboard.js',
   '/hub/system.js',
   '/hub/metadata.js',
+  '/hub/review.js',
   '/hub/download.js',
   '/hub/entry.js',
   '/hub/shared/links.js',

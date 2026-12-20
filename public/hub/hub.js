@@ -4648,36 +4648,155 @@
       h('button', { class: 'btn small ghost danger', type: 'button', onclick: () => set('adult') }, 'Classify 18+'));
   }
 
-  // --- Review queue ----------------------------------------------------------
-  // Creators no one has classified, and the items general apps refused. Every
-  // decision is by hand; 18+ is final.
+  // --- Review Center (3.1 P8) ------------------------------------------------
+  // A work queue over the existing classification backend: unclassified
+  // creators grouped by source, unclassified items, every decision by hand
+  // through the existing endpoints with their old semantics (general or
+  // 18+, 18+ final, a General-source suggestion still needs the owner's
+  // confirm). Shaping lives in public/hub/review.js; loading and writes
+  // stay here. Refused is an item delivery outcome, not a classification,
+  // and its filter is off by default. There is no undo button: the backend
+  // has no revert (18+ is final by policy, and no endpoint returns a
+  // general decision to unclassified), so latest decisions are listed
+  // without a fake undo.
+  const RV = window.GrabbitReview;
+  // Decisions made in this visit, labelled as session decisions next to
+  // the server's creator classify log. Never persisted in the browser.
+  const reviewSessionDecisions = [];
+
   function viewReview() {
+    const filters = RV.defaultFilters();
+    const ctl = { group: null, groupLabel: '', refresh: () => {} };
+    const summaryBox = h('div', null, h('p', { class: 'empty' }, 'Loading ...'));
+    const decisionsBox = h('div');
+    const groups = reviewGroups(ctl, filters);
+    const creators = reviewCreators(ctl, filters);
+    const items = reviewItems(filters);
+    ctl.refresh = () => { groups.fill(); creators.fill(); items.fill(); fillSummary(); };
+    ctl.applyFilters = () => {
+      groups.fill(); creators.reset(); items.reset(); fillSummary();
+      groups.box.hidden = filters.type === 'items';
+      creators.box.hidden = filters.type === 'items';
+      items.box.hidden = filters.type === 'creators';
+    };
+
+    async function fillSummary() {
+      try {
+        const d = await api('/api/hub/review');
+        state.review = d;
+        const s = RV.queueSummary(d, state.counters);
+        const kind = RV.emptyKind({ summary: s, filters });
+        const stat = (value, label) => h('div', { class: 'pf-stat' },
+          h('b', null, value == null ? '-' : num(value)), h('span', null, label));
+        const parts = [
+          h('div', { class: 'pf-stats review-stats' },
+            stat(s.creators, 'creators unclassified'),
+            stat(s.itemsUnknown, 'items unclassified'),
+            stat(s.itemsRefusedUnknown, 'of them refused by a general app')),
+        ];
+        if (s.counterMatches === false) {
+          parts.push(h('p', { class: 'note' }, `The nav counter says ${num(s.counterValue)} creators; this page says ${num(s.creators)}. Reload to resync.`));
+        }
+        if (kind === 'all-clear') {
+          parts.push(h('div', { class: 'review-allclear' },
+            h('p', { class: 'review-allclear-title' }, 'Every creator is classified.'),
+            h('p', { class: 'muted' }, 'No unclassified items are waiting either. New downloads that need a decision will appear here.')));
+        }
+        summaryBox.replaceChildren(...parts);
+        decisionsBox.replaceChildren(reviewDecisions(d.recent));
+        updateNav();
+      } catch (e) {
+        summaryBox.replaceChildren(h('p', { class: 'empty' }, e.message));
+      }
+    }
+
+    const search = h('input', { class: 'field', type: 'search', placeholder: 'Search creators and items', 'aria-label': 'Search the review queue' });
+    let searchTimer;
+    search.addEventListener('input', () => {
+      clearTimeout(searchTimer);
+      searchTimer = setTimeout(() => { filters.q = search.value; ctl.applyFilters(); }, 250);
+    });
+    const typeBar = h('div', { class: 'toolbar review-types', role: 'tablist', 'aria-label': 'Queue type' },
+      RV.TYPES.map((t) => h('button', {
+        class: `btn small${t === filters.type ? ' on' : ' ghost'}`, type: 'button', role: 'tab',
+        'aria-selected': String(t === filters.type),
+        onclick: (e) => {
+          filters.type = t;
+          for (const b of typeBar.children) { b.classList.toggle('on', b === e.currentTarget); b.classList.toggle('ghost', b !== e.currentTarget); b.setAttribute('aria-selected', String(b === e.currentTarget)); }
+          ctl.applyFilters();
+        },
+      }, t === 'all' ? 'All' : t === 'creators' ? 'Creators' : 'Items')));
+    const sourceSel = h('select', { class: 'field', 'aria-label': 'Filter by source' },
+      h('option', { value: '' }, 'All sources'));
+    sourceSel.addEventListener('change', () => { filters.source = sourceSel.value; ctl.applyFilters(); });
+    // Refused only: off by default (P8). It narrows the items section.
+    const refusedOnly = h('input', { type: 'checkbox', checked: filters.refusedOnly });
+    refusedOnly.addEventListener('change', () => { filters.refusedOnly = refusedOnly.checked; items.reset(); });
+    ctl.fillSources = (groupRows, itemSites) => {
+      const keep = sourceSel.value;
+      sourceSel.replaceChildren(h('option', { value: '' }, 'All sources'),
+        ...RV.sourceOptions(groupRows, itemSites).map((o) => h('option', { value: o.site },
+          `${o.site} (${num(o.creators)} creators, ${num(o.items)} items)`)));
+      sourceSel.value = [...sourceSel.options].some((o) => o.value === keep) ? keep : '';
+      filters.source = sourceSel.value;
+    };
+
+    fillSummary();
     return [
       h('h1', null, 'Review'),
       h('p', { class: 'lead' }, 'General apps only take creators and items you classified by hand. Everything else waits here.'),
-      h('p', { class: 'note' }, 'Having been delivered before is not a classification. 18+ always wins and is final: an 18+ creator or item is never classified general again.'),
-      ...reviewCreatorCards(),
-      reviewItems(),
+      summaryBox,
+      h('div', { class: 'toolbar review-filters' }, typeBar, sourceSel, search,
+        h('label', { class: 'muted' }, refusedOnly, ' Refused only (items)')),
+      h('p', { class: 'muted small' }, 'On a focused card: G general, A 18+, Space select, D details, J/K move. Focus advances after a decision.'),
+      groups.box,
+      creators.box,
+      items.box,
+      decisionsBox,
+      h('details', { class: 'review-explain' },
+        h('summary', null, 'How classification works'),
+        h('p', { class: 'note' }, 'Having been delivered before is not a classification. 18+ always wins and is final: an 18+ creator or item is never classified general again.'),
+        h('p', { class: 'note' }, 'Grouped by the exact sites and the exact channels their files were delivered to. Delivered before is not a classification: look at a group before you classify it.'),
+        h('p', { class: 'note' }, 'TikTok, Facebook, Instagram and YouTube are General sources: a group from only those sites is suggested General. A suggestion never applies itself; Confirm records that you accepted it.'),
+        h('p', { class: 'note' }, 'Refused means a general app turned an unclassified item away; it is not a classification of its own. Item pictures stay hidden until the item is classified.')),
     ];
+  }
+
+  // Latest decisions: the server's creator classify log plus this
+  // session's decisions (items included, labelled). No undo: the backend
+  // cannot revert a classification, and 18+ is final by policy.
+  function reviewDecisions(recent) {
+    const server = (Array.isArray(recent) ? recent : []).map((e) => RV.decisionEntry(e)).filter(Boolean);
+    const session = reviewSessionDecisions.map((e) => RV.decisionEntry(e)).filter(Boolean);
+    const row = (d, tag) => h('li', null,
+      h('span', { class: `chip ${d.audience === 'adult' ? 'adult' : ''}` }, d.label),
+      ' ', RV.decisionText(d),
+      d.at ? h('span', { class: 'muted' }, ` · ${ago(d.at)}`) : null,
+      tag ? h('span', { class: 'muted' }, ` · ${tag}`) : null);
+    const body = [];
+    if (session.length) body.push(h('h3', null, 'This session'), h('ul', { class: 'review-decisions' }, session.map((d) => row(d, 'this session'))));
+    if (server.length) body.push(h('h3', null, 'Latest creator decisions (server log)'), h('ul', { class: 'review-decisions' }, server.map((d) => row(d))));
+    if (!body.length) body.push(h('p', { class: 'empty' }, 'No classification decisions recorded yet.'));
+    body.push(h('p', { class: 'muted small' }, 'No undo here: 18+ is final, and the backend has no revert for a general decision yet.'));
+    return card('Latest decisions', 'review', null, ...body);
+  }
+  function noteSessionDecision(kind, audience, changed, names, reason) {
+    if (!changed || !changed.length) return;
+    reviewSessionDecisions.unshift(RV.decisionEntry({
+      kind, audience, count: changed.length, names: names || [], reason, at: Date.now(), session: true,
+    }));
+    if (reviewSessionDecisions.length > 10) reviewSessionDecisions.length = 10;
   }
 
   // Where a group's files went before. Delivery is history, not a decision.
   const HISTORY_LABEL = { main: 'main (Tikshortis)', platform: 'Platform', none: 'server library only' };
   const historyLabel = (hist) => (hist.length ? hist.map((c) => HISTORY_LABEL[c] || c).join(' + ') : 'no files');
 
-  // The groups card and the creators card share one group filter.
-  function reviewCreatorCards() {
-    const ctl = { group: null, refresh: () => {} };
-    const groupsCard = reviewGroups(ctl);
-    const creatorsCard = reviewCreators(ctl);
-    return [groupsCard, creatorsCard];
-  }
-
   // Unclassified creators grouped by site and delivery history. A group is
   // classified only by an explicit click, a confirm naming its count, and a
   // server check that the count is still the same.
-  function reviewGroups(ctl) {
-    const box = h('div', null, h('p', { class: 'empty' }, 'Loading ...'));
+  function reviewGroups(ctl, filters) {
+    const inner = h('div', null, h('p', { class: 'empty' }, 'Loading ...'));
 
     // `suggested`: the owner confirms the group's General-source suggestion,
     // which the server records as the reason for the decision.
@@ -4688,11 +4807,11 @@
         : `${suggested ? `Confirm the suggestion (${g.suggestion.reason}): c` : 'C'}lassify all ${num(g.count)} creators in the group "${where}" (${num(g.files)} files) as general? Their files may then go to Tikshortis, Platform and the posts library.`;
       if (!confirm(msg)) return;
       try {
-        const body = { audience: aud, all: true, q: '', group: g.group, expected: g.count };
-        if (suggested) body.reason = 'source-suggestion';
+        const body = RV.classifyBody({ kind: 'creators', audience: aud, all: true, q: '', group: g.group, expected: g.count, reason: suggested ? 'source-suggestion' : undefined });
         const r = await jsonPost('/api/hub/review/creators', body);
         toast(`${num(r.changed.length)} classified ${aud === 'adult' ? '18+' : 'general'}.${skippedNote(r)}`);
-        load(['review']).then(updateNav);
+        noteSessionDecision('creators', aud, r.changed, [], suggested ? 'source-suggestion' : 'hand');
+        load(['review', 'counters']).then(updateNav);
         ctl.refresh();
       } catch (e) { toast(e.message); }
     }
@@ -4700,10 +4819,13 @@
     async function fill() {
       try {
         const d = await api('/api/hub/review/groups');
-        if (!d.groups.length) return box.replaceChildren(h('p', { class: 'empty' }, 'Every creator is classified.'));
-        box.replaceChildren(h('div', { class: 'scroll-x' }, h('table', { class: 'groups' },
+        if (ctl.fillSources) ctl.fillSources(d.groups, (state.review && state.review.itemSites) || []);
+        const rows = filters.source ? d.groups.filter((g) => g.sites.includes(filters.source)) : d.groups;
+        if (!d.groups.length) return inner.replaceChildren(h('p', { class: 'empty' }, 'Every creator is classified.'));
+        if (!rows.length) return inner.replaceChildren(h('p', { class: 'empty' }, `No unclassified creator group from ${filters.source}.`));
+        inner.replaceChildren(h('div', { class: 'scroll-x' }, h('table', { class: 'groups' },
           h('thead', null, h('tr', null, h('th', null, 'Sources'), h('th', null, 'Delivered before to'), h('th', { class: 'num' }, 'Creators'), h('th', { class: 'num' }, 'Files'), h('th', null, 'Latest'), h('th', null, ''))),
-          h('tbody', null, d.groups.map((g) => h('tr', { class: ctl.group === g.group ? 'selected' : null },
+          h('tbody', null, rows.map((g) => h('tr', { class: ctl.group === g.group ? 'selected' : null },
             h('td', null, g.sites.length ? g.sites.join(', ') : h('span', { class: 'muted' }, 'no site'),
               g.suggestion ? h('div', { class: 'muted' }, 'Suggested: General') : null),
             h('td', { class: 'muted' }, historyLabel(g.history)),
@@ -4717,15 +4839,11 @@
                 : h('button', { class: 'btn small', type: 'button', onclick: () => decide('general', g) }, `General (${num(g.count)})`),
               h('button', { class: 'btn small ghost danger', type: 'button', onclick: () => decide('adult', g) }, `18+ (${num(g.count)})`)))))))));
       } catch (e) {
-        box.replaceChildren(h('p', { class: 'empty' }, e.message));
+        inner.replaceChildren(h('p', { class: 'empty' }, e.message));
       }
     }
-    ctl.fillGroups = fill;
     fill();
-    return card('Creators by source and history', 'profiles', null,
-      h('p', { class: 'note' }, 'Grouped by the exact sites and the exact channels their files were delivered to. Delivered before is not a classification: look at a group before you classify it.'),
-      h('p', { class: 'note' }, 'TikTok, Facebook, Instagram and YouTube are General sources: a group from only those sites is suggested General. A suggestion never applies itself; Confirm records that you accepted it.'),
-      box);
+    return { box: card('Creators by source and history', 'profiles', null, inner), fill };
   }
 
   function pager(page, total, size, go) {
@@ -4737,143 +4855,250 @@
       h('button', { class: 'btn small ghost', type: 'button', disabled: page >= last, onclick: () => go(page + 1) }, 'Next'));
   }
 
-  function reviewCreators(ctl) {
-    const SIZE = 100;
-    const input = h('input', { class: 'field', type: 'search', placeholder: 'Filter creators', 'aria-label': 'Filter creators' });
-    const box = h('div', null, h('p', { class: 'empty' }, 'Loading ...'));
+  // One queue card's keyboard flow and focus advance, shared by creators
+  // and items. `decide(aud)` posts the single-card decision.
+  function reviewCardKeys(el, { ids, id, decide, toggle, details }) {
+    el.addEventListener('keydown', (e) => {
+      const typing = /^(INPUT|SELECT|TEXTAREA)$/.test((e.target && e.target.tagName) || '');
+      const action = RV.keyboardAction(e.key, { typing });
+      if (!action) return;
+      e.preventDefault();
+      if (action === 'general' || action === 'adult') decide(action);
+      else if (action === 'toggle') toggle();
+      else if (action === 'details') details();
+      else {
+        const target = RV.nextFocusId(ids(), id, action === 'next' ? 1 : -1);
+        const node = target == null ? null : el.parentNode && el.parentNode.querySelector(`[data-review-id="${target}"]`);
+        if (node) node.focus();
+      }
+    });
+  }
+  function focusNextCard(container, idsBefore, decidedId) {
+    const target = RV.nextFocusId(idsBefore, decidedId, 1);
+    const node = target == null ? null : container.querySelector(`[data-review-id="${target}"]`);
+    if (node) node.focus();
+  }
+
+  function reviewCreators(ctl, filters) {
+    const SIZE = 50;
+    const inner = h('div', null, h('p', { class: 'empty' }, 'Loading ...'));
     const picked = new Set();
     let page = 0;
     let total = 0;
-    let timer;
+    let loadedIds = [];
 
-    async function decide(aud, ids, all) {
+    async function decide(aud, ids, all, names) {
       const n = all ? total : ids.length;
       if (!n) return toast('Tick the creators first');
       const what = all
-        ? `all ${num(n)} unclassified creators${groupLabel ? ` in the group "${groupLabel}"` : ''}${input.value.trim() ? ` matching "${input.value.trim()}"` : ''}`
-        : `${num(n)} creator(s)`;
+        ? `all ${num(n)} unclassified creators${ctl.groupLabel ? ` in the group "${ctl.groupLabel}"` : ''}${filters.q.trim() ? ` matching "${filters.q.trim()}"` : ''}`
+        : `${num(n)} creator(s)${names && names.length === 1 ? ` (${names[0]})` : ''}`;
       const msg = aud === 'adult'
         ? `Classify ${what} as 18+? This cannot be undone.`
         : `Classify ${what} as general? Their files may then go to Tikshortis, Platform and the posts library.`;
-      if (!confirm(msg)) return;
+      if (!confirm(msg)) return false;
       try {
-        const body = all ? { audience: aud, all: true, q: input.value, group: ctl.group || '', expected: total } : { audience: aud, ids };
+        const body = RV.classifyBody(all
+          ? { kind: 'creators', audience: aud, all: true, q: filters.q, group: ctl.group || '', site: filters.source, expected: total }
+          : { kind: 'creators', audience: aud, ids });
         const r = await jsonPost('/api/hub/review/creators', body);
         toast(`${num(r.changed.length)} classified ${aud === 'adult' ? '18+' : 'general'}.${skippedNote(r)}`);
+        noteSessionDecision('creators', aud, r.changed, names);
         picked.clear();
-        load(['review']).then(updateNav);
+        load(['review', 'counters']).then(updateNav);
         ctl.refresh();
-      } catch (e) { toast(e.message); }
+        return true;
+      } catch (e) { toast(e.message); return false; }
+    }
+
+    function detailBox(p) {
+      const box = h('div', { class: 'review-detail', hidden: true });
+      let filled = false;
+      const toggle = async () => {
+        box.hidden = !box.hidden;
+        if (box.hidden || filled) return;
+        filled = true;
+        const lines = RV.creatorWhy(p, historyLabel(p.history || []));
+        box.replaceChildren(
+          ...lines.map((line) => h('p', { class: 'muted small' }, line)),
+          p.accounts && p.accounts.length ? h('div', { class: 'chips' }, CR.accountChips(CR.fromHubProfile(p), { link: true })) : null,
+          h('p', { class: 'muted small' }, `${num(p.files)} downloaded file(s) remembered by the registry${p.lastAt ? `, latest ${ago(p.lastAt)}` : ''}.`),
+          h('div', { class: 'review-samples' }, h('p', { class: 'muted small' }, 'Loading sample items ...')),
+          h('a', { href: `#/profiles?id=${p.id}` }, 'Open profile'));
+        try {
+          const d = await api(RV.itemsQuery({ q: p.name }, { limit: 6 }));
+          const samples = (d.items || []).filter((r) => (r.creator || '').toLowerCase() === p.name.toLowerCase());
+          const slot = box.querySelector('.review-samples');
+          slot.replaceChildren(
+            h('p', { class: 'muted small' }, samples.length ? 'Sample unclassified items (pictures hidden until classified):' : 'No unclassified sample items under this exact creator name.'),
+            ...samples.map((r) => h('div', { class: 'review-sample' },
+              h('span', { class: 'review-thumb', 'aria-hidden': 'true' }, '?'),
+              h('span', null, r.title || r.filename || r.key, r.site ? h('small', { class: 'muted' }, ` · ${r.site}`) : null))));
+        } catch (e) {
+          const slot = box.querySelector('.review-samples');
+          if (slot) slot.replaceChildren(h('p', { class: 'muted small' }, e.message));
+        }
+      };
+      return { box, toggle };
     }
 
     async function fill() {
       try {
-        const d = await api(`/api/hub/review/creators?limit=${SIZE}&offset=${page * SIZE}&q=${encodeURIComponent(input.value)}&group=${encodeURIComponent(ctl.group || '')}`);
+        const d = await api(RV.creatorsQuery({ q: filters.q, group: ctl.group || '', site: filters.source, limit: SIZE, offset: page * SIZE }));
         total = d.total;
-        if (!d.total) return box.replaceChildren(groupChip() || '', h('p', { class: 'empty' }, input.value || ctl.group ? 'No unclassified creator matches.' : 'Every creator is classified.'));
-        const all = h('input', { type: 'checkbox', 'aria-label': 'Select every creator on this page', onchange: (e) => {
-          for (const p of d.items) { if (e.target.checked) picked.add(p.id); else picked.delete(p.id); }
-          fill();
-        } });
-        box.replaceChildren(
-          groupChip() || '',
+        loadedIds = d.items.map((p) => p.id);
+        const groupChip = ctl.group
+          ? h('div', { class: 'toolbar' },
+            h('span', null, 'Group: ', h('b', null, ctl.groupLabel)),
+            h('button', { class: 'btn small ghost', type: 'button', onclick: () => ctl.show(null) }, 'Show every group'))
+          : null;
+        if (!d.total) {
+          return inner.replaceChildren(groupChip || '',
+            h('p', { class: 'empty' }, filters.q || ctl.group || filters.source ? 'No unclassified creator matches.' : 'Every creator is classified.'));
+        }
+        const cards = d.items.map((p) => {
+          const detail = detailBox(p);
+          const check = h('input', { type: 'checkbox', 'aria-label': `Select ${p.name}`, checked: picked.has(p.id),
+            onchange: (e) => { if (e.target.checked) picked.add(p.id); else picked.delete(p.id); fill(); } });
+          const decideOne = async (aud) => {
+            const before = loadedIds.slice();
+            if (await decide(aud, [p.id], false, [p.name])) focusNextCard(inner, before, p.id);
+          };
+          const cardEl = CR.creatorCard(CR.fromHubProfile(p), {
+            num,
+            leading: check,
+            subline: `${p.accounts.length ? p.accounts.map(accountLabel).join(', ') : p.sites.join(', ') || 'no site'} · ${num(p.files)} downloaded${p.lastAt ? ` · ${ago(p.lastAt)}` : ''}${p.suggestion ? ' · Suggested: General' : ''}`,
+            hideCounts: true,
+            trailing: h('div', { class: 'toolbar review-card-actions' },
+              h('button', { class: 'btn small', type: 'button', onclick: () => decideOne('general') }, 'General'),
+              h('button', { class: 'btn small ghost danger', type: 'button', onclick: () => decideOne('adult') }, '18+'),
+              h('button', { class: 'btn small ghost', type: 'button', onclick: detail.toggle }, 'Details')),
+          });
+          const wrap = h('div', { class: 'review-card', tabindex: '0', 'data-review-id': String(p.id), 'aria-label': `${p.name}, unclassified creator` }, cardEl, detail.box);
+          reviewCardKeys(wrap, {
+            ids: () => loadedIds, id: p.id, decide: decideOne,
+            toggle: () => { check.checked = !check.checked; check.dispatchEvent(new Event('change')); },
+            details: detail.toggle,
+          });
+          return wrap;
+        });
+        inner.replaceChildren(
+          groupChip || '',
           h('div', { class: 'toolbar' },
-            h('b', null, `${num(d.total)} unclassified`),
+            h('b', null, `${num(d.total)} unclassified creators`),
+            h('span', { class: 'muted' }, RV.windowNote({ shown: d.items.length, total: d.total, filtered: Boolean(filters.q || ctl.group || filters.source) })),
             h('button', { class: 'btn small', type: 'button', onclick: () => decide('general', [...picked]) }, `General (${picked.size})`),
             h('button', { class: 'btn small ghost danger', type: 'button', onclick: () => decide('adult', [...picked]) }, `18+ (${picked.size})`),
             h('span', { class: 'muted' }, 'or every match:'),
             h('button', { class: 'btn small ghost', type: 'button', onclick: () => decide('general', null, true) }, `All ${num(d.total)} general`),
             h('button', { class: 'btn small ghost danger', type: 'button', onclick: () => decide('adult', null, true) }, `All ${num(d.total)} 18+`)),
-          h('div', { class: 'scroll-x' }, h('table', null,
-            h('thead', null, h('tr', null, h('th', null, all), h('th', null, 'Creator'), h('th', null, 'Sources'), h('th', { class: 'num', title: 'Downloads remembered by the registry, including files deleted since' }, 'Downloaded'), h('th', null, 'Latest'))),
-            h('tbody', null, d.items.map((p) => h('tr', null,
-              h('td', null, h('input', { type: 'checkbox', 'aria-label': `Select ${p.name}`, checked: picked.has(p.id), onchange: (e) => { if (e.target.checked) picked.add(p.id); else picked.delete(p.id); fill(); } })),
-              h('td', null, h('a', { href: `#/profiles?id=${p.id}` }, p.name)),
-              h('td', { class: 'muted' }, p.accounts.length ? p.accounts.map(accountLabel).join(', ') : p.sites.join(', '),
-                p.suggestion ? h('div', null, 'Suggested: General') : null),
-              h('td', { class: 'num' }, num(p.files)),
-              h('td', null, ago(p.lastAt))))))),
+          h('div', { class: 'review-queue' }, cards),
           pager(page, d.total, SIZE, (n) => { page = n; fill(); }) || '');
       } catch (e) {
-        box.replaceChildren(h('p', { class: 'empty' }, e.message));
+        inner.replaceChildren(h('p', { class: 'empty' }, e.message));
       }
     }
-    function groupChip() {
-      if (!ctl.group) return null;
-      return h('div', { class: 'toolbar' },
-        h('span', null, 'Group: ', h('b', null, groupLabel)),
-        h('button', { class: 'btn small ghost', type: 'button', onclick: () => ctl.show(null) }, 'Show every group'));
-    }
-    let groupLabel = '';
     ctl.show = (g) => {
       ctl.group = g ? g.group : null;
-      groupLabel = g ? `${g.sites.length ? g.sites.join(', ') : 'no site'}, delivered to ${historyLabel(g.history)}` : '';
+      ctl.groupLabel = g ? `${g.sites.length ? g.sites.join(', ') : 'no site'}, delivered to ${historyLabel(g.history)}` : '';
       page = 0;
       picked.clear();
-      ctl.fillGroups();
-      fill();
+      ctl.refresh();
     };
-    ctl.refresh = () => { ctl.fillGroups(); fill(); };
-    input.addEventListener('input', () => { clearTimeout(timer); timer = setTimeout(() => { page = 0; picked.clear(); fill(); }, 250); });
     fill();
-    return card('Creators', 'profiles', null, h('div', { class: 'toolbar' }, input), box);
+    return {
+      box: card('Creators', 'profiles', null, inner),
+      fill,
+      reset: () => { page = 0; picked.clear(); fill(); },
+    };
   }
 
-  function reviewItems() {
-    const SIZE = 100;
-    const input = h('input', { class: 'field', type: 'search', placeholder: 'Filter items', 'aria-label': 'Filter items' });
-    const refusedOnly = h('input', { type: 'checkbox', checked: true });
-    const box = h('div', null, h('p', { class: 'empty' }, 'Loading ...'));
+  function reviewItems(filters) {
+    const SIZE = 50;
+    const inner = h('div', null, h('p', { class: 'empty' }, 'Loading ...'));
     const picked = new Set();
     let page = 0;
-    let timer;
+    let loadedIds = [];
 
-    async function decide(aud) {
-      if (!picked.size) return toast('Tick the items first');
+    async function decide(aud, ids, names) {
+      if (!ids.length) return toast('Tick the items first'), false;
       const msg = aud === 'adult'
-        ? `Classify ${picked.size} item(s) as 18+? This cannot be undone.`
-        : `Classify ${picked.size} item(s) as general? Only these items, not their creators.`;
-      if (!confirm(msg)) return;
+        ? `Classify ${ids.length} item(s) as 18+? This cannot be undone.`
+        : `Classify ${ids.length} item(s) as general? Only these items, not their creators.`;
+      if (!confirm(msg)) return false;
       try {
-        const r = await jsonPost('/api/hub/review/items', { audience: aud, ids: [...picked] });
+        const body = RV.classifyBody({ kind: 'items', audience: aud, ids });
+        const r = await jsonPost('/api/hub/review/items', body);
         toast(`${num(r.changed.length)} classified ${aud === 'adult' ? '18+' : 'general'}.${skippedNote(r)}`);
+        noteSessionDecision('items', aud, r.changed, names);
         picked.clear();
+        load(['review', 'counters']).then(updateNav);
         fill();
-      } catch (e) { toast(e.message); }
+        return true;
+      } catch (e) { toast(e.message); return false; }
     }
 
     async function fill() {
       try {
-        const d = await api(`/api/hub/review/items?refused=${refusedOnly.checked ? 1 : 0}&limit=${SIZE}&offset=${page * SIZE}&q=${encodeURIComponent(input.value)}`);
-        if (!d.total) return box.replaceChildren(h('p', { class: 'empty' }, refusedOnly.checked ? 'No refused item is waiting.' : 'No unclassified item.'));
-        box.replaceChildren(
+        const d = await api(RV.itemsQuery(filters, { limit: SIZE, offset: page * SIZE }));
+        loadedIds = d.items.map((r) => r.id);
+        if (!d.total) {
+          return inner.replaceChildren(h('p', { class: 'empty' },
+            filters.refusedOnly ? 'No refused item is waiting.' : filters.q || filters.source ? 'No unclassified item matches.' : 'No unclassified item.'));
+        }
+        const cards = d.items.map((r) => {
+          const label = r.title || r.filename || r.key;
+          const href = webHref(r.source_url);
+          const detail = h('div', { class: 'review-detail', hidden: true },
+            ...RV.itemWhy(r).map((line) => h('p', { class: 'muted small' }, line)),
+            r.last_refused_at ? h('p', { class: 'muted small' }, `Last refused ${ago(r.last_refused_at)}${r.refusals > 1 ? ` (${r.refusals} times)` : ''}.`) : null,
+            href ? h('a', { href, target: '_blank', rel: 'noopener noreferrer' }, 'Source page') : null);
+          const check = h('input', { type: 'checkbox', 'aria-label': `Select ${label}`, checked: picked.has(r.id),
+            onchange: (e) => { if (e.target.checked) picked.add(r.id); else picked.delete(r.id); fill(); } });
+          const decideOne = async (aud) => {
+            const before = loadedIds.slice();
+            if (await decide(aud, [r.id], [label])) focusNextCard(inner, before, r.id);
+          };
+          const wrap = h('div', { class: 'review-card', tabindex: '0', 'data-review-id': String(r.id), 'aria-label': `${label}, unclassified item` },
+            h('div', { class: 'creator-card' },
+              check,
+              h('span', { class: 'review-thumb', 'aria-hidden': 'true', title: 'Picture hidden until classified' }, '?'),
+              h('div', { class: 'creator-card-main' },
+                href ? h('a', { class: 'creator-card-name', href, target: '_blank', rel: 'noopener noreferrer' }, label) : h('span', { class: 'creator-card-name' }, label),
+                ' ', CR.audienceBadge('unknown'),
+                r.refusals ? h('span', { class: 'chip' }, `refused${r.refusals > 1 ? ` ${r.refusals}x` : ''}`) : null,
+                h('div', { class: 'muted small creator-card-sub' },
+                  `${r.creator || 'no creator'}${r.site ? ` · ${r.site}` : ''}${r.last_refused_at ? ` · refused ${ago(r.last_refused_at)}` : ''}`)),
+              h('div', { class: 'toolbar review-card-actions' },
+                h('button', { class: 'btn small', type: 'button', onclick: () => decideOne('general') }, 'General'),
+                h('button', { class: 'btn small ghost danger', type: 'button', onclick: () => decideOne('adult') }, '18+'),
+                h('button', { class: 'btn small ghost', type: 'button', onclick: () => { detail.hidden = !detail.hidden; } }, 'Details'))),
+            detail);
+          reviewCardKeys(wrap, {
+            ids: () => loadedIds, id: r.id, decide: decideOne,
+            toggle: () => { check.checked = !check.checked; check.dispatchEvent(new Event('change')); },
+            details: () => { detail.hidden = !detail.hidden; },
+          });
+          return wrap;
+        });
+        inner.replaceChildren(
           h('div', { class: 'toolbar' },
-            h('b', null, `${num(d.total)} unclassified${refusedOnly.checked ? ', refused by a general app' : ''}`),
-            h('button', { class: 'btn small', type: 'button', onclick: () => decide('general') }, `General (${picked.size})`),
-            h('button', { class: 'btn small ghost danger', type: 'button', onclick: () => decide('adult') }, `18+ (${picked.size})`)),
-          h('div', { class: 'scroll-x' }, h('table', null,
-            h('thead', null, h('tr', null, h('th', null, ''), h('th', null, 'Item'), h('th', null, 'Creator'), h('th', null, 'Why it waits'), h('th', null, 'Refused'))),
-            h('tbody', null, d.items.map((r) => {
-              const href = webHref(r.source_url);
-              const label = r.title || r.filename || r.key;
-              return h('tr', null,
-                h('td', null, h('input', { type: 'checkbox', 'aria-label': `Select ${label}`, checked: picked.has(r.id), onchange: (e) => { if (e.target.checked) picked.add(r.id); else picked.delete(r.id); fill(); } })),
-                h('td', null, href ? h('a', { href, target: '_blank', rel: 'noopener noreferrer' }, label) : label, r.site ? h('small', { class: 'muted' }, ` · ${r.site}`) : null),
-                h('td', null, r.creator || h('span', { class: 'muted' }, 'none')),
-                h('td', { class: 'muted' }, h('span', { class: 'clamp', title: r.last_refusal || '' }, r.last_refusal || 'imported from the download registry')),
-                h('td', null, r.last_refused_at ? `${ago(r.last_refused_at)}${r.refusals > 1 ? ` (${r.refusals}x)` : ''}` : ''));
-            })))),
+            h('b', null, `${num(d.total)} unclassified items${filters.refusedOnly ? ', refused by a general app' : ''}`),
+            h('span', { class: 'muted' }, RV.windowNote({ shown: d.items.length, total: d.total, filtered: RV.filtersActive(filters) })),
+            h('button', { class: 'btn small', type: 'button', onclick: () => decide('general', [...picked]) }, `General (${picked.size})`),
+            h('button', { class: 'btn small ghost danger', type: 'button', onclick: () => decide('adult', [...picked]) }, `18+ (${picked.size})`)),
+          h('div', { class: 'review-queue' }, cards),
           pager(page, d.total, SIZE, (n) => { page = n; fill(); }) || '');
       } catch (e) {
-        box.replaceChildren(h('p', { class: 'empty' }, e.message));
+        inner.replaceChildren(h('p', { class: 'empty' }, e.message));
       }
     }
-    input.addEventListener('input', () => { clearTimeout(timer); timer = setTimeout(() => { page = 0; picked.clear(); fill(); }, 250); });
-    refusedOnly.addEventListener('change', () => { page = 0; picked.clear(); fill(); });
     fill();
-    return card('Items', 'media', null,
-      h('div', { class: 'toolbar' }, input, h('label', { class: 'muted' }, refusedOnly, ' Refused only')),
-      box);
+    return {
+      box: card('Items', 'media', null, inner),
+      fill,
+      reset: () => { page = 0; picked.clear(); fill(); },
+    };
   }
 
   // --- Instagram inbox -------------------------------------------------------

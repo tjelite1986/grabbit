@@ -707,6 +707,11 @@ function wrap(db, migrationBackup) {
       return st.sameHash.get(sha256, itemId) || null;
     },
     counts: () => st.counts.get(),
+    // Unclassified items per site, for the Review Center source filter
+    // (3.1 P8). Counts only; no titles or creators leave through here.
+    unknownSites: () => db.prepare(
+      "SELECT site, COUNT(*) AS count FROM items WHERE audience = 'unknown' AND site IS NOT NULL AND site <> '' GROUP BY site ORDER BY count DESC, site",
+    ).all(),
     // The owner's decision for many items at once. 18+ items are never made
     // general (skipped with a reason; the trigger would refuse it anyway).
     classifyItems(ids, audience, now = Date.now()) {
@@ -735,7 +740,7 @@ function wrap(db, migrationBackup) {
     },
     // The review queue: items of one audience, the ones a general app refused
     // first (latest refusal first), then the most recently touched.
-    listItems({ audience = 'unknown', refused = false, q = '', limit = 100, offset = 0 } = {}) {
+    listItems({ audience = 'unknown', refused = false, q = '', site = '', limit = 100, offset = 0 } = {}) {
       const aud = ['general', 'adult', 'unknown'].includes(audience) ? audience : 'unknown';
       const where = ['i.audience = @aud'];
       const args = {
@@ -744,6 +749,9 @@ function wrap(db, migrationBackup) {
         offset: Math.max(0, Number(offset) || 0),
       };
       if (refused) where.push("EXISTS (SELECT 1 FROM deliveries d WHERE d.item_id = i.id AND d.status = 'refused')");
+      // P8 source filter: opt-in, exact site, unknown queue only in practice.
+      const siteName = String(site || '').trim();
+      if (siteName) { args.site = siteName; where.push('i.site = @site'); }
       const needle = String(q || '').trim();
       if (needle) {
         args.q = `%${needle.replace(/[\\%_]/g, (c) => `\\${c}`)}%`;

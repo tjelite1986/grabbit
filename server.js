@@ -5319,7 +5319,17 @@ app.get('/api/hub/review', (_req, res) => {
   try {
     const { store, stats } = readProfiles();
     const unclassified = profiles.matching(store, { status: 'unknown', stats, except: sourceRuleCoverage() }).length;
-    res.json({ ok: true, creators: { unclassified }, items: ITEM_STORE ? ITEM_STORE.counts() : null, itemStoreError: ITEM_STORE ? null : ITEM_STORE_ERROR });
+    // P8 Review Center, additive: latest creator decisions from the
+    // classify log (18+ entries carry counts, never names) and the
+    // unclassified-item site counts for the source filter.
+    res.json({
+      ok: true,
+      creators: { unclassified },
+      items: ITEM_STORE ? ITEM_STORE.counts() : null,
+      itemStoreError: ITEM_STORE ? null : ITEM_STORE_ERROR,
+      recent: profiles.recentClassifyDecisions(store),
+      itemSites: ITEM_STORE && ITEM_STORE.unknownSites ? ITEM_STORE.unknownSites() : [],
+    });
   } catch (e) {
     profileError(res, e);
   }
@@ -5440,7 +5450,7 @@ app.post('/api/hub/source-rules', (req, res) => {
 app.get('/api/hub/review/creators', (req, res) => {
   try {
     const { store, stats } = readProfiles();
-    const r = profiles.list(store, stats, { q: req.query.q, group: req.query.group, status: 'unknown', limit: Number(req.query.limit) || 100, offset: req.query.offset, except: sourceRuleCoverage() });
+    const r = profiles.list(store, stats, { q: req.query.q, group: req.query.group, site: req.query.site || '', status: 'unknown', limit: Number(req.query.limit) || 100, offset: req.query.offset, except: sourceRuleCoverage() });
     r.items = r.items.map((v) => ({ ...v, suggestion: smartRouting.suggestionForSites(v.sites) }));
     res.json({ ok: true, ...r });
   } catch (e) {
@@ -5471,7 +5481,8 @@ app.post('/api/hub/review/creators', (req, res) => {
     let ids = b.ids;
     if (b.all === true) {
       if (b.group != null && typeof b.group !== 'string') return res.status(400).json({ ok: false, error: 'group must be a string' });
-      ids = profiles.matching(store, { q: b.q, group: b.group || '', stats, status: 'unknown', except: sourceRuleCoverage() }).map((p) => p.id);
+      if (b.site != null && typeof b.site !== 'string') return res.status(400).json({ ok: false, error: 'site must be a string' });
+      ids = profiles.matching(store, { q: b.q, group: b.group || '', site: b.site || '', stats, status: 'unknown', except: sourceRuleCoverage() }).map((p) => p.id);
       if (b.expected == null || Number(b.expected) !== ids.length) {
         return res.status(409).json({ ok: false, error: `The list changed: ${ids.length} creators match now, not ${b.expected}. Reload and check again.` });
       }
@@ -5503,6 +5514,7 @@ app.get('/api/hub/review/items', (req, res) => {
     const r = ITEM_STORE.listItems({
       audience: req.query.audience || 'unknown',
       refused: req.query.refused === '1',
+      site: req.query.site || '',
       q: req.query.q,
       limit: req.query.limit,
       offset: req.query.offset,

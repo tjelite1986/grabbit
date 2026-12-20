@@ -754,3 +754,30 @@ body.screenshotting *, body.screenshotting { animation: none !important; transit
   .meta-thumb { width: 100%; height: 140px; }
   .meta-row-tools .meta-add { flex-basis: 100%; }
 }
+
+/* Review Center (3.1 P8): work-queue cards, filters, empty state. */
+.review-stats { margin: 0 0 14px; }
+.review-allclear { border: 1px solid var(--line); border-radius: 12px; padding: 18px; margin: 0 0 14px; background: var(--panel-2); }
+.review-allclear-title { font-size: 20px; font-weight: 700; margin: 0 0 4px; }
+.review-allclear p { margin: 0; }
+.review-filters { align-items: center; }
+.review-filters .field { flex: 0 1 auto; }
+.review-types { margin-bottom: 0; }
+.review-types .btn.on { outline: 2px solid var(--accent-2); }
+.review-queue { display: flex; flex-direction: column; gap: 10px; }
+.review-card { border-radius: 12px; }
+.review-card:focus { outline: 2px solid var(--accent-2); outline-offset: 2px; }
+.review-card-actions { margin-bottom: 0; flex-wrap: nowrap; }
+.review-detail { border: 1px solid var(--line); border-top: 0; border-radius: 0 0 12px 12px; padding: 10px 14px; background: var(--panel-2); }
+.review-detail p { margin: 4px 0; }
+.review-thumb { display: inline-flex; align-items: center; justify-content: center; width: 44px; height: 44px; flex: 0 0 auto; border: 1px dashed var(--line); border-radius: 10px; color: var(--muted); font-weight: 700; }
+.review-sample { display: flex; gap: 10px; align-items: center; margin: 6px 0; min-width: 0; }
+.review-sample .review-thumb { width: 32px; height: 32px; }
+.review-decisions { list-style: none; margin: 6px 0 12px; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+.review-explain { margin-top: 14px; }
+.review-explain summary { cursor: pointer; color: var(--muted); }
+@media (max-width: 640px) {
+  .review-card .creator-card { flex-wrap: wrap; }
+  .review-card-actions { flex-wrap: wrap; }
+  .review-filters .field { flex: 1 1 140px; min-width: 0; }
+}

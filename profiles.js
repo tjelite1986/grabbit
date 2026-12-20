@@ -515,12 +515,14 @@ function view(p, stats) {
 // `except(view)` drops a profile the caller does not want listed (the review
 // queue leaves out creators the owner's source rules already cover); it needs
 // `stats` too.
-function matching(store, { q = '', audience = '', status = '', group = '', stats = null, except = null } = {}) {
+function matching(store, { q = '', audience = '', status = '', group = '', site = '', stats = null, except = null } = {}) {
   const needle = String(q || '').trim().toLowerCase();
   if (group && !stats) throw new Error('matching on a group needs the registry stats');
+  if (site && !stats) throw new Error('matching on a site needs the registry stats');
   if (except && !stats) throw new Error('matching with except needs the registry stats');
   return store.profiles
     .filter((p) => !group || view(p, stats).group === group)
+    .filter((p) => !site || view(p, stats).sites.includes(site))
     .filter((p) => !except || !except(view(p, stats)))
     .filter((p) => !audience || p.audience === audience)
     .filter((p) => !status || effectiveAudience(p) === status)
@@ -530,8 +532,8 @@ function matching(store, { q = '', audience = '', status = '', group = '', stats
       || p.accounts.some((a) => a.handle.toLowerCase().includes(needle)));
 }
 
-function list(store, stats, { q = '', audience = '', status = '', group = '', limit = 200, offset = 0, except = null } = {}) {
-  const all = matching(store, { q, audience, status, group, stats, except })
+function list(store, stats, { q = '', audience = '', status = '', group = '', site = '', limit = 200, offset = 0, except = null } = {}) {
+  const all = matching(store, { q, audience, status, group, site, stats, except })
     .map((p) => view(p, stats))
     .sort((a, b) => b.files - a.files || (b.lastAt || 0) - (a.lastAt || 0) || a.id - b.id);
   return {
@@ -827,11 +829,37 @@ function dismissMergeSuggestion(store, aId, bId, now) {
 }
 
 
+// The latest creator classification decisions from the store log, newest
+// first (3.1 P8 Review Center). Read-only shaping: an 18+ entry carries
+// a count, never names, so no 18+ name reaches a general context through
+// the review summary. There is no revert here: 18+ is final and no
+// endpoint returns a general decision to unclassified.
+function recentClassifyDecisions(store, limit = 10) {
+  const byId = new Map((store.profiles || []).map((p) => [p.id, p.name]));
+  const cap = Math.max(1, Math.min(50, Number(limit) || 10));
+  return (Array.isArray(store.log) ? store.log : [])
+    .filter((e) => e && e.action === 'classify' && AUDIENCES.includes(e.audience) && Array.isArray(e.ids) && e.ids.length)
+    .slice(-cap)
+    .reverse()
+    .map((e) => {
+      const names = e.audience === 'adult' ? [] : e.ids.map((id) => byId.get(Number(id))).filter(Boolean).slice(0, 5);
+      return {
+        at: Number(e.at) || null,
+        kind: 'creators',
+        audience: e.audience,
+        reason: CLASSIFY_REASONS.includes(e.reason) ? e.reason : 'hand',
+        count: e.ids.length,
+        names,
+        more: Math.max(0, e.ids.length - names.length),
+      };
+    });
+}
+
 module.exports = {
   VERSION, AUDIENCES, PLATFORMS, LIMITS, ProfileError,
   emptyStore, normalizeStore, check, aliasStats, audienceOfChannel, aliasKey, accountKey,
   sync, create, update, merge, split, view, list, findProfile,
-  effectiveAudience, classifyProfiles, matching, groups, groupKey, historyOf, CLASSIFY_MAX, CLASSIFY_REASONS,
+  effectiveAudience, classifyProfiles, matching, groups, groupKey, historyOf, CLASSIFY_MAX, CLASSIFY_REASONS, recentClassifyDecisions,
   mergeSuggestions, dismissMergeSuggestion, compactName, normalizeDismissals,
   MERGE_SUGGESTION_TTL_MS, MERGE_SUGGESTION_MAX,
 };
