@@ -55,6 +55,7 @@
     fit: 'M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5',
     menu: 'M4 6h16M4 12h16M4 18h16',
     social: 'M4 8h4l2-3h4l2 3h4v11H4zM12 17a4 4 0 1 0 0-8 4 4 0 0 0 0 8z',
+    shield: 'M12 22s8-3.6 8-10V5.4L12 2 4 5.4V12c0 6.4 8 10 8 10z',
   };
   function icon(name) {
     const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
@@ -397,6 +398,9 @@
   // parameters, history rows, playlist rows, site-search rows, the full
   // Classic health groups and the supported-sites list. Pure shaping.
   const DL = window.GrabbitDownload;
+  // P3d: share/paste/tab entry, privacy settings and the music library
+  // model (public/hub/entry.js, loaded before this file). Pure shaping.
+  const ENTRY = window.GrabbitEntry;
   // Grouped Library / Manage / System (dashboard.js navSection). Every page
   // keeps its route id, label and href; the System group is the one System
   // page since P3a (Settings/Distribution/Conversion alias to its tabs).
@@ -406,6 +410,8 @@
     { id: 'queue', label: 'Queue & jobs', icon: 'queue', badge: () => activeJobs().length, live: true, view: viewQueue },
     { id: 'media', label: 'Media', icon: 'media', view: viewMedia },
     { id: 'library', label: 'Library', icon: 'tags', ownData: true, view: viewLibrary },
+    // P3d: Classic's music log (main/kids libraries, retag, rescan).
+    { id: 'music', label: 'Music library', icon: 'audio', ownData: true, view: viewMusic },
     // Native (Grabbit 3.0, public/hub/tik/) or framed (2.2), from TIKSHORTIS_MODE.
     { id: 'tikshortis', label: 'TikShortis', icon: 'play', ownData: true, show: () => !!tikEmbed() || tikIsNative(), view: viewTikshortisPage, subnav: () => (tikIsNative() ? tikNative.subnav(route()) : null) },
     // Grabbit 3.0 phase 2 (public/hub/social/), from EGRAM_MODE. General only.
@@ -621,6 +627,7 @@
     let genresLoaded = false;
     let musicCandidates = [];
     let prefilledFor = '';
+    let prefillPromise = null;
     let descText = '';
 
     const fields = {};
@@ -903,13 +910,13 @@
     // applyRuleToSheet). Nothing here queues anything.
     async function prefill() {
       const urls = extractUrls(getInput());
-      if (urls.length !== 1 || prefilledFor === urls[0]) return;
+      if (urls.length !== 1 || prefilledFor === urls[0]) return null;
       prefilledFor = urls[0];
       let d;
       try {
         d = await api(`/api/resolve?url=${encodeURIComponent(urls[0])}`);
-      } catch { return; }
-      if (!d || prefilledFor !== urls[0]) return;
+      } catch { return null; }
+      if (!d || prefilledFor !== urls[0]) return null;
       const setEmpty = (key, v) => { if (v && !String(sheet[key] || '').trim()) setField(key, v); };
       setEmpty('title', d.title);
       setEmpty('creator', d.creator);
@@ -961,6 +968,7 @@
         }
       }
       sync();
+      return d;
     }
 
     const toggle = h('button', {
@@ -977,7 +985,7 @@
           if (grabCtl && sheet.web) grabCtl.webBox.checked = true;
           loadTemplates();
           sync();
-          prefill();
+          prefillPromise = prefill();
         }
       },
     }, 'Advanced options');
@@ -993,6 +1001,12 @@
       paramsFor(dest, batch) {
         if (!engaged) return { params: {} };
         return DL.sheetParams(dest, sheet, { batch });
+      },
+      // P3d share entry: open the sheet (engaging it like a tap would) and
+      // hand back the resolve data, so an auto rule can start the job.
+      openAndPrefill() {
+        if (body.hidden) toggle.click();
+        return prefillPromise || Promise.resolve(null);
       },
     };
   }
@@ -1108,7 +1122,7 @@
     }, h('span', { class: 'field-wrap', style: 'display:contents' }, input), select, classify, button);
     // The batch list reads the destination, classification, web copy and 18+
     // confirmation from this form when its download buttons are pressed.
-    grabCtl = { dests, select, classify, webBox, adultBox, sheet: advSheet };
+    grabCtl = { dests, select, classify, webBox, adultBox, sheet: advSheet, input, form };
     const sites = ((state.summary && state.summary.sites) || []).slice(0, 8);
     return h('section', { class: 'card grab' },
       big ? h('h2', null, icon('link'), 'Add a link') : null,
@@ -1950,6 +1964,326 @@
         ? `Watched playlists are checked ${watchEvery()}; new tracks are saved to the music library as Opus audio.`
         : 'There is no music library on this server, so playlists cannot be watched here.'),
       h('div', { class: 'jobs' }, rows));
+  }
+
+  // --- Music library (P3d) -------------------------------------------------
+  // Classic's music log in the Hub: browse/search both Navidrome libraries
+  // (main/kids), status filters, newest/oldest, rescan, tick off, retag/
+  // rename in place and download again - all on the existing /api/music*
+  // endpoints, no new backend. The shaping is entry.js; the saved-playlist
+  // card from the Download page is reused below the list, not duplicated.
+  // Music is general-audience library data (the kids library is a separate
+  // Navidrome, not an audience view); nothing here asks for 18+ data.
+  let musicCardCache = null;
+  function musicCard() {
+    if (musicCardCache) {
+      musicCardCache.paint();
+      return musicCardCache.el;
+    }
+    const ui = { q: '', lib: '', status: '', sort: 'new' };
+    let data = null;
+    let loadToken = 0;
+    let searchTimer = null;
+    let editing = null; // the log row being retagged, or null
+
+    const list = h('div', { class: 'jobs' });
+    const note = h('p', { class: 'batch-sub music-note' }, 'Loading ...');
+    const editBox = h('div', { class: 'music-edit', hidden: true });
+    const search = h('input', {
+      class: 'field hist-search', type: 'search', placeholder: 'Search title, artist, album, genre',
+      'aria-label': 'Search the music library', autocomplete: 'off',
+    });
+    search.addEventListener('input', () => {
+      ui.q = search.value;
+      clearTimeout(searchTimer);
+      searchTimer = setTimeout(loadMusic, 200);
+    });
+    const libBtn = h('button', {
+      class: 'btn ghost small', type: 'button', title: 'Which library to show - tap to switch',
+      onclick: () => { ui.lib = ENTRY.nextLib(ui.lib); loadMusic(); },
+    }, ENTRY.libLabel(''));
+    const statusBtn = h('button', {
+      class: 'btn ghost small', type: 'button', title: 'Tidy-up status - tap to switch',
+      onclick: () => { ui.status = ENTRY.nextStatus(ui.status); paint(); loadMusic(); },
+    }, ENTRY.statusLabel('', 0));
+    const sortBtn = h('button', {
+      class: 'btn ghost small', type: 'button',
+      onclick: () => { ui.sort = ui.sort === 'new' ? 'old' : 'new'; loadMusic(); },
+    }, 'Newest first');
+    const scanBtn = h('button', {
+      class: 'btn ghost small', type: 'button',
+      onclick: async () => {
+        scanBtn.disabled = true;
+        scanBtn.textContent = 'Scanning...';
+        try {
+          const d = await post('/api/music/scan');
+          toast(`${num(d.added || 0)} new, ${num(d.missing || 0)} missing, ${num(d.total || 0)} tracks`);
+        } catch (err) { toast(err.message); }
+        scanBtn.disabled = false;
+        scanBtn.textContent = 'Rescan libraries';
+        loadMusic();
+      },
+    }, 'Rescan libraries');
+    const refreshBtn = h('button', { class: 'btn ghost small', type: 'button', onclick: () => loadMusic() }, 'Refresh');
+
+    async function loadMusic() {
+      const token = ++loadToken;
+      try {
+        const d = await api(`/api/music?${new URLSearchParams(ENTRY.musicQuery(ui))}`);
+        if (token !== loadToken) return;
+        data = d;
+        paint();
+      } catch (err) {
+        if (token === loadToken) toast(err.message || 'Could not load the music log');
+      }
+    }
+
+    // Retag/rename form for one track (Classic's edit sheet): the same tag
+    // fields as a Navidrome download, applied to the file on disk. The
+    // metadata lookup and genre picker reuse the P3c endpoints; the
+    // description box reads the file's own text or the source page.
+    function paintEdit() {
+      if (!editing) {
+        editBox.hidden = true;
+        editBox.replaceChildren();
+        return;
+      }
+      const track = editing;
+      const fields = ENTRY.trackEditFields(track);
+      const inputs = {};
+      const text = (key, label, placeholder) => {
+        const input = h('input', { class: 'field', type: 'text', autocomplete: 'off', placeholder: placeholder || null, 'aria-label': label });
+        input.value = fields[key];
+        input.addEventListener('input', () => { fields[key] = input.value; });
+        inputs[key] = input;
+        return h('label', { class: 'adv-field' }, h('span', { class: 'adv-label' }, label), input);
+      };
+      const releaseSel = h('select', { class: 'field', 'aria-label': 'Release type' },
+        [['album', 'Album'], ['single', 'Single'], ['ep', 'EP']]
+          .map(([v, l]) => h('option', { value: v, selected: v === fields.release }, l)));
+      const albumField = text('album', 'Album');
+      releaseSel.addEventListener('change', () => {
+        fields.release = releaseSel.value;
+        albumField.hidden = fields.release === 'single';
+      });
+      albumField.hidden = fields.release === 'single';
+      const libSel = h('select', { class: 'field', 'aria-label': 'Music library' },
+        [['main', 'My music'], ['kids', 'Kids library']]
+          .map(([v, l]) => h('option', { value: v, selected: v === fields.lib }, l)));
+      libSel.addEventListener('change', () => { fields.lib = libSel.value; });
+
+      const desc = h('details', { class: 'adv-desc', hidden: true },
+        h('summary', null, 'Description'), h('pre', null, 'Loading...'));
+      api(`/api/music/description?id=${encodeURIComponent(track.id)}`).then((d) => {
+        if (editing !== track) return;
+        const body = String(d.description || '').trim();
+        if (!body) return;
+        desc.hidden = false;
+        desc.querySelector('summary').textContent = d.from === 'file'
+          ? 'Description (from the file)'
+          : 'Source description (real title often hides here)';
+        desc.querySelector('pre').textContent = body;
+      }).catch(() => { /* no description box then */ });
+
+      const lookupBtn = h('button', {
+        class: 'btn ghost small', type: 'button',
+        onclick: async () => {
+          const p = new URLSearchParams();
+          if (fields.artists.trim()) p.set('artist', fields.artists.trim());
+          if (fields.title.trim()) p.set('title', fields.title.trim());
+          if (![...p.keys()].length) return toast('Type a song title or artist first');
+          lookupBtn.disabled = true;
+          try {
+            const d = await api(`/api/music-meta?${p}`);
+            const c = d.best;
+            if (!c) return toast('No metadata match');
+            // Classic: the lookup only fills what is still empty here.
+            const setEmpty = (key, v) => {
+              if (v && !String(fields[key] || '').trim()) {
+                fields[key] = v;
+                if (inputs[key]) inputs[key].value = v;
+              }
+            };
+            setEmpty('title', c.title);
+            setEmpty('artists', (c.artists || []).join(', '));
+            setEmpty('album', c.album);
+            setEmpty('date', c.date || '');
+            setEmpty('genres', (c.genres || []).join(', '));
+            if (Array.isArray(d.tagGenres) && d.tagGenres.length) setEmpty('genres', d.tagGenres.join(', '));
+            toast('Metadata filled in - check before saving');
+          } catch (err) { toast(err.message); } finally { lookupBtn.disabled = false; }
+        },
+      }, 'Look up metadata (iTunes + Deezer + SoundCloud)');
+
+      const genreBox = h('div', { class: 'adv-genres', hidden: true });
+      let genresLoaded = false;
+      const genreBtn = h('button', {
+        class: 'btn ghost small', type: 'button',
+        onclick: async () => {
+          genreBox.hidden = !genreBox.hidden;
+          genreBtn.textContent = genreBox.hidden ? 'Pick genres from list' : 'Hide genre list';
+          if (genreBox.hidden || genresLoaded) return;
+          genresLoaded = true;
+          genreBox.replaceChildren(h('span', { class: 'adv-hint' }, 'Loading...'));
+          try {
+            const d = await api('/api/genres');
+            const vocab = d.genres || [];
+            const paintGenres = () => {
+              const chosen = fields.genres.toLowerCase();
+              genreBox.replaceChildren(...(vocab.length
+                ? vocab.map((g) => h('button', {
+                  class: `chip adv-genre${chosen.includes(g.name.toLowerCase()) ? ' on' : ''}`, type: 'button',
+                  onclick: () => {
+                    const parts = fields.genres.split(/[,;]/).map((x) => x.trim()).filter(Boolean);
+                    const at = parts.findIndex((x) => x.toLowerCase() === g.name.toLowerCase());
+                    if (at >= 0) parts.splice(at, 1); else parts.push(g.name);
+                    fields.genres = parts.join(', ');
+                    inputs.genres.value = fields.genres;
+                    paintGenres();
+                  },
+                }, g.name, g.count ? h('span', { class: 'adv-hint' }, ` ${g.count}`) : null))
+                : [h('span', { class: 'adv-hint' }, 'No genres yet - the ones you type here show up in this list.')]));
+            };
+            paintGenres();
+          } catch { genreBox.replaceChildren(h('span', { class: 'adv-hint' }, 'Could not load genres')); }
+        },
+      }, 'Pick genres from list');
+
+      const saveBtn = h('button', {
+        class: 'btn small', type: 'button',
+        onclick: async () => {
+          saveBtn.disabled = true;
+          try {
+            const d = await api('/api/music/edit', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify(ENTRY.musicEditPayload(track, fields)),
+            });
+            toast(d.moved ? 'Retagged and renamed' : 'Tags updated');
+            editing = null;
+            paintEdit();
+            loadMusic();
+          } catch (err) {
+            toast(err.message || 'Could not save the changes');
+            saveBtn.disabled = false;
+          }
+        },
+      }, 'Save changes');
+      const cancelBtn = h('button', {
+        class: 'btn ghost small', type: 'button',
+        onclick: () => { editing = null; paintEdit(); },
+      }, 'Cancel');
+
+      editBox.hidden = false;
+      editBox.replaceChildren(
+        h('h3', { class: 'music-edit-h' }, `Edit track - ${track.file || track.title || ''}`),
+        h('p', { class: 'adv-hint' }, 'The file is retagged and re-filed in place - nothing is downloaded. Moving between My music and Kids moves the file.'),
+        h('div', { class: 'adv-grid' },
+          text('title', 'Song title'),
+          text('artists', 'Artists / group (comma-separated)', 'Artist 1, Artist 2'),
+          h('label', { class: 'adv-field' }, h('span', { class: 'adv-label' }, 'Release type'), releaseSel),
+          albumField,
+          text('date', 'Release date', 'YYYY or YYYY-MM-DD'),
+          text('genres', 'Genres (commas, spaces or #hashtags)', '#neurofunk #dnb'),
+          h('label', { class: 'adv-field' }, h('span', { class: 'adv-label' }, 'Music library'), libSel)),
+        desc,
+        h('div', { class: 'adv-pair' }, lookupBtn, genreBtn),
+        genreBox,
+        h('div', { class: 'adv-pair' }, saveBtn, cancelBtn));
+      editBox.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    }
+
+    function paint() {
+      libBtn.textContent = ENTRY.libLabel(ui.lib);
+      libBtn.classList.toggle('on', !!ui.lib);
+      statusBtn.textContent = ENTRY.statusLabel(ui.status, data && data.missing);
+      statusBtn.classList.toggle('on', !!ui.status);
+      sortBtn.textContent = ui.sort === 'new' ? 'Newest first' : 'Oldest first';
+      if (!data) {
+        note.textContent = 'Loading ...';
+        list.replaceChildren(h('p', { class: 'empty' }, 'Loading ...'));
+        return;
+      }
+      const rows = ENTRY.musicRows(data.items);
+      const scanned = data.lastScan ? `last scan ${ago(data.lastScan)}` : 'not scanned yet';
+      note.textContent = `${ENTRY.musicNote(data, rows.length)} · ${data.scanning ? 'scanning...' : scanned}`;
+      if (!rows.length) {
+        list.replaceChildren(h('p', { class: 'empty' }, ui.q ? 'No matching tracks.' : 'No music saved yet.'));
+        return;
+      }
+      list.replaceChildren(...rows.map((r) => {
+        const acts = h('div', { class: 'acts' },
+          h('button', {
+            class: `btn ghost small${r.done ? ' on' : ''}`, type: 'button',
+            title: r.done ? 'Ticked off - tap to undo' : 'Tick off as done',
+            'aria-label': `${r.done ? 'Untick' : 'Tick off'} ${r.title}`,
+            onclick: async (e) => {
+              e.currentTarget.disabled = true;
+              try {
+                await api('/api/music/done', {
+                  method: 'POST',
+                  headers: { 'Content-Type': 'application/json' },
+                  body: JSON.stringify({ id: r.id, done: !r.done }),
+                });
+                loadMusic();
+              } catch (err) { toast(err.message); e.currentTarget.disabled = false; }
+            },
+          }, r.done ? 'Ticked off' : 'Tick off'),
+          r.canEdit ? h('button', {
+            class: 'btn ghost small', type: 'button', title: 'Edit tags and file name',
+            onclick: () => { editing = r.track; paintEdit(); },
+          }, 'Edit tags') : null,
+          r.sourceUrl ? h('button', {
+            class: 'btn ghost small', type: 'button', title: 'Download again',
+            onclick: () => {
+              location.hash = '#/download';
+              requestAnimationFrame(() => {
+                const input = document.querySelector('.grab-input');
+                if (input) {
+                  input.value = r.sourceUrl;
+                  input.dispatchEvent(new Event('input'));
+                  input.focus();
+                }
+              });
+            },
+          }, 'Download again') : null);
+        return h('div', { class: `job hist-row music-row${r.missing ? ' music-missing' : ''}` },
+          r.cover
+            ? h('img', { class: 'thumb', src: r.cover, alt: '', loading: 'lazy', 'data-media-bg': '1', onerror: (e) => e.currentTarget.replaceWith(h('div', { class: 'thumb' })) })
+            : h('div', { class: 'thumb' }),
+          h('div', { style: 'min-width:0' },
+            h('div', { class: 't' }, r.sourceUrl
+              ? h('a', { href: r.sourceUrl, target: '_blank', rel: 'noopener noreferrer' }, r.title)
+              : r.title),
+            h('div', { class: 's' },
+              h('span', { class: 'chip' }, r.libBadge), ' ',
+              r.editedAt ? h('span', { class: 'chip' }, `edited ${ago(r.editedAt)}`) : null,
+              [r.meta || null, r.time ? ago(r.time) : null].filter(Boolean).join(' · ')),
+            r.missing ? h('div', { class: 's err' }, 'File is no longer in the library') : null),
+          acts);
+      }));
+    }
+
+    const el = card('Music library', 'audio', null,
+      h('p', { class: 'batch-sub' }, 'Every track in the Navidrome libraries. Search, rescan, tick tracks off, or retag and rename a file in place.'),
+      h('div', { class: 'toolbar batch-tools' }, search, libBtn, statusBtn, sortBtn),
+      h('div', { class: 'toolbar batch-tools' }, scanBtn, refreshBtn),
+      note,
+      editBox,
+      list);
+    musicCardCache = { el, paint };
+    paint();
+    loadMusic();
+    return el;
+  }
+
+  function viewMusic() {
+    return [
+      h('h1', null, 'Music library'),
+      h('p', { class: 'lead' }, 'The music log: main and kids libraries, tag editing and rescans. Saved playlists below feed the same libraries.'),
+      musicCard(),
+      state.playlists && state.playlists.length ? [h('div', { style: 'height:18px' }), savedPlaylistsCard()] : null,
+    ];
   }
 
   function viewQueue() {
@@ -5051,8 +5385,8 @@
   }
   function classicNote() {
     return h('section', { class: 'card' },
-      h('h2', null, icon('settings'), 'Still in the classic view'),
-      h('p', { class: 'muted sys-sub' }, 'Music library management is still in the classic view. Advanced per-download options, history, playlists, site search, health and supported sites now live in the Hub, with cookies, rules, download defaults, notifications and the retry queue in the tabs above.'),
+      h('h2', null, icon('settings'), 'Classic view (fallback)'),
+      h('p', { class: 'muted sys-sub' }, 'Everything Classic does now lives in the Hub: advanced per-download options, history, playlists, site search, health, supported sites, cookies, rules, download defaults, notifications, the retry queue, the music library, the share target and privacy mode. Classic stays reachable by its direct address as a fallback.'),
       h('p', null, h('a', { class: 'btn ghost', href: '/classic/' }, 'Open the classic view')));
   }
   function systemOverview() {
@@ -5931,6 +6265,295 @@
     const i = String(url || '').indexOf('#');
     return i < 0 ? '' : String(url).slice(i).replace(/^#\/?/, '').split(/[/?]/)[0];
   };
+  // --- Privacy mode (P3d) --------------------------------------------------
+  // Classic's screenshot-privacy tool in the Hub: a floating shield button
+  // with a master toggle that blurs every thumbnail, picture and video on
+  // every Hub page (dashboard recent, profiles, media, music covers -
+  // the blur is one body class, so module pages are covered too), tap-to-
+  // blur for single words or whole elements, blur-selected-text, and a PNG
+  // screenshot download via the same lazy html-to-image Classic loads.
+  // Settings persist in Classic's storage key (grabbit.privacy.v1), so the
+  // blur/button/scope choices follow the owner between the interfaces;
+  // the master toggle is session-only, as in Classic. Privacy mode only
+  // hides what is already on screen: it changes no audience view, asks
+  // for no extra data, and turning it off reveals nothing that was not
+  // already loaded for the current view.
+  let privacyOn = false;
+  let privacyPicker = false;
+  const privacy = ENTRY.privacySettings((() => {
+    try { return JSON.parse(localStorage.getItem(ENTRY.PRIVACY_KEY) || '{}'); } catch { return {}; }
+  })());
+  function savePrivacy() {
+    try { localStorage.setItem(ENTRY.PRIVACY_KEY, JSON.stringify(privacy)); } catch { /* session-only then */ }
+  }
+  function initPrivacy() {
+    const fab = h('button', {
+      class: 'shotfab', type: 'button', 'data-screenshot-hide': '1',
+      'aria-label': 'Privacy and screenshot', title: 'Privacy mode',
+    });
+    fab.append(icon('shield'));
+    const master = h('input', { type: 'checkbox', 'aria-label': 'Privacy master toggle' });
+    const blurBox = h('input', { type: 'checkbox', 'aria-label': 'Blur images' });
+    const pickerBox = h('input', { type: 'checkbox', 'aria-label': 'Tap to blur' });
+    const scopeWord = h('button', { type: 'button', 'data-scope': 'word' }, 'Word');
+    const scopeEl = h('button', { type: 'button', 'data-scope': 'element' }, 'Whole');
+    const manualRow = h('div', { class: 'shotrow', hidden: true },
+      h('span', { class: 'shotmanual' }, ''),
+      h('button', {
+        class: 'shotbtn', type: 'button',
+        onclick: () => {
+          document.querySelectorAll('[data-manual-blur]').forEach((el) => el.removeAttribute('data-manual-blur'));
+          reflect();
+        },
+      }, 'Clear'));
+    const hint = h('p', { class: 'shotnote', hidden: true },
+      'Tap a word to blur just that word, or an image to blur it. Tap it again to undo. Turn the picker off before navigating.');
+    const fabBox = h('input', { type: 'checkbox', 'aria-label': 'Show floating privacy button' });
+    const fullBox = h('input', { type: 'checkbox', 'aria-label': 'Full page screenshot' });
+    const navBox = h('input', { type: 'checkbox', 'aria-label': 'Include navigation in screenshot' });
+    const panel = h('div', { class: 'shotpanel', 'data-screenshot-hide': '1', hidden: true },
+      h('h3', null, 'Privacy mode',
+        h('button', { class: 'shotx', type: 'button', 'aria-label': 'Close', onclick: () => { panel.hidden = true; fab.classList.remove('open'); } }, '✕')),
+      h('div', { class: 'shotrow' }, h('span', null, 'Master toggle'), master),
+      h('div', { class: 'shotrow sub', 'data-shot': 'blur' }, h('span', null, 'Blur images'), blurBox),
+      h('div', { class: 'shotrow sub', 'data-shot': 'picker' }, h('span', null, 'Tap to blur (custom)'), pickerBox),
+      h('div', { class: 'shotrow sub', 'data-shot': 'scope', hidden: true },
+        h('span', null, 'A tap blurs'), h('span', { class: 'shotseg' }, scopeWord, scopeEl)),
+      h('div', { class: 'shotrow sub', 'data-shot': 'sel' },
+        h('span', null, 'Blur selected text'),
+        h('button', { class: 'shotbtn', type: 'button', onclick: blurSelection }, 'Blur')),
+      manualRow,
+      hint,
+      h('div', { class: 'shotrow' }, h('span', null, 'Floating button'), fabBox),
+      h('p', { class: 'shothead' }, 'Screenshot options'),
+      h('div', { class: 'shotrow' }, h('span', null, 'Full page'), fullBox),
+      h('div', { class: 'shotrow' }, h('span', null, 'Navigation'), navBox),
+      h('button', { class: 'shotgo', type: 'button', onclick: (e) => downloadScreenshot(e.currentTarget) }, 'Download screenshot (PNG)'),
+      h('p', { class: 'shotnote' }, 'Privacy mode hides what is on screen only; it does not change the General/18+ view.'));
+    panel.querySelector('h3').prepend(icon('shield'));
+
+    function reflect() {
+      fab.hidden = privacy.fabHidden;
+      if (privacy.fabHidden) panel.hidden = true;
+      document.body.classList.toggle('privacy-blur-media', privacyOn && privacy.blurMedia);
+      fab.classList.toggle('on', privacyOn);
+      master.checked = privacyOn;
+      blurBox.checked = privacy.blurMedia;
+      pickerBox.checked = privacyPicker;
+      fabBox.checked = !privacy.fabHidden;
+      fullBox.checked = privacy.fullPage;
+      navBox.checked = privacy.includeNav;
+      for (const row of panel.querySelectorAll('[data-shot]')) {
+        row.classList.toggle('off', !privacyOn);
+      }
+      panel.querySelector('[data-shot="scope"]').hidden = !(privacyOn && privacyPicker);
+      hint.hidden = !(privacyOn && privacyPicker);
+      scopeWord.classList.toggle('on', privacy.tapScope === 'word');
+      scopeEl.classList.toggle('on', privacy.tapScope === 'element');
+      const manual = document.querySelectorAll('[data-manual-blur]').length;
+      manualRow.hidden = !manual;
+      manualRow.querySelector('.shotmanual').textContent = `${manual} blurred by hand`;
+    }
+    fab.addEventListener('click', () => {
+      panel.hidden = !panel.hidden;
+      fab.classList.toggle('open', !panel.hidden);
+      reflect();
+    });
+    master.addEventListener('change', () => {
+      privacyOn = master.checked;
+      if (!privacyOn) privacyPicker = false;
+      reflect();
+    });
+    blurBox.addEventListener('change', () => { privacy.blurMedia = blurBox.checked; savePrivacy(); reflect(); });
+    pickerBox.addEventListener('change', () => { privacyPicker = pickerBox.checked; reflect(); });
+    scopeWord.addEventListener('click', () => { privacy.tapScope = 'word'; savePrivacy(); reflect(); });
+    scopeEl.addEventListener('click', () => { privacy.tapScope = 'element'; savePrivacy(); reflect(); });
+    fabBox.addEventListener('change', () => { privacy.fabHidden = !fabBox.checked; savePrivacy(); reflect(); });
+    fullBox.addEventListener('change', () => { privacy.fullPage = fullBox.checked; savePrivacy(); });
+    navBox.addEventListener('change', () => { privacy.includeNav = navBox.checked; savePrivacy(); });
+
+    // Wrap the current text selection in a blurred span (Classic's Blur
+    // selected text). A selection that crosses element boundaries cannot
+    // be wrapped in one span; say so instead of blurring the wrong thing.
+    function blurSelection() {
+      if (!privacyOn) return toast('Turn privacy mode on first');
+      const sel = window.getSelection();
+      if (!sel || sel.isCollapsed || !sel.rangeCount) return toast('Select some text first');
+      const range = sel.getRangeAt(0);
+      if (range.commonAncestorContainer.closest && range.commonAncestorContainer.closest('[data-screenshot-hide="1"]')) return;
+      const span = document.createElement('span');
+      span.setAttribute('data-manual-blur', '1');
+      span.setAttribute('data-blur-span', '1');
+      try {
+        range.surroundContents(span);
+        sel.removeAllRanges();
+        reflect();
+      } catch {
+        toast('That selection crosses elements - use Tap to blur instead');
+      }
+    }
+
+    // Tap to blur: one word (wrapped in a span) or the whole element.
+    // Tapping a hand-blurred thing undoes it. Navigation is blocked while
+    // the picker is on, exactly like Classic's hint says.
+    document.addEventListener('click', (e) => {
+      if (!privacyOn || !privacyPicker) return;
+      if (e.target.closest('[data-screenshot-hide="1"]')) return;
+      e.preventDefault();
+      e.stopPropagation();
+      const blurred = e.target.closest('[data-manual-blur]');
+      if (blurred) {
+        blurred.removeAttribute('data-manual-blur');
+        reflect();
+        return;
+      }
+      if (privacy.tapScope === 'word' && e.target.tagName !== 'IMG' && e.target.tagName !== 'VIDEO') {
+        const range = document.caretRangeFromPoint
+          ? document.caretRangeFromPoint(e.clientX, e.clientY)
+          : null;
+        const node = range && range.startContainer;
+        if (node && node.nodeType === Node.TEXT_NODE) {
+          const text = node.textContent;
+          let start = range.startOffset;
+          let end = range.startOffset;
+          while (start > 0 && !/\s/.test(text[start - 1])) start--;
+          while (end < text.length && !/\s/.test(text[end])) end++;
+          if (end > start) {
+            const word = document.createRange();
+            word.setStart(node, start);
+            word.setEnd(node, end);
+            const span = document.createElement('span');
+            span.setAttribute('data-manual-blur', '1');
+            span.setAttribute('data-blur-span', '1');
+            try {
+              word.surroundContents(span);
+              reflect();
+              return;
+            } catch { /* fall through to the element */ }
+          }
+        }
+      }
+      e.target.setAttribute('data-manual-blur', '1');
+      reflect();
+    }, true);
+
+    // PNG screenshot of the current page, Classic's tool: html-to-image is
+    // lazy-loaded from /vendor/ only when asked. The privacy panel and
+    // button keep themselves out of the capture.
+    async function downloadScreenshot(btn) {
+      btn.disabled = true;
+      try {
+        if (!window.htmlToImage) {
+          await new Promise((resolve, reject) => {
+            const s = document.createElement('script');
+            s.src = '/vendor/html-to-image.js';
+            s.onload = resolve;
+            s.onerror = () => reject(new Error('Could not load the screenshot tool'));
+            document.head.append(s);
+          });
+        }
+        const node = privacy.fullPage ? document.body
+          : privacy.includeNav ? document.querySelector('.app') : $('#view');
+        document.body.classList.add('screenshotting');
+        const url = await window.htmlToImage.toPng(node, {
+          filter: (el) => !(el.dataset && el.dataset.screenshotHide === '1'),
+          pixelRatio: Math.min(2, window.devicePixelRatio || 1),
+        });
+        const a = h('a', { href: url, download: `grabbit-${route().id || 'dashboard'}.png` });
+        document.body.append(a);
+        a.click();
+        a.remove();
+      } catch (err) {
+        toast(err.message || 'Screenshot failed');
+      } finally {
+        document.body.classList.remove('screenshotting');
+        btn.disabled = false;
+      }
+    }
+
+    document.body.append(fab, panel);
+    // The sidebar entry always reaches the panel, even when the floating
+    // button is hidden (a choice Classic could make with no Hub way back).
+    const sideBtn = document.querySelector('#privacyOpen');
+    if (sideBtn) {
+      sideBtn.addEventListener('click', () => {
+        panel.hidden = false;
+        fab.classList.add('open');
+        reflect();
+      });
+    }
+    reflect();
+  }
+
+  // --- Share target / shortcut entry (P3d) ---------------------------------
+  // /share (the PWA share target), ?action=paste and old ?tab= deep links
+  // land in the Hub now (entry.js entryRoute). Share and paste prefill the
+  // Download Add form with the destination and classify choice in front of
+  // the owner, exactly the choice Classic's sheet offered. A fully-
+  // automatic download rule on a shared link starts the job with zero
+  // decisions, as in Classic - except an 18+ rule destination, which
+  // still needs the Hub's 18+ confirmation before anything queues.
+  async function handleEntry() {
+    const entry = ENTRY.entryRoute(location.pathname, location.search);
+    if (!entry) return;
+    history.replaceState(null, '', `/${entry.hash}`);
+    render(false);
+    if (entry.kind === 'tab') return;
+    let shared = entry.shared;
+    if (entry.kind === 'paste') {
+      try {
+        shared = await navigator.clipboard.readText();
+      } catch {
+        const input = document.querySelector('.grab-input');
+        if (input) input.focus();
+        return;
+      }
+    }
+    const value = extractUrls(shared)[0] || (entry.kind === 'share' ? entry.fallback : '');
+    const input = document.querySelector('.grab-input');
+    if (!input) return;
+    if (!value) {
+      input.focus();
+      return;
+    }
+    input.value = value;
+    input.dispatchEvent(new Event('input'));
+    const urls = extractUrls(value);
+    if (urls.length !== 1) {
+      input.focus();
+      return;
+    }
+    // A profile, channel or playlist opens as a list first (Classic and
+    // the Add form both do this); an auto rule never starts a batch.
+    const pd = await api(`/api/profile?url=${encodeURIComponent(urls[0])}`).catch((err) => {
+      if (/^LOOKUP_/.test(err.code || '')) toast(err.message);
+      return null;
+    });
+    if (pd && pd.isProfile) {
+      input.value = '';
+      input.dispatchEvent(new Event('input'));
+      openBatch({ kind: 'profile', url: urls[0], data: pd });
+      return;
+    }
+    // Open the advanced sheet: it prefills from the resolve and overlays a
+    // matching rule (destination included), the Hub form of Classic's
+    // sheet. Without an auto rule the owner decides and presses Add.
+    const ctl = grabCtl;
+    if (!ctl || !ctl.sheet) return;
+    const resolved = await ctl.sheet.openAndPrefill();
+    if (!resolved || !resolved.rule || !resolved.rule.auto) {
+      toast('Shared link ready - choose where it goes, then Add');
+      return;
+    }
+    const dest = ctl.dests.find((x) => x.value === ctl.select.value);
+    if (dest && dest.adult && !ctl.adultBox.checked) {
+      toast(`Rule "${resolved.rule.name}" wants the 18+ destination - confirm it is 18+ content, then Add`);
+      return;
+    }
+    toast(`Rule "${resolved.rule.name}" started this download`);
+    ctl.form.requestSubmit();
+  }
+
   window.addEventListener('hashchange', (e) => {
     // H51, H59: one native Adshortis address to another is the module's
     // (clip change, close, view change); entering or leaving the page id goes
@@ -6028,6 +6651,13 @@
 
   async function boot() {
     buildNav();
+    initPrivacy();
+    // PWA: the Hub shell registers the service worker itself (installable
+    // from the start page, share route in the shell cache). Push reuses
+    // the same registration.
+    if ('serviceWorker' in navigator) {
+      navigator.serviceWorker.register('/sw.js').catch(() => { /* install is a bonus, never a blocker */ });
+    }
     render();
     await load(['config', 'summary', 'history', 'media', 'jobs', 'review', 'inbox', 'playlists', 'counters']);
     const apps = (state.summary && state.summary.apps) || [];
@@ -6038,6 +6668,8 @@
     }
     settle();
     syncViewer();
+    // Share/paste/tab entries act once destinations are known.
+    handleEntry().catch(() => { /* the prefilled form stays for the owner */ });
     if (state.config) checkBuild(state.config.build);
     connectStream();
     // The health probe touches every mount; it can take a moment.

@@ -134,14 +134,14 @@ test('every existing page keeps its route id and lands in one nav section', () =
   const ids = [...pagesBlock.matchAll(/\{ id: '([^']*)', label: '([^']+)'/g)].map((m) => [m[1], m[2]]);
   assert.deepEqual(ids.map(([id]) => id), [
     '', 'download', 'queue',
-    'media', 'library', 'tikshortis', 'social', 'adshortis', 'adflix',
+    'media', 'library', 'music', 'tikshortis', 'social', 'adshortis', 'adflix',
     'profiles', 'review', 'inbox', 'duplicates', 'metadata',
     'system',
   ]);
   // Labels unchanged, so every page is reachable under its old name.
   assert.deepEqual(Object.fromEntries(ids), {
     '': 'Dashboard', download: 'Download', queue: 'Queue & jobs',
-    media: 'Media', library: 'Library', tikshortis: 'TikShortis',
+    media: 'Media', library: 'Library', music: 'Music library', tikshortis: 'TikShortis',
     social: 'Social & Photos', adshortis: 'Adshortis 18+', adflix: 'Adflix 18+',
     profiles: 'Profiles', review: 'Review', inbox: 'Inbox',
     duplicates: 'Duplicates', metadata: 'Metadata & tags',
@@ -150,7 +150,7 @@ test('every existing page keeps its route id and lands in one nav section', () =
   assert.equal(dash.navSection(''), null);
   assert.equal(dash.navSection('download'), null);
   assert.equal(dash.navSection('queue'), null);
-  for (const id of ['media', 'library', 'tikshortis', 'social', 'adshortis', 'adflix']) {
+  for (const id of ['media', 'library', 'music', 'tikshortis', 'social', 'adshortis', 'adflix']) {
     assert.equal(dash.navSection(id), 'Library', id);
   }
   for (const id of ['profiles', 'review', 'inbox', 'duplicates', 'metadata']) {

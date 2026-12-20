@@ -1996,6 +1996,7 @@ const REVALIDATE = new Set([
   'dashboard.js',
   'system.js',
   'download.js',
+  'entry.js',
   // Helpers shared by the native modules (public/hub/shared/).
   'links.js',
   'icons.js',
@@ -2015,10 +2016,12 @@ const REVALIDATE = new Set([
   'ads.css',
 ]);
 
-// The hub is the start page. Grabbit 1's interface lives on at /classic/; it
-// still owns the share target (/share) and the old deep links (?tab=, ?action=),
-// which installed apps and push notifications keep sending to / and which are
-// passed on to it. /hub/ was the hub's address before it became the start page.
+// The hub is the start page. Grabbit 1's interface lives on at /classic/ as
+// a fallback, reachable by its direct address. Since 3.1 P3d the share
+// target (/share) and the old deep links (?tab=, ?action=paste) land in the
+// Hub, which maps them onto its own pages (public/hub/entry.js); installed
+// apps and old shortcuts keep working. /hub/ was the hub's address before
+// it became the start page.
 const PUBLIC_DIR = path.join(__dirname, 'public');
 const queryOf = (req) => {
   const i = req.originalUrl.indexOf('?');
@@ -2038,8 +2041,8 @@ const sendShell = (res, file) => {
   }
   res.sendFile(path.join(PUBLIC_DIR, file), { cacheControl: false });
 };
-app.get('/', (req, res) => {
-  if (req.query.tab != null || req.query.action != null) return res.redirect(302, '/classic/' + queryOf(req));
+app.get('/', (_req, res) => {
+  // ?tab= / ?action=paste deep links are read by the Hub shell itself.
   sendShell(res, 'hub/index.html');
 });
 // One route for both: Express matches /classic and /classic/ alike (non-strict
@@ -2065,9 +2068,10 @@ app.use(
 app.get('/vendor/html-to-image.js', (_req, res) =>
   res.sendFile(require.resolve('html-to-image/dist/html-to-image.js')));
 
-// PWA share-target entry: Android's share sheet opens /share?url=…&text=…; the
-// SPA reads the query client-side and prefills the grab box.
-app.get('/share', (_req, res) => res.sendFile(path.join(__dirname, 'public', 'index.html')));
+// PWA share-target entry: Android's share sheet opens /share?url=…&text=…;
+// the Hub shell reads the query client-side and prefills its Add form
+// (a fully-automatic rule starts the job, as Classic did).
+app.get('/share', (_req, res) => sendShell(res, 'hub/index.html'));
 
 // --- Web Push ---------------------------------------------------------------
 // Job-finished notifications to installed PWAs. Enabled only when VAPID keys

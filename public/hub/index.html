@@ -6,6 +6,8 @@
     <meta name="theme-color" content="#0b0a14" />
     <title>Grabbit 3.0</title>
     <link rel="icon" type="image/png" sizes="32x32" href="/favicon-32.png?v=2" />
+    <link rel="manifest" href="/manifest.webmanifest" />
+    <link rel="apple-touch-icon" href="/apple-touch-icon.png?v=2" />
     <link rel="stylesheet" href="/hub/hub.css" />
     <link rel="stylesheet" href="/hub/shared/feed-player.css" />
     <link rel="stylesheet" href="/hub/shared/creators.css" />
@@ -18,7 +20,7 @@
     <div class="app">
       <aside class="side" id="side" aria-label="Main menu">
         <a class="brand" href="#/">
-          <img src="/logo.svg" alt="" width="56" height="56" />
+          <img src="/logo.svg" alt="" width="56" height="56" data-no-blur="1" />
           <span>
             <strong>Grabbit 3.0</strong>
             <small id="brandSub">Media hub</small>
@@ -31,6 +33,7 @@
         </section>
         <footer class="side-foot">
           <a href="/classic/" title="The full Grabbit 1 interface">Classic view</a>
+          <button id="privacyOpen" class="side-privacy" type="button" title="Privacy mode and screenshot">Privacy</button>
           <span id="version">v3.0.4</span>
         </footer>
       </aside>
@@ -72,6 +75,7 @@
     <script src="/hub/dashboard.js"></script>
     <script src="/hub/system.js"></script>
     <script src="/hub/download.js"></script>
+    <script src="/hub/entry.js"></script>
     <script src="/hub/hub.js"></script>
   </body>
 </html>

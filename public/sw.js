@@ -22,15 +22,18 @@
 // v23: Unified System page view model (public/hub/system.js) for 3.1 P3a.
 // v24: push notifications land in the Hub (3.1 P3b), not the classic view.
 // v25: advanced download sheet + remaining Classic functions (3.1 P3c).
-const CACHE = 'grabbit-v25';
+// v26: share target, PWA shortcuts, privacy mode, music library (3.1 P3d).
+const CACHE = 'grabbit-v26';
 const SHELL = [
   '/',
+  '/share',
   '/classic/',
   '/hub/hub.js',
   '/hub/hub.css',
   '/hub/dashboard.js',
   '/hub/system.js',
   '/hub/download.js',
+  '/hub/entry.js',
   '/hub/shared/links.js',
   '/hub/shared/icons.js',
   '/hub/shared/sheets.js',

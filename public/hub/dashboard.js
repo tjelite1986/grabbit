@@ -111,6 +111,7 @@
   const NAV_SECTION_OF = {
     media: 'Library',
     library: 'Library',
+    music: 'Library',
     tikshortis: 'Library',
     social: 'Library',
     adshortis: 'Library',

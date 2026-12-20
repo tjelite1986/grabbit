@@ -645,3 +645,65 @@ button.btn.ghost.small.on { border-color: var(--accent); color: var(--text); fon
   .job.hist-row { grid-template-columns: 48px 1fr; }
   .job.hist-row .acts { grid-column: 1 / -1; }
 }
+
+/* P3d: music library, privacy mode. Same cards/rows; wraps at phone width. */
+.music-note { margin: 4px 0 10px; }
+.music-row .s { white-space: normal; overflow-wrap: anywhere; }
+.music-row .acts { flex-wrap: wrap; justify-content: flex-end; }
+.music-edit { border: 1px solid var(--line); border-radius: 12px; padding: 12px; margin: 0 0 14px; }
+.music-edit-h { margin: 0 0 4px; font-size: 14px; overflow-wrap: anywhere; }
+/* Privacy / screenshot: floating shield, bottom-left, dimmed until on
+   (Classic's shotfab). The panel rides above it. */
+.shotfab {
+  position: fixed; left: 14px; bottom: calc(14px + env(safe-area-inset-bottom));
+  z-index: 55; width: 38px; height: 38px; border-radius: 999px;
+  display: grid; place-items: center; cursor: pointer;
+  background: var(--panel-2); border: 1px solid var(--line); color: var(--muted);
+  box-shadow: 0 6px 18px rgba(0,0,0,.4); opacity: .55;
+}
+.shotfab[hidden] { display: none; }
+.side-privacy { background: none; border: 0; color: inherit; font: inherit; cursor: pointer; padding: 0; }
+.shotfab svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 2; }
+.shotfab.open { opacity: 1; }
+.shotfab.on { background: var(--accent); border-color: var(--accent); color: #fff; opacity: 1; }
+.shotpanel {
+  position: fixed; left: 14px; bottom: calc(60px + env(safe-area-inset-bottom));
+  z-index: 56; width: min(280px, calc(100vw - 28px));
+  max-height: min(70vh, 460px); overflow-y: auto; overscroll-behavior: contain;
+  background: var(--panel); border: 1px solid var(--line); border-radius: 14px;
+  padding: 12px 14px; box-shadow: 0 12px 36px rgba(0,0,0,.55);
+}
+.shotpanel[hidden] { display: none; }
+.shotpanel h3 { margin: 0 0 6px; font-size: 14px; display: flex; align-items: center; gap: 7px; }
+.shotpanel h3 svg { width: 16px; height: 16px; fill: none; stroke: var(--accent); stroke-width: 2; }
+.shotx { margin-left: auto; background: none; border: 0; color: var(--muted); font-size: 15px; cursor: pointer; padding: 2px 4px; }
+.shotrow { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 5px 0; font-size: 13px; }
+.shotrow.sub { padding-left: 10px; color: var(--muted); }
+.shotrow.off { opacity: .45; pointer-events: none; }
+.shotrow input[type="checkbox"] { width: 18px; height: 18px; accent-color: var(--accent); flex: none; }
+.shothead { margin: 10px 0 2px; font-size: 10.5px; text-transform: uppercase; letter-spacing: .4px; color: var(--muted); }
+.shotnote { margin: 8px 0 0; font-size: 11.5px; color: var(--muted); line-height: 1.45; }
+.shotgo {
+  width: 100%; margin-top: 10px; padding: 9px 0; border: 0; border-radius: 12px;
+  background: var(--accent); color: #fff; font-weight: 600; font-size: 13.5px; cursor: pointer;
+}
+.shotgo:disabled { opacity: .5; }
+.shotseg { display: inline-flex; border: 1px solid var(--line); border-radius: 999px; overflow: hidden; }
+.shotseg button { padding: 3px 10px; font-size: 11.5px; color: var(--muted); background: var(--panel-2); border: 0; cursor: pointer; }
+.shotseg button.on { background: var(--accent); color: #fff; font-weight: 600; }
+.shotbtn {
+  color: var(--accent); font-size: 12px; font-weight: 600; padding: 3px 10px; cursor: pointer;
+  border: 1px solid var(--line); border-radius: 999px; background: var(--panel-2);
+}
+/* Classic's blur semantics: every picture/video/media background, the logo
+   and anything marked data-no-blur excepted. */
+body.privacy-blur-media img:not([data-no-blur]),
+body.privacy-blur-media video:not([data-no-blur]),
+body.privacy-blur-media [data-media-bg]:not([data-no-blur]) { filter: blur(12px); transition: filter .15s ease; }
+[data-manual-blur] { filter: blur(8px) !important; user-select: none; }
+[data-blur-span] { display: inline; }
+body.screenshotting *, body.screenshotting { animation: none !important; transition: none !important; }
+@media (max-width: 560px) {
+  .music-row { grid-template-columns: 48px 1fr; }
+  .music-row .acts { grid-column: 1 / -1; }
+}

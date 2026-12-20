@@ -1,5 +1,6 @@
 'use strict';
-// The hub is the start page; Grabbit 1 lives at /classic/ and keeps its deep links.
+// The hub is the start page and owns the share target and deep links;
+// Grabbit 1 lives at /classic/ as the direct-URL fallback.
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { spawn } = require('child_process');
@@ -76,15 +77,21 @@ test('old addresses and deep links land where they belong', async (t) => {
     const r = await get(p);
     return [r.status, r.headers.get('location')];
   };
-  assert.deepEqual(await loc('/?tab=queue'), [302, '/classic/?tab=queue']);
-  assert.deepEqual(await loc('/?action=paste'), [302, '/classic/?action=paste']);
+  // Old deep links serve the Hub shell; the shell maps them to Hub pages.
+  for (const p of ['/?tab=queue', '/?action=paste']) {
+    const r = await get(p);
+    assert.equal(r.status, 200, p);
+    assert.match(await r.text(), /\/hub\/hub\.js/);
+  }
   assert.deepEqual(await loc('/classic'), [302, '/classic/']);
   assert.deepEqual(await loc('/hub/'), [302, '/']);
   assert.deepEqual(await loc('/hub'), [302, '/']);
-  // The share target still opens Grabbit 1's grab box.
+  // The share target opens the Hub shell (its Add form), manifest linked.
   const share = await get('/share?url=https%3A%2F%2Fexample.com%2Fv');
   assert.equal(share.status, 200);
-  assert.match(await share.text(), /manifest\.webmanifest/);
+  const shareHtml = await share.text();
+  assert.match(shareHtml, /\/hub\/hub\.js/);
+  assert.match(shareHtml, /manifest\.webmanifest/);
 });
 
 test('signed out, every page goes to the login form', async (t) => {
@@ -96,10 +103,10 @@ test('signed out, every page goes to the login form', async (t) => {
   }
 });
 
-test('the manifest keeps its id and start page; shortcuts open Grabbit 1', () => {
+test('the manifest keeps its id and start page; shortcuts open the Hub', () => {
   const m = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'public', 'manifest.webmanifest'), 'utf8'));
   assert.equal(m.id, '/');
   assert.equal(m.start_url, '/');
   assert.equal(m.share_target.action, '/share');
-  for (const s of m.shortcuts) assert.match(s.url, /^\/classic\/\?/);
+  for (const s of m.shortcuts) assert.doesNotMatch(s.url, /classic/);
 });

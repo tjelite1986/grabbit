@@ -278,7 +278,7 @@ test('hub.js wires the sheet, history, playlists, search, health and sites', () 
   assert.match(hubJs, /fullHealthCard\(\)/);
   assert.match(hubJs, /supportedSitesCard\(\)/);
   assert.match(hubJs, /api\('\/api\/sites'\)/);
-  assert.match(hubJs, /Music library management is still in the classic view\./);
+  assert.match(hubJs, /Everything Classic does now lives in the Hub/);
 });
 
 test('download.js is in the shell, revalidated and loaded before hub.js', () => {
@@ -286,7 +286,7 @@ test('download.js is in the shell, revalidated and loaded before hub.js', () => 
   const at = html.indexOf('<script src="/hub/download.js">');
   assert.ok(at > 0 && at < html.indexOf('<script src="/hub/hub.js">'));
   assert.match(read('public/sw.js'), /'\/hub\/download\.js'/);
-  assert.match(read('public/sw.js'), /const CACHE = 'grabbit-v25';/);
+  assert.match(read('public/sw.js'), /const CACHE = 'grabbit-v26';/);
   assert.match(read('server.js'), /'download\.js',/);
   // Pure model: no fetching, no storage, no markup building.
   const src = read('public/hub/download.js').replace(/^\s*\/\/.*$/gm, '');
