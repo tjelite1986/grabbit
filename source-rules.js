@@ -60,15 +60,43 @@ function exactIds({ site, extractor, sourceUrl }) {
 // The rule for one job's source, or null. An 18+ rule may match loosely, since
 // that only ever tightens. A General rule applies only to an exact match, so a
 // lookalike host (tiktok.net, tik-tok.com) never borrows a General rule.
+// The ids an 18+ rule may be filed under for one URL: every label of its
+// hostname and every dotted suffix of it, each through the same sourceIdOf
+// the Settings list uses (cdn.fikfap.co.uk -> fikfap, fikfapcouk, ...).
+function looseIdsOfUrl(url) {
+  let host = '';
+  try {
+    host = new URL(String(url)).hostname.toLowerCase().replace(/\.+$/, '');
+  } catch {
+    return [];
+  }
+  const labels = host.split('.').filter(Boolean);
+  const ids = new Set();
+  for (let i = 0; i < labels.length; i++) {
+    ids.add(smartRouting.sourceIdOf(labels.slice(i).join('.')));
+    ids.add(smartRouting.sourceIdOf(labels[i]));
+  }
+  ids.delete('');
+  return [...ids];
+}
+
+function adultRuleHit(rules, urls) {
+  for (const url of urls) {
+    if (!url) continue;
+    for (const id of looseIdsOfUrl(url)) {
+      if (Object.prototype.hasOwnProperty.call(rules, id) && rules[id] === 'adult') return true;
+    }
+  }
+  return false;
+}
+
 function ruleFor(rules, { site, extractor, sourceUrl, resolvedUrl } = {}) {
   if (!rules) return null;
-  // Where a redirecting link landed (yt-dlp's webpage_url) can only bring in
-  // an 18+ rule: a short link must not dodge the owner's 18+ rule for the site
-  // it opens, and a landing page never supplies a General rule.
-  if (resolvedUrl) {
-    const landing = smartRouting.classifySource({ sourceUrl: resolvedUrl }).id;
-    if (Object.prototype.hasOwnProperty.call(rules, landing) && rules[landing] === 'adult') return 'adult';
-  }
+  // An 18+ rule matches loosely, on the pasted URL and on where a redirecting
+  // link landed (yt-dlp's webpage_url): a subdomain, a trailing dot or another
+  // TLD must not dodge it. Over-matching only tightens. A landing page never
+  // supplies a General rule.
+  if (adultRuleHit(rules, [sourceUrl, resolvedUrl])) return 'adult';
   const id = smartRouting.classifySource({ site, extractor, sourceUrl }).id;
   if (!Object.prototype.hasOwnProperty.call(rules, id)) return null;
   const rule = rules[id];

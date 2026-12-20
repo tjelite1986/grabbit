@@ -59,3 +59,16 @@ test('ruleFor: a landing URL brings in an 18+ rule, never a General one', () => 
   // A General landing site lends nothing.
   assert.equal(SR.ruleFor(rules, { site: 'generic', sourceUrl: 'https://short.example/x', resolvedUrl: 'https://www.tiktok.com/@a/video/1' }), null);
 });
+
+test('ruleFor: an 18+ rule survives subdomains, a trailing dot and other TLDs, pasted or landed', () => {
+  const rules = SR.sanitize({ fikfap: 'adult', tiktok: 'general' });
+  for (const u of ['https://cdn.fikfap.com/p', 'https://fikfap.com./p', 'https://fikfap.co.uk/p', 'https://a.b.fikfap.io/p', 'https://FIKFAP.COM/p']) {
+    assert.equal(SR.ruleFor(rules, { sourceUrl: u }), 'adult', `pasted ${u}`);
+    assert.equal(SR.ruleFor(rules, { site: 'generic', sourceUrl: 'https://s.example/x', resolvedUrl: u }), 'adult', `landed ${u}`);
+  }
+  // Loose matching is for 18+ only: a General rule still needs the exact site.
+  for (const u of ['https://cdn.tiktok.co.uk/x', 'https://tiktok.com./x']) {
+    assert.notEqual(SR.ruleFor(rules, { site: 'generic', sourceUrl: 'https://s.example/x', resolvedUrl: u }), 'general', u);
+  }
+  assert.equal(SR.ruleFor(rules, { sourceUrl: 'https://www.youtube.com/watch?v=fikfap' }), null);
+});
