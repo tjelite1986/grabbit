@@ -549,3 +549,40 @@ body.tik-immersive .flix-viewer { inset: 0; z-index: 40; }
 .film-row { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(200px, 240px); gap: 10px; overflow-x: auto; padding-bottom: 6px; margin-bottom: 14px; }
 .film-progress { position: absolute; z-index: 2; left: 0; right: 0; bottom: 0; height: 4px; background: rgba(255, 255, 255, 0.25); }
 .film-progress > span { display: block; height: 100%; background: var(--accent, #e11d48); }
+
+/* P3a: Unified System page (Overview / Routing / Destinations / Storage /
+   Tools), after the approved system mockup: pill tabs, decision card first,
+   in-row General / 18+ / Off segmented control, destinations and storage
+   side by side on wide screens. Rows wrap instead of overflowing. */
+.sys-body { display: flex; flex-direction: column; gap: 14px; max-width: 1080px; min-width: 0; }
+.sys-body > p { margin: 0; }
+.sys-lead { margin: 0 !important; }
+.sys-tabs { display: flex; flex-wrap: wrap; gap: 8px; margin: 0 0 16px; }
+.sys-tab { padding: 8px 16px; border-radius: 999px; background: var(--panel); border: 1px solid var(--line); color: var(--muted); font-size: 14px; text-decoration: none; }
+.sys-tab:hover { color: var(--text); }
+.sys-tab.on { background: linear-gradient(90deg, var(--accent), #6a3df0); border-color: transparent; color: #fff; font-weight: 700; }
+.sys-hot { border-color: rgba(242, 184, 75, 0.55); }
+.sys-sub { margin: 0 0 10px; font-size: 13px; }
+.sys-more { margin: 10px 0 0; }
+.sys-link { color: var(--accent-2); font-size: 13px; font-weight: 700; text-decoration: none; }
+.sys-two { align-items: start; }
+.sys-col { display: flex; flex-direction: column; gap: 14px; min-width: 0; }
+.sys-row { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 12px; padding: 10px 0; border-bottom: 1px solid rgba(42, 38, 69, 0.6); min-width: 0; }
+.sys-row:last-child { border-bottom: 0; }
+.sys-grow { flex: 1 1 180px; min-width: 0; overflow-wrap: anywhere; }
+.sys-right { color: var(--muted); font-size: 13px; text-align: right; font-variant-numeric: tabular-nums; }
+.sys-seg { display: inline-flex; flex: none; background: var(--bg); border: 1px solid var(--line); border-radius: 9px; overflow: hidden; }
+.sys-seg button { border: 0; background: none; color: var(--muted); padding: 7px 13px; font-size: 13px; cursor: pointer; }
+.sys-seg button:hover { color: var(--text); }
+.sys-seg button.on { background: linear-gradient(90deg, var(--accent), #6a3df0); color: #fff; font-weight: 700; }
+.sys-seg button.on-adult { background: #b91c1c; }
+.sys-seg button:disabled { opacity: 0.55; cursor: default; }
+.sys-disk { padding: 8px 0; border-bottom: 1px solid rgba(42, 38, 69, 0.6); }
+.sys-disk:last-of-type { border-bottom: 0; }
+.sys-disk-head { border-bottom: 0; padding: 2px 0; }
+.sys-disk .meter { margin: 4px 0 8px; }
+@media (max-width: 560px) {
+  .sys-tab { padding: 7px 12px; font-size: 13px; }
+  .sys-right { text-align: left; }
+  .sys-seg button { padding: 7px 10px; }
+}

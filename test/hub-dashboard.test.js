@@ -23,7 +23,7 @@ const GENERAL = {
     { key: 'review', label: 'Review pending', scope: 'unknown', href: '#/review', value: 12, detail: { creatorsUnclassified: 12, itemsUnknown: 30, itemsRefusedUnknown: 2 } },
     { key: 'failed-retry', label: 'Failed / retry', scope: 'mixed-labelled', href: '#/queue', value: 3, detail: { failedJobs: { general: 1, unknown: 1, adult: null }, retryQueued: { general: 0, unknown: 1, adult: null } } },
     { key: 'duplicates', label: 'Duplicate groups', scope: 'mixed-labelled', href: '#/duplicates', value: 236, detail: { openGroups: { general: 200, unknown: 36, adult: null } } },
-    { key: 'new-sources', label: 'New sources awaiting a decision', scope: 'unknown', href: '#/settings', value: 7, detail: { detectedWithoutRule: 7 } },
+    { key: 'new-sources', label: 'New sources awaiting a decision', scope: 'unknown', href: '#/system', value: 7, detail: { detectedWithoutRule: 7 } },
   ],
 };
 const ZERO = {
@@ -42,7 +42,7 @@ test('counter cards use the payload labels, hrefs and values, in mockup order', 
   const byKey = Object.fromEntries(model.cards.map((c) => [c.key, c]));
   assert.equal(byKey['new-sources'].valueText, '7');
   assert.equal(byKey['new-sources'].label, 'New sources awaiting a decision');
-  assert.equal(byKey['new-sources'].href, '#/settings');
+  assert.equal(byKey['new-sources'].href, '#/system');
   assert.equal(byKey['new-sources'].state, 'hot');
   assert.equal(byKey.duplicates.valueText, '236');
   assert.equal(byKey.duplicates.href, '#/duplicates');
@@ -111,10 +111,10 @@ test('loading and error states keep the four cards without inventing numbers', (
 test('a counter href outside the hub pages falls back to the known page', () => {
   const payload = structuredClone(GENERAL);
   payload.counters[0].href = 'https://example.com/review';
-  payload.counters[3].href = '#/settings?x=1';
+  payload.counters[3].href = '#/system?x=1';
   const cards = dash.counterCards(payload).cards;
   assert.equal(cards.find((c) => c.key === 'review').href, '#/review');
-  assert.equal(cards.find((c) => c.key === 'new-sources').href, '#/settings');
+  assert.equal(cards.find((c) => c.key === 'new-sources').href, '#/system');
 });
 
 test('nav badges read the counters payload; unavailable is a question mark', () => {
@@ -136,7 +136,7 @@ test('every existing page keeps its route id and lands in one nav section', () =
     '', 'download', 'queue',
     'media', 'library', 'tikshortis', 'social', 'adshortis', 'adflix',
     'profiles', 'review', 'inbox', 'duplicates', 'metadata',
-    'conversion', 'distribution', 'settings',
+    'system',
   ]);
   // Labels unchanged, so every page is reachable under its old name.
   assert.deepEqual(Object.fromEntries(ids), {
@@ -145,7 +145,7 @@ test('every existing page keeps its route id and lands in one nav section', () =
     social: 'Social & Photos', adshortis: 'Adshortis 18+', adflix: 'Adflix 18+',
     profiles: 'Profiles', review: 'Review', inbox: 'Inbox',
     duplicates: 'Duplicates', metadata: 'Metadata & tags',
-    conversion: 'Conversion', distribution: 'Distribution', settings: 'Settings',
+    system: 'System',
   });
   assert.equal(dash.navSection(''), null);
   assert.equal(dash.navSection('download'), null);
@@ -156,9 +156,7 @@ test('every existing page keeps its route id and lands in one nav section', () =
   for (const id of ['profiles', 'review', 'inbox', 'duplicates', 'metadata']) {
     assert.equal(dash.navSection(id), 'Manage', id);
   }
-  for (const id of ['conversion', 'distribution', 'settings']) {
-    assert.equal(dash.navSection(id), 'System', id);
-  }
+  assert.equal(dash.navSection('system'), 'System');
   assert.deepEqual(dash.NAV_SECTIONS, ['Library', 'Manage', 'System']);
   // The 18+ pages keep their own group heading inside Library.
   assert.match(hubJs, /id: 'adshortis'.*group: '18'/);
@@ -177,7 +175,7 @@ test('the stat strip reads the existing summary; missing data is a dash', () => 
     ['videos', 3271, '#/media?kind=video'],
     ['audio', 78, '#/media?kind=audio'],
     ['creators', 1593, '#/profiles'],
-    ['free', null, '#/settings'],
+    ['free', null, '#/system'],
   ]);
   assert.equal(strip[0].extra, '+4 today');
   assert.equal(strip[4].freeBytes, 800);
@@ -200,7 +198,7 @@ test('the health line summarises destinations, tools and storage', () => {
   }, { storage: { size: 100, free: 40 } });
   assert.equal(ok.tone, 'ok');
   assert.deepEqual(ok.parts, ['All destinations ready', 'yt-dlp 2026.12.12', 'storage 60% used']);
-  assert.equal(ok.href, '#/settings');
+  assert.equal(ok.href, '#/system');
 
   const bad = dash.healthLine({
     dests: [{ label: 'shorts (main)', exists: false, writable: false }],

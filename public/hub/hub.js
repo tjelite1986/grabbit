@@ -352,9 +352,13 @@
   // loaded before this file): counter cards, stat strip, health line and
   // the sidebar grouping. Pure shaping; all loading stays here.
   const DASH = window.GrabbitDashboard;
+  // P3a: the Unified System page view model (public/hub/system.js, loaded
+  // before this file): tabs, old-page aliases, source decisions,
+  // destinations, storage groups and tools. Pure shaping; loading here.
+  const SYS = window.GrabbitSystem;
   // Grouped Library / Manage / System (dashboard.js navSection). Every page
-  // keeps its route id, label and href; System lists the existing
-  // Conversion, Distribution and Settings pages until P3.
+  // keeps its route id, label and href; the System group is the one System
+  // page since P3a (Settings/Distribution/Conversion alias to its tabs).
   const PAGES = [
     { id: '', label: 'Dashboard', icon: 'home', live: true, view: viewDashboard },
     { id: 'download', label: 'Download', icon: 'download', view: viewDownload },
@@ -381,20 +385,27 @@
     // 3.0.3 page stays as the fallback if the module did not load.
     { id: 'duplicates', label: 'Duplicates', icon: 'dupes', ownData: true, badge: () => DASH.counterBadge(state.counters, 'duplicates') ?? 0, view: viewDuplicatesPage, subnav: () => (dupesNative ? dupesNative.subnav(route()) : null) },
     { id: 'metadata', label: 'Metadata & tags', icon: 'tags', ownData: true, view: viewMetadata },
-    { id: 'conversion', label: 'Conversion', icon: 'convert', view: viewConversion },
-    { id: 'distribution', label: 'Distribution', icon: 'share', view: viewDistribution },
-    // The new-sources counter points at Settings (its decision page), so
-    // its badge lives here until the P3 System page exists.
-    { id: 'settings', label: 'Settings', icon: 'settings', badge: () => DASH.counterBadge(state.counters, 'new-sources') ?? 0, view: viewSettings },
+    // The new-sources counter points at System (its decision page), so its
+    // badge lives here. The old Settings/Distribution/Conversion addresses
+    // alias to System tabs in route() below.
+    { id: 'system', label: 'System', icon: 'settings', badge: () => DASH.counterBadge(state.counters, 'new-sources') ?? 0, view: viewSystem },
   ];
-  // #/<page>[/<sub>/<sub>][?query]. Only a module page (TikShortis native)
-  // uses the sub path; the other pages ignore it.
+  // #/<page>[/<sub>/<sub>][?query]. A module page (TikShortis native) and
+  // the System page (its tab) use the sub path; the other pages ignore it.
+  // The old #/settings, #/distribution and #/conversion addresses alias to
+  // the System tab that holds their content, so bookmarks keep working.
   const decodeSeg = (x) => { try { return decodeURIComponent(x); } catch { return ''; } };
   function route() {
     const [path, query] = location.hash.replace(/^#\/?/, '').split('?');
     const [id, ...sub] = path.split('/');
+    const params = new URLSearchParams(query || '');
+    const sys = SYS.resolve(id, sub.filter(Boolean).map(decodeSeg), params.get('tab'));
+    if (sys) {
+      const page = PAGES.find((p) => p.id === 'system');
+      return { ...page, sub: [sys.tab], params, systemTab: sys.tab, alias: sys.alias };
+    }
     const page = PAGES.find((p) => p.id === id) || PAGES[0];
-    return { ...page, sub: page.id === id ? sub.filter(Boolean).map(decodeSeg) : [], params: new URLSearchParams(query || '') };
+    return { ...page, sub: page.id === id ? sub.filter(Boolean).map(decodeSeg) : [], params };
   }
   function buildNav() {
     const nav = $('#nav');
@@ -1122,22 +1133,6 @@
         h('small', { style: 'color:var(--muted)' }, `${bytes(st.free)} free of ${bytes(st.size)}`)));
     }
     return rows;
-  }
-
-  // Shorts/platform save locations, as the health check reports them.
-  // adult=true lists the 18+ app only, adult=false every general one, and
-  // no argument lists both (the dashboard summary).
-  const isAdultRoute = (d) => /18\+/.test(d.label);
-  function routeRows(adult) {
-    const dests = ((state.health && state.health.dests) || [])
-      .filter((d) => /^(shorts|platform|posts)/.test(d.label) && (adult === undefined || isAdultRoute(d) === adult));
-    if (!state.health) return [h('li', { class: 'empty' }, 'Loading ...')];
-    if (!dests.length) return [h('li', { class: 'empty' }, adult ? 'Adshortis is not configured on this server.' : 'No app destinations are configured on this server.')];
-    return dests.map((d) => {
-      const good = d.exists && d.writable && !d.unreachable && !d.blocked;
-      return h('li', { title: d.blocked || null }, h('span', { class: `dot ${good ? 'ok' : 'bad'}` }), d.label,
-        h('span', { class: `v ${good ? 'ok-t' : 'bad-t'}` }, d.blocked ? 'blocked' : d.unreachable ? 'unreachable' : !d.exists ? 'missing' : !d.writable ? 'read-only' : 'ready'));
-    });
   }
 
   // --- Views ---------------------------------------------------------------
@@ -4160,108 +4155,292 @@
   }
   const splitTags = (s) => String(s || '').split(/[\s,;]+/).map((t) => t.replace(/^#+/, '').trim()).filter(Boolean);
 
-  function viewConversion() {
-    const t = toolVersions(state.health);
+  // --- Unified System page (3.1 P3a) ---------------------------------------
+  // One System page replacing the Settings, Distribution and Conversion
+  // pages, in tabs: Overview, Routing, Destinations, Storage, Tools. The old
+  // addresses (#/settings, #/distribution, #/conversion) alias to the tab
+  // that holds their content (system.js resolve, wired in route()). Every
+  // function of the three old pages lives in a tab below; the shaping is
+  // public/hub/system.js, the loading and the one write (the owner's source
+  // rule, the same POST the Settings select used) stay here. Classic view
+  // remains the fallback for what is not ported yet (P3b-P3d).
+  const SOURCE_CLASS_LABEL = { general: 'General (suggestion)', review: 'Review', adult: '18+' };
+  // Cached for a minute, as the old Settings card did: repaints rebuild this
+  // page, and the sources list does not change under the owner.
+  let sourcesCache = null;
+  function loadSources() {
+    const fresh = sourcesCache && Date.now() - sourcesCache.at < 60000;
+    if (fresh) return Promise.resolve(sourcesCache.d);
+    return api('/api/hub/sources').then((d) => { sourcesCache = { at: Date.now(), d }; return d; });
+  }
+  // A box that fills from the sources payload; an error says so in place.
+  function sourcesBox(fill) {
+    const box = h('div', null, h('p', { class: 'empty' }, 'Loading ...'));
+    loadSources()
+      .then((d) => box.replaceChildren(...[fill(d.sources || [])].flat(Infinity).filter(Boolean)))
+      .catch((e) => box.replaceChildren(h('p', { class: 'empty' }, e.message)));
+    return box;
+  }
+  // The owner's standing rule for one source as a General / 18+ / Off
+  // segmented control (the mockup's in-row decision). Same write and same
+  // General confirmation as the old Settings select; an 18+ source is never
+  // offered General (system.js choices). The row updates in place so the
+  // owner keeps their place in the list.
+  function sourceSeg(raw) {
+    const row = SYS.sourceRow(raw);
+    const seg = h('span', { class: 'sys-seg', role: 'group', 'aria-label': `Auto-classify ${row.label}` });
+    const paint = () => {
+      for (const b of seg.children) {
+        const on = b.dataset.rule === (raw.rule || '');
+        b.classList.toggle('on', on);
+        b.classList.toggle('on-adult', on && b.dataset.rule === 'adult');
+        b.setAttribute('aria-pressed', String(on));
+      }
+    };
+    for (const choice of row.choices) {
+      seg.append(h('button', {
+        type: 'button',
+        'data-rule': choice.value,
+        onclick: async (e) => {
+          const rule = choice.value;
+          if (rule === (raw.rule || '')) return;
+          if (rule === 'general' && !confirm(`Classify everything downloaded from ${row.label} from now on as General? It can then go to Tikshortis, Platform and the posts library without Review.`)) return;
+          const btns = [...seg.children];
+          btns.forEach((b) => { b.disabled = true; });
+          try {
+            await jsonPost('/api/hub/source-rules', { source: raw.id, rule });
+            raw.rule = rule || null;
+            paint();
+            toast(rule ? `${row.label}: ${rule === 'adult' ? '18+' : 'General'} from now on` : `${row.label}: back to Review`);
+            // The decision count and the nav badge follow the rule just set.
+            const left = sourcesCache ? SYS.decisions(sourcesCache.d.sources || []).length : null;
+            for (const el of document.querySelectorAll('[data-decision-count]')) {
+              el.textContent = left === 1 ? '1 new source needs a decision' : `${left} new sources need a decision`;
+            }
+            load(['counters']).then(updateNav);
+          } catch (err) {
+            toast(err.message);
+          } finally {
+            btns.forEach((b) => { b.disabled = false; });
+            void e;
+          }
+        },
+      }, choice.label));
+    }
+    paint();
+    return seg;
+  }
+  function sourceRowEl(raw, note) {
+    const row = SYS.sourceRow(raw);
+    return h('div', { class: 'sys-row' },
+      h('span', { class: 'sys-grow' },
+        h('b', null, row.label),
+        h('span', { class: 'muted' }, ` · ${SOURCE_CLASS_LABEL[row.class] || row.class}`),
+        row.specClass && row.specClass !== row.class
+          ? h('span', { class: 'muted' }, ` (table: ${SOURCE_CLASS_LABEL[row.specClass]}; 18+ site, so 18+ wins)`) : null,
+        note ? h('span', { class: 'muted' }, ` · ${note}`) : null),
+      sourceSeg(raw));
+  }
+  // New-source decisions first (Overview and Routing share the card).
+  function decisionsCard() {
+    return sourcesBox((sources) => {
+      const need = SYS.decisions(sources);
+      const byId = new Map(sources.map((s) => [s.id, s]));
+      if (!need.length) {
+        return h('section', { class: 'card' },
+          h('h2', null, icon('review'), 'New sources'),
+          h('p', { class: 'empty' }, 'No new sources need a decision. Everything detected already has a routing rule or a class.'),
+          h('p', null, h('a', { class: 'sys-link', href: SYS.href('routing') }, `Show all ${num(sources.length)} sources →`)));
+      }
+      return h('section', { class: 'card sys-hot' },
+        h('h2', null, icon('review'),
+          h('span', { 'data-decision-count': '1' },
+            need.length === 1 ? '1 new source needs a decision' : `${need.length} new sources need a decision`)),
+        h('p', { class: 'muted sys-sub' }, 'Everything else is already classified. 18+ always wins over General, and Off leaves a source in Review.'),
+        need.map((r) => sourceRowEl(byId.get(r.id), 'new source')),
+        h('p', { class: 'sys-more' }, h('a', { class: 'sys-link', href: SYS.href('routing') }, `Show all ${num(sources.length)} sources →`)));
+    });
+  }
+  // One destination row: ready state first, then what the data can honestly
+  // say - saved today and latest save for the general channels (from the
+  // loaded general-view history), drop-folder entries waiting, and for the
+  // 18+ destination the ready state alone (no count is derived for it here).
+  function destRowEl(d) {
+    const bits = [];
+    if (d.deliveryKnown) {
+      bits.push(`${num(d.savedToday)} saved today`);
+      bits.push(d.latestAt ? `last ${ago(d.latestAt)}` : 'no saves in the loaded history');
+    }
+    if (d.entries !== null && d.entries > 0) bits.push(`${num(d.entries)} waiting in the drop folder`);
+    if (!bits.length) bits.push(d.state === 'ready' ? 'ready' : d.state);
+    return h('div', { class: 'sys-row', title: d.blocked || null },
+      h('span', { class: `dot ${d.state === 'ready' ? 'ok' : 'bad'}` }),
+      h('span', { class: 'sys-grow' }, d.label,
+        d.state !== 'ready' ? h('span', { class: 'bad-t' }, ` · ${d.state}`) : null),
+      h('span', { class: 'sys-right' }, bits.join(' · ')));
+  }
+  function destinationsCard(adultOnly, linkDetails = true) {
+    const dests = SYS.destinations(state.health, state.media);
+    const title = adultOnly ? '18+ destination (Adshortis)' : 'Destinations';
+    const more = adultOnly || !linkDetails ? null : { href: SYS.href('destinations'), label: 'Details →' };
+    if (!dests) return card(title, 'share', more, h('p', { class: 'empty' }, 'Loading ...'));
+    const rows = dests.filter((d) => (adultOnly ? d.adult : !d.adult));
+    return card(title, 'share', more,
+      rows.length ? rows.map(destRowEl)
+        : h('p', { class: 'empty' }, adultOnly ? 'Adshortis is not configured on this server.' : 'No app destinations are configured on this server.'),
+      adultOnly
+        ? h('p', { class: 'note' }, 'Kept apart from every general app: its folder may not share a tree with them, only the owner session and 18+ app clients can save to it, and it is never the default choice.')
+        : null,
+      adultOnly && state.config && state.config.adultBlocked ? h('p', { class: 'err' }, state.config.adultBlocked) : null);
+  }
+  // Storage per disk, compact (Overview) or with every location (Storage).
+  function storageCard(full) {
+    const groups = SYS.storageGroups(state.health);
+    const more = full ? null : { href: SYS.href('storage'), label: 'Details →' };
+    if (!groups) return card('Storage', 'pulse', more, h('p', { class: 'empty' }, 'Loading ...'));
+    const total = groups.reduce((n, g) => n + g.locations.length, 0);
+    const attention = groups.reduce((n, g) => n + g.attention, 0);
+    return card('Storage', 'pulse', more,
+      groups.map((g) => h('div', { class: 'sys-disk' },
+        h('div', { class: 'sys-row sys-disk-head' },
+          h('span', { class: 'sys-grow' }, g.label),
+          h('span', { class: 'sys-right' },
+            g.free !== null && g.size !== null ? `${bytes(g.free)} free of ${bytes(g.size)}`
+              : g.free !== null ? `${bytes(g.free)} free` : 'free space unknown')),
+        g.usedPct !== null ? h('div', { class: 'meter' }, h('i', { style: `width:${g.usedPct}%` })) : null,
+        full
+          ? h('ul', { class: 'rows' }, g.locations.map((l) => h('li', null,
+            h('span', { class: `dot ${l.state === 'ready' ? 'ok' : 'bad'}` }), l.label,
+            h('span', { class: `v ${l.state === 'ready' ? 'ok-t' : 'bad-t'}` }, l.state),
+            l.free !== null ? h('span', { class: 'v' }, `${bytes(l.free)} free`) : null)))
+          : h('p', { class: 'muted sys-sub' }, g.locations.map((l) => l.label).join(' · ')))),
+      h('p', { class: 'muted sys-sub' },
+        attention ? `${attention} of ${total} save locations need attention.` : `All ${total} save locations writable.`));
+  }
+  function toolsLine() {
+    const t = SYS.tools(state.health);
+    if (!t) return 'Checking tools ...';
+    const bits = t.list.filter((x) => x.version).map((x) => `${x.label} ${x.version}`);
+    const missing = t.list.filter((x) => !x.version).map((x) => x.label);
+    if (missing.length) bits.push(`${missing.join(', ')} missing`);
+    if (t.retryQueued !== null) bits.push(`retry queue ${num(t.retryQueued)}`);
+    return bits.join(' · ');
+  }
+  function classicNote() {
+    return h('section', { class: 'card' },
+      h('h2', null, icon('settings'), 'Still in the classic view'),
+      h('p', { class: 'muted sys-sub' }, 'Download options, cookies, rules, playlists and notifications are in the classic view.'),
+      h('p', null, h('a', { class: 'btn ghost', href: '/classic/' }, 'Open the classic view')));
+  }
+  function systemOverview() {
+    const health = DASH.healthLine(state.health, state.summary);
+    const dests = SYS.destinations(state.health, state.media);
     return [
-      h('h1', null, 'Conversion'),
-      h('p', { class: 'lead' }, 'Originals are kept. A web copy (H.264/AAC) can be made next to them for shorts saves.'),
-      card('Tools', 'convert', null, h('ul', { class: 'rows' },
-        ['ffmpeg', 'ffprobe', 'ytdlp', 'gallerydl', 'mutagen'].map((k) =>
-          h('li', null, h('span', { class: `dot ${t[k] ? 'ok' : 'bad'}` }), k === 'ytdlp' ? 'yt-dlp' : k === 'gallerydl' ? 'gallery-dl' : k, h('span', { class: 'v' }, t[k] || 'missing'))))),
-      h('div', { style: 'height:18px' }),
-      h('p', { class: 'note' }, 'Today: tick "Web copy" when adding a shorts link. Planned: a conversion queue for files already in the library.'),
+      decisionsCard(),
+      h('div', { class: 'two sys-two' },
+        card('Destinations', 'share', { href: SYS.href('destinations'), label: 'Details →' },
+          !dests ? h('p', { class: 'empty' }, 'Loading ...')
+            : dests.length ? dests.map(destRowEl)
+              : h('p', { class: 'empty' }, 'No app destinations are configured on this server.')),
+        h('div', { class: 'col sys-col' },
+          storageCard(false),
+          card('Tools', 'convert', { href: SYS.href('tools'), label: 'Details →' },
+            h('p', { class: 'muted sys-sub' }, toolsLine())))),
+      h('p', { class: 'health-line' },
+        h('span', { class: `dot ${health.tone === 'ok' ? 'ok' : health.tone === 'warn' ? 'warn' : health.tone === 'bad' ? 'bad' : ''}` }),
+        health.parts.join(' · ')),
+      classicNote(),
     ];
   }
-
-  function viewDistribution() {
+  // A long source list behind a show-all toggle: the first rows are shown,
+  // the rest one click away, nothing is hidden from the owner.
+  function sourceListCard(title, raws, firstShown) {
+    const rows = raws.map((raw) => sourceRowEl(raw, raw.detected ? 'new source' : raw.seen ? 'in use' : null));
+    if (rows.length <= firstShown) {
+      return card(title, 'share', null,
+        rows.length ? rows : h('p', { class: 'empty' }, 'None.'));
+    }
+    const rest = h('div', { hidden: true }, rows.slice(firstShown));
+    const btn = h('button', {
+      class: 'btn ghost small', type: 'button', 'aria-expanded': 'false',
+      onclick: () => {
+        rest.hidden = !rest.hidden;
+        btn.setAttribute('aria-expanded', String(!rest.hidden));
+        btn.textContent = rest.hidden ? `Show all ${num(rows.length)}` : 'Show fewer';
+      },
+    }, `Show all ${num(rows.length)}`);
+    return card(title, 'share', null, rows.slice(0, firstShown), rest, h('p', { class: 'sys-more' }, btn));
+  }
+  function systemRouting() {
+    return [
+      h('p', null, 'Auto-classify: everything downloaded from a source from now on is classified the way you choose, so it does not wait in Review. 18+ still wins over General, and nothing already downloaded changes.'),
+      h('p', null, 'Pick "Smart routing" as the destination when you add a link. Portrait goes to Shorts at any length, landscape to Long Videos (the server library), square and unknown orientation to Review (the server-library folder "review", which no app imports from).'),
+      h('p', { class: 'note' }, '18+ always wins: an 18+ site, creator or item goes to the 18+ libraries. A General source is only a suggestion: a creator reaches Shorts after you classify them General in Review. New sources start as Review, and nothing already downloaded is reclassified. Every routing decision is logged in routing.jsonl in the data folder.'),
+      decisionsCard(),
+      sourcesBox((sources) => {
+        const groups = SYS.routing(sources);
+        const byId = new Map(sources.map((s) => [s.id, s]));
+        const raws = (rows) => rows.map((r) => byId.get(r.id));
+        return [
+          sourceListCard(`In use (${num(groups.inUse.length)})`, raws(groups.inUse), 8),
+          sourceListCard(`All other sources (${num(groups.rest.length)})`, raws(groups.rest), 0),
+        ];
+      }),
+    ];
+  }
+  function systemDestinations() {
     const s = state.summary;
     return [
-      h('h1', null, 'Distribution'),
-      h('p', { class: 'lead' }, 'Where Grabbit hands media to other apps. Each app imports from its own drop folder under its own rules.'),
-      h('div', { class: 'two' },
-        h('div', { class: 'col' },
-          card('App destinations', 'share', null, h('ul', { class: 'rows' }, routeRows(false))),
-          card('18+ destination (Adshortis)', 'share', null,
-            h('ul', { class: 'rows' }, routeRows(true)),
-            h('p', { class: 'note' }, 'Kept apart from every general app: its folder may not share a tree with them, only the owner session and 18+ app clients can save to it, and it is never the default choice.'),
-            state.config && state.config.adultBlocked ? h('p', { class: 'err' }, state.config.adultBlocked) : null)),
+      h('p', { class: 'lead sys-lead' }, 'Where Grabbit hands media to other apps. Each app imports from its own drop folder under its own rules.'),
+      h('div', { class: 'two sys-two' },
+        h('div', { class: 'col sys-col' }, destinationsCard(false, false), destinationsCard(true)),
         card('Downloads by source', 'sites', null,
           s ? h('ul', { class: 'rows' }, s.sites.map((x) => h('li', null, x.site, h('span', { class: 'v' }, num(x.count))))) : h('p', { class: 'empty' }, 'Loading ...'))),
     ];
   }
-
-  function viewSettings() {
-    const hl = state.health;
-    const dests = (hl && hl.dests) || [];
+  function systemStorage() {
     return [
-      h('h1', null, 'Settings'),
-      h('p', { class: 'lead' }, 'Download options, cookies, rules, playlists and notifications are in the classic view.'),
-      h('p', null, h('a', { class: 'btn ghost', href: '/' }, 'Open the classic view')),
-      card('Save locations', 'pulse', null,
-        hl ? h('table', null,
-          h('thead', null, h('tr', null, h('th', null, 'Location'), h('th', null, 'State'), h('th', { class: 'num' }, 'Free'))),
-          h('tbody', null, dests.map((d) => {
-            const good = d.exists && d.writable && !d.unreachable;
-            return h('tr', null, h('td', null, d.label), h('td', { class: good ? 'ok-t' : 'bad-t' }, good ? 'ready' : d.unreachable ? 'unreachable' : !d.exists ? 'missing' : 'read-only'), h('td', { class: 'num' }, d.free != null ? bytes(d.free) : ''));
-          })))
-        : h('p', { class: 'empty' }, 'Loading ...')),
-      h('div', { style: 'height:18px' }),
-      smartRoutingCard(),
-      h('div', { style: 'height:18px' }),
-      card('System status', 'pulse', null, h('ul', { class: 'rows' }, healthRows())),
+      h('p', { class: 'lead sys-lead' }, 'Every save location, grouped by the disk it sits on.'),
+      storageCard(true),
     ];
   }
-
-  // The routing rules and the source table of the Settings spec. Read-only:
-  // the table changes with the spec, and creators are classified in Review.
-  const SOURCE_CLASS_LABEL = { general: 'General (suggestion)', review: 'Review', adult: '18+' };
-  // Cached for a minute: live repaints rebuild this page on every job event.
-  let sourcesCache = null;
-  // The owner's standing rule for one source: off, General or 18+. An 18+
-  // site is 18+ whatever the rule, so it gets no General choice.
-  function sourceRuleSelect(src) {
-    const opts = [['', 'Off (Review)'], ['general', 'General'], ['adult', '18+']].filter(([v]) => !(v === 'general' && src.class === 'adult'));
-    const sel = h('select', { class: 'field small', 'aria-label': `Auto-classify ${src.label}` },
-      opts.map(([v, label]) => h('option', { value: v, selected: (src.rule || '') === v }, label)));
-    sel.addEventListener('change', async () => {
-      const rule = sel.value;
-      if (rule === 'general' && !confirm(`Classify everything downloaded from ${src.label} from now on as General? It can then go to Tikshortis, Platform and the posts library without Review.`)) {
-        sel.value = src.rule || '';
-        return;
-      }
-      sel.disabled = true;
-      try {
-        await jsonPost('/api/hub/source-rules', { source: src.id, rule });
-        src.rule = rule || null;
-        sourcesCache = null;
-        toast(rule ? `${src.label}: ${rule === 'adult' ? '18+' : 'General'} from now on` : `${src.label}: back to Review`);
-      } catch (e) {
-        sel.value = src.rule || '';
-        toast(e.message);
-      } finally {
-        sel.disabled = false;
-      }
-    });
-    return sel;
+  function systemTools() {
+    const t = SYS.tools(state.health);
+    return [
+      h('p', { class: 'lead sys-lead' }, 'Originals are kept. A web copy (H.264/AAC) can be made next to them for shorts saves.'),
+      card('Tools', 'convert', null,
+        t ? h('ul', { class: 'rows' }, t.list.map((x) =>
+          h('li', null, h('span', { class: `dot ${x.version ? 'ok' : 'bad'}` }), x.label,
+            h('span', { class: 'v' }, x.version || 'missing'))))
+          : h('p', { class: 'empty' }, 'Loading ...'),
+        t && t.retryQueued !== null
+          ? h('p', { class: 'muted sys-sub' }, `Retry queue: ${num(t.retryQueued)} waiting.`)
+          : null),
+      h('p', { class: 'note' }, 'Today: tick "Web copy" when adding a shorts link. Planned: a conversion queue for files already in the library.'),
+      card('System status', 'pulse', null, h('ul', { class: 'rows' }, healthRows())),
+      classicNote(),
+    ];
   }
-  function smartRoutingCard() {
-    const box = h('div', null, h('p', { class: 'empty' }, 'Loading ...'));
-    const fresh = sourcesCache && Date.now() - sourcesCache.at < 60000;
-    (fresh ? Promise.resolve(sourcesCache.d) : api('/api/hub/sources').then((d) => { sourcesCache = { at: Date.now(), d }; return d; })).then((d) => {
-      box.replaceChildren(h('table', null,
-        h('thead', null, h('tr', null, h('th', null, 'Source'), h('th', null, 'Class'), h('th', null, 'Auto-classify'), h('th', null, ''))),
-        h('tbody', null, d.sources.map((src) => h('tr', null,
-          h('td', null, src.label),
-          h('td', null, SOURCE_CLASS_LABEL[src.class] || src.class,
-            src.specClass && src.specClass !== src.class ? h('span', { class: 'muted' }, ` (table: ${SOURCE_CLASS_LABEL[src.specClass]}; 18+ site, so 18+ wins)`) : null),
-          h('td', null, sourceRuleSelect(src)),
-          h('td', { class: 'muted' }, src.detected ? 'new source' : src.seen ? 'in use' : ''))))));
-    }).catch((e) => box.replaceChildren(h('p', { class: 'empty' }, e.message)));
-    return card('Smart video routing', 'share', null,
-      h('p', null, 'Auto-classify: everything downloaded from a source from now on is classified the way you choose, so it does not wait in Review. 18+ still wins over General, and nothing already downloaded changes.'),
-      h('p', null, 'Pick "Smart routing" as the destination when you add a link. Portrait goes to Shorts at any length, landscape to Long Videos (the server library), square and unknown orientation to Review (the server-library folder "review", which no app imports from).'),
-      h('p', { class: 'note' }, '18+ always wins: an 18+ site, creator or item goes to the 18+ libraries. A General source is only a suggestion: a creator reaches Shorts after you classify them General in Review. New sources start as Review, and nothing already downloaded is reclassified. Every routing decision is logged in routing.jsonl in the data folder.'),
-      box);
+  function viewSystem(_params, r) {
+    const tab = (r && r.systemTab) || 'overview';
+    const body = {
+      overview: systemOverview,
+      routing: systemRouting,
+      destinations: systemDestinations,
+      storage: systemStorage,
+      tools: systemTools,
+    }[tab]();
+    return [
+      h('h1', null, 'System'),
+      h('p', { class: 'lead' }, 'Settings, distribution and conversion in one place. Only what needs a decision is shown first.'),
+      h('nav', { class: 'sys-tabs', 'aria-label': 'System sections' },
+        SYS.TABS.map((t) => h('a', {
+          href: SYS.href(t.id),
+          class: `sys-tab${t.id === tab ? ' on' : ''}`,
+          'aria-current': t.id === tab ? 'page' : null,
+        }, t.label))),
+      h('div', { class: 'sys-body' }, body),
+    ];
   }
 
   // --- Menu, search, boot --------------------------------------------------

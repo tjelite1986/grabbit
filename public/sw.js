@@ -19,13 +19,15 @@
 // v20: Adshortis Explore, search and the player over a grid.
 // v21: shared creator components (public/hub/shared/creators.js) for 3.1 P1.
 // v22: Dashboard Action Center view model (public/hub/dashboard.js) for 3.1 P2.
-const CACHE = 'grabbit-v22';
+// v23: Unified System page view model (public/hub/system.js) for 3.1 P3a.
+const CACHE = 'grabbit-v23';
 const SHELL = [
   '/',
   '/classic/',
   '/hub/hub.js',
   '/hub/hub.css',
   '/hub/dashboard.js',
+  '/hub/system.js',
   '/hub/shared/links.js',
   '/hub/shared/icons.js',
   '/hub/shared/sheets.js',

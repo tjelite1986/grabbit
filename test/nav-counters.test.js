@@ -71,3 +71,17 @@ test('garbage counts become zero, never NaN or negatives', () => {
     assert.ok(counter.value === null || (Number.isSafeInteger(counter.value) && counter.value >= 0));
   }
 });
+
+test('new-sources points at System; unavailable review detail is null, not zero', () => {
+  const c = byKey(buildNavCounters(INPUT));
+  assert.equal(c['new-sources'].href, '#/system');
+  // P1 review MINOR 4: the item store cannot answer, so the detail counts
+  // are null while the creator count itself stays real.
+  const noItems = byKey(buildNavCounters({
+    ...INPUT,
+    review: { creatorsUnclassified: 7, itemsUnknown: null, itemsRefusedUnknown: null },
+  }));
+  assert.equal(noItems.review.value, 7);
+  assert.equal(noItems.review.detail.itemsUnknown, null);
+  assert.equal(noItems.review.detail.itemsRefusedUnknown, null);
+});

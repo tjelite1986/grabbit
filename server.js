@@ -1994,6 +1994,7 @@ const REVALIDATE = new Set([
   'hub.js',
   'hub.css',
   'dashboard.js',
+  'system.js',
   // Helpers shared by the native modules (public/hub/shared/).
   'links.js',
   'icons.js',
@@ -5348,8 +5349,9 @@ app.get('/api/hub/nav-counters', (req, res) => {
     const itemCounts = ITEM_STORE ? ITEM_STORE.counts() : null;
     const review = {
       creatorsUnclassified: profiles.matching(store, { status: 'unknown', stats, except: sourceRuleCoverage() }).length,
-      itemsUnknown: itemCounts ? itemCounts.unknown : 0,
-      itemsRefusedUnknown: itemCounts ? itemCounts.refusedUnknown : 0,
+      // Unavailable is null, never a fake zero (P1 review MINOR 4).
+      itemsUnknown: itemCounts ? itemCounts.unknown : null,
+      itemsRefusedUnknown: itemCounts ? itemCounts.refusedUnknown : null,
     };
     const failedJobs = { general: 0, unknown: 0, adult: 0 };
     for (const job of jobsMap.values()) {

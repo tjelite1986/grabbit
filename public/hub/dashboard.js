@@ -15,7 +15,7 @@
   // mockup's order). label/href are fallbacks for the loading and error
   // states only; a loaded payload's own label and href win.
   const COUNTERS = [
-    { key: 'new-sources', label: 'New sources awaiting a decision', href: '#/settings', action: 'Decide', clear: 'No new sources waiting for a routing decision' },
+    { key: 'new-sources', label: 'New sources awaiting a decision', href: '#/system', action: 'Decide', clear: 'No new sources waiting for a routing decision' },
     { key: 'duplicates', label: 'Duplicate groups', href: '#/duplicates', action: 'Open Duplicates', clear: 'No duplicate groups open' },
     { key: 'review', label: 'Review pending', href: '#/review', action: 'Open Review', clear: 'All creators classified' },
     { key: 'failed-retry', label: 'Failed / retry', href: '#/queue', action: 'Open Queue', clear: 'No failed jobs, retry queue empty' },
@@ -105,8 +105,8 @@
 
   // Sidebar grouping (P2): every existing page keeps its route id and href;
   // the groups only order and head the list. The 18+ pages stay under their
-  // own heading inside Library. System points at the existing Conversion,
-  // Distribution and Settings pages until P3 builds the System page.
+  // own heading inside Library. Since P3a the System group is the one
+  // System page (the old three addresses alias to its tabs).
   const NAV_SECTIONS = ['Library', 'Manage', 'System'];
   const NAV_SECTION_OF = {
     media: 'Library',
@@ -120,9 +120,7 @@
     inbox: 'Manage',
     duplicates: 'Manage',
     metadata: 'Manage',
-    conversion: 'System',
-    distribution: 'System',
-    settings: 'System',
+    system: 'System',
   };
   const navSection = (pageId) => NAV_SECTION_OF[pageId] || null;
 
@@ -139,7 +137,7 @@
       { key: 'videos', label: 'videos', href: '#/media?kind=video', value: value(kinds.video), extra: null },
       { key: 'audio', label: 'audio', href: '#/media?kind=audio', value: value(kinds.audio), extra: null },
       { key: 'creators', label: 'creators', href: '#/profiles', value: value(s && s.creators), extra: null },
-      { key: 'free', label: 'free', href: '#/settings', value: null, freeBytes: storage ? storage.free : null, extra: null },
+      { key: 'free', label: 'free', href: '#/system', value: null, freeBytes: storage ? storage.free : null, extra: null },
     ];
   }
 
@@ -149,7 +147,7 @@
   // card it replaces (which listed the 18+ destination by name).
   function healthLine(health, summary) {
     const hl = health && typeof health === 'object' ? health : null;
-    if (!hl) return { tone: 'loading', parts: ['Checking destinations and tools…'], href: '#/settings', linkLabel: 'System details' };
+    if (!hl) return { tone: 'loading', parts: ['Checking destinations and tools…'], href: '#/system', linkLabel: 'System details' };
     const parts = [];
     let tone = 'ok';
     const dests = (Array.isArray(hl.dests) ? hl.dests : [])
@@ -186,7 +184,7 @@
       parts.push('downloaded registry damaged');
       tone = 'bad';
     }
-    return { tone, parts, href: '#/settings', linkLabel: 'System details' };
+    return { tone, parts, href: '#/system', linkLabel: 'System details' };
   }
 
   const api = { COUNTERS, NAV_SECTIONS, navSection, counterCards, counterBadge, statStrip, healthLine };

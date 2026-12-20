@@ -62,8 +62,10 @@ function buildNavCounters(input, { adultView = false, now = Date.now() } = {}) {
       ...(review ? {} : { unavailable: true }),
       detail: {
         creatorsUnclassified: review ? count(review.creatorsUnclassified) : null,
-        itemsUnknown: review ? count(review.itemsUnknown) : null,
-        itemsRefusedUnknown: review ? count(review.itemsRefusedUnknown) : null,
+        // Null stays null: an unavailable item store is not a zero count
+        // (P1 review MINOR 4).
+        itemsUnknown: review && review.itemsUnknown != null ? count(review.itemsUnknown) : null,
+        itemsRefusedUnknown: review && review.itemsRefusedUnknown != null ? count(review.itemsRefusedUnknown) : null,
       },
     },
     {
@@ -87,7 +89,7 @@ function buildNavCounters(input, { adultView = false, now = Date.now() } = {}) {
       key: 'new-sources',
       label: 'New sources awaiting a decision',
       scope: 'unknown',
-      href: '#/settings',
+      href: '#/system',
       value: count(src.newSources),
       detail: { detectedWithoutRule: count(src.newSources) },
     },
