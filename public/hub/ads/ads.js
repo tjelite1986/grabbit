@@ -1870,10 +1870,11 @@
         source: 'adshortis', className: 'ads-person',
         loading: h('p', { class: 'muted' }, 'Loading person ...'),
         tabs: {
-          videos: { label: 'Clips', available: false, reason: 'open a linked profile for its clips.' },
+          videos: { label: 'Clips' },
+          photos: { available: false, reason: 'Adshortis creators hold clips only.' },
           accounts: true, info: true,
         },
-        activeTab: 'accounts',
+        activeTab: 'videos',
       });
       function load() {
         shell.updateUniversal({ vm: null, loading: h('p', { class: 'muted' }, 'Loading person ...') });
@@ -1888,11 +1889,59 @@
                   h('span', { class: 'muted small' }, 'Also known as '), CR.aliasChips(vm))
                 : null,
             ];
+            // U5: combined clips from the verified linked profiles only
+            // (Adshortis' own person record), first page per profile,
+            // display-deduped by clip id. Tiles open the existing
+            // creator player route. Nothing is merged or changed.
+            const combined = h('div', null, h('p', { class: 'muted' }, 'Loading combined clips ...'));
+            const capped = profiles.slice(0, 12);
+            Promise.allSettled(capped.map((p) => call(`clips?creator=${p.id}&limit=${GRID_PAGE}`)))
+              .then((results) => {
+                if (!live(gen)) return;
+                const groups = capped.map((p, i) => ({
+                  id: String(p.id),
+                  label: adsVm(p).name || `Profile ${p.id}`,
+                  audience: 'adult',
+                  verified: true,
+                  items: results[i].status === 'fulfilled'
+                    ? (results[i].value.items || []).filter((c) => c && numId(c.id))
+                      .map((c) => ({ ...CR.mediaItemModel(c, { kind: 'video', audience: 'adult' }), clip: c, creatorId: p.id }))
+                    : [],
+                }));
+                const failed = results.filter((r) => r.status !== 'fulfilled').length;
+                const grid = CR.applyMediaLayout(h('div', { class: 'ads-grid ads-creator-clips' }), 'portrait');
+                const note = h('p', { class: 'muted small', role: 'status' });
+                const paintCombined = (source) => {
+                  const out = CR.combineVerifiedMedia(groups, { audience: 'adult', source });
+                  note.textContent = `Combined from ${out.sources.length} linked profile${out.sources.length === 1 ? '' : 's'}`
+                    + ` (first page each${profiles.length > capped.length ? `, first ${capped.length} profiles` : ''})`
+                    + `${out.deduped ? `, ${out.deduped} duplicate${out.deduped === 1 ? '' : 's'} shown once` : ''}`
+                    + `${failed ? `, ${failed} profile${failed === 1 ? '' : 's'} unavailable` : ''}.`
+                    + ' Open a profile for its full clip list.';
+                  fill(grid, out.items.length
+                    ? out.items.map((m) => CR.universalMediaCard(
+                      clipTile(m.clip, link(`creator/${m.creatorId}`, { clip: m.clip.id }),
+                        () => { location.hash = link(`creator/${m.creatorId}`, { clip: m.clip.id }); }),
+                      { ...m, sourceLabel: m.groupLabel }))
+                    : [empty('No clips on the linked profiles yet.')]);
+                };
+                fill(combined,
+                  capped.length > 1
+                    ? CR.universalSourceSwitch(groups.map((g) => ({ id: g.id, label: g.label })), '', paintCombined)
+                    : null,
+                  CR.universalMediaControls({
+                    layout: 'portrait',
+                    onLayout: (v) => CR.applyMediaLayout(grid, v),
+                  }),
+                  note, grid);
+                paintCombined('');
+              });
             shell.updateUniversal({
               vm,
               subline: 'Person in Adshortis',
               stats: [{ value: profiles.length, label: 'linked profiles' }],
               panels: {
+                videos: combined,
                 accounts: h('div', null,
                   h('p', { class: 'muted small' }, 'Profiles Adshortis itself links under this person. Only these verified members belong together; similar names elsewhere are not merged.'),
                   profiles.length
@@ -1903,7 +1952,7 @@
                     }))
                     : empty('No linked profiles.')),
               },
-              infoOpts: { extra, note: '18+ only. No follow state or media list of its own is reported for a person.' },
+              infoOpts: { extra, note: '18+ only. No follow state of its own is reported for a person; combined clips come from its verified linked profiles.' },
             });
           })
           .catch((e) => {

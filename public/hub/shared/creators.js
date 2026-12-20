@@ -837,6 +837,59 @@
     return gridEl;
   }
 
+
+  // --- 3.1.1 U5: combined media via verified links only -------------------
+  // A group may join a combined list only when the caller marks it
+  // verified (an explicit link record in its own source: hub linked
+  // accounts, TikShortis person members, Adshortis person profiles) and
+  // its audience matches the page audience exactly. Similar names,
+  // matching handle text, identityKey, merge-suggestion scores, mentions,
+  // Adflix related names and name-matched disk folders are NOT verified
+  // and are refused here even if a caller passes them. Combining is
+  // display-only: no data changes, nothing is deleted or merged, and the
+  // same library object shown by two verified sources is deduped for
+  // display (first occurrence wins, its source label stays).
+  function verifiedGroups(groups, audience) {
+    const aud = normaliseAudience(audience);
+    return (groups || []).filter((g) => g && g.verified === true
+      && normaliseAudience(g.audience) === aud && g.id !== null && g.id !== undefined);
+  }
+  function combineVerifiedMedia(groups, opts = {}) {
+    const usable = verifiedGroups(groups, opts.audience);
+    const sources = usable.map((g) => ({ id: String(g.id), label: String(g.label || g.id), count: (g.items || []).length }));
+    const wanted = opts.source ? String(opts.source) : '';
+    const seenKeys = new Set();
+    const items = [];
+    let deduped = 0;
+    for (const g of usable) {
+      if (wanted && String(g.id) !== wanted) continue;
+      for (const item of g.items || []) {
+        const key = String(item.libraryKey ?? item.key ?? '');
+        if (key && seenKeys.has(key)) { deduped++; continue; }
+        if (key) seenKeys.add(key);
+        items.push({ ...item, groupId: String(g.id), groupLabel: String(g.label || g.id) });
+      }
+    }
+    return { items, sources, deduped, refused: (groups || []).length - usable.length };
+  }
+  // All / single-source switch for a verified combined list.
+  function universalSourceSwitch(sources, active, onChange) {
+    const btn = (value, label) => el('button', {
+      type: 'button', class: 'u-layout-btn', 'data-u-source': value,
+      'aria-pressed': String(value === (active || '')),
+      onclick: (e) => {
+        const bar = e.currentTarget.parentElement;
+        for (const b of bar.children) b.setAttribute('aria-pressed', String(b.dataset.uSource === value));
+        if (onChange) onChange(value);
+      },
+    }, label);
+    return el('div', { class: 'u-media-controls' },
+      el('span', { class: 'muted small' }, 'Source'),
+      el('div', { class: 'u-layout-picker', role: 'group', 'aria-label': 'Combined source' },
+        btn('', 'All linked'),
+        (sources || []).map((x) => btn(String(x.id), x.label))));
+  }
+
   // Merge bar assembly for a manual multi-select merge. The caller owns
   // selection state, the target select, the merge button and the confirm;
   // mixed-audience selections are refused here in text and by the caller
@@ -1145,6 +1198,9 @@
     universalMediaCard,
     universalMediaControls,
     applyMediaLayout,
+    verifiedGroups,
+    combineVerifiedMedia,
+    universalSourceSwitch,
     UNIVERSAL_TABS,
     mediaGrid,
     fillMediaGrid,

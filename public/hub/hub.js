@@ -4828,7 +4828,7 @@
         photos: profileGallery(p, 'image'),
         videos: profileGallery(p, 'video'),
         accounts: h('div', null,
-          h('p', { class: 'muted small' }, 'Linked accounts are recorded on this profile by you or an importer; matching handle text elsewhere is not merged automatically.'),
+          h('p', { class: 'muted small' }, 'Linked accounts are the verified records on this profile (recorded by you or an importer). Matching handle text elsewhere is not merged automatically, and name-matched library folders are labelled as such in the media tabs — they are not a verified link to Adshortis or Adflix.'),
           manage),
         info: h('div', { class: 'u-panel-body' }, lead,
           h('p', { class: 'muted small' }, 'Media on this page comes from the library folders matched to this profile\'s names. Folder matching by name is labelled as such and is not a verified identity link to Adshortis or Adflix.')),
@@ -4885,7 +4885,15 @@
   // sources (Adshortis/Adflix/unsorted) are name-matched library files,
   // labelled as such — not a verified identity link (U5).
   function profileGallery(p, kindFilter = 'all') {
-    const mine = profileItems(p);
+    // Display dedupe: the same library object matched via two names or
+    // folders is shown once (U5). Nothing on disk changes.
+    const seenIds = new Set();
+    const mine = profileItems(p).filter((it) => {
+      const key = String(it.id || '');
+      if (!key || seenIds.has(key)) return !key;
+      seenIds.add(key);
+      return true;
+    });
     const pm = state.profileMedia || {};
     const adult = inAdultView();
     let shown = PF_PAGE;

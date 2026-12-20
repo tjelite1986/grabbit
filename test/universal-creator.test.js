@@ -148,3 +148,33 @@ test('U4: every entry grid uses the unified layout controls', () => {
   assert.match(read('public/hub/social/social.js'), /Photos\/Videos filter the loaded posts/);
   assert.match(read('public/hub/hub.js'), /name-matched library files, not verified links/);
 });
+
+test('U5: combined media only from verified, same-audience groups, deduped', () => {
+  const groups = [
+    { id: 'a', label: 'A', audience: 'adult', verified: true, items: [{ key: '1', libraryKey: 'lib:1' }, { key: '2' }] },
+    { id: 'b', label: 'B', audience: 'adult', verified: true, items: [{ key: 'x', libraryKey: 'lib:1' }, { key: '3' }] },
+    { id: 'c', label: 'C', audience: 'general', verified: true, items: [{ key: '9' }] },
+    { id: 'd', label: 'D', audience: 'adult', verified: false, items: [{ key: '8' }] },
+    { id: 'e', label: 'E', audience: 'unknown', verified: true, items: [{ key: '7' }] },
+  ];
+  const out = CR.combineVerifiedMedia(groups, { audience: 'adult' });
+  assert.deepEqual(out.items.map((x) => x.key), ['1', '2', '3']);
+  assert.equal(out.deduped, 1);
+  assert.equal(out.refused, 3); // general, unverified and unclassified never join an 18+ list
+  assert.deepEqual(out.sources.map((x) => x.id), ['a', 'b']);
+  assert.deepEqual(CR.combineVerifiedMedia(groups, { audience: 'adult', source: 'b' }).items.map((x) => x.key), ['x', '3']);
+  // A general page likewise refuses adult and unclassified groups.
+  assert.deepEqual(CR.combineVerifiedMedia(groups, { audience: 'general' }).items.map((x) => x.key), ['9']);
+});
+
+test('U5: entries combine only via their verified link records', () => {
+  assert.match(read('public/hub/tik/tik.js'), /Combined from the handles TikShortis links under this person only/);
+  assert.match(read('public/hub/ads/ads.js'), /CR\.combineVerifiedMedia\(groups, \{ audience: 'adult', source \}\)/);
+  assert.match(read('public/hub/ads/ads.js'), /verified: true,/);
+  // Hub disk folders stay labelled name-matched, not verified.
+  assert.match(read('public/hub/hub.js'), /name-matched library folders are labelled as such/);
+  assert.match(read('public/hub/hub.js'), /Display dedupe: the same library object/);
+  // Social and Adflix explicitly do not combine.
+  assert.match(read('public/hub/social/social.js'), /No verified cross-app link is recorded/);
+  assert.match(read('public/hub/hub.js'), /they are navigation, not a verified identity link/);
+});

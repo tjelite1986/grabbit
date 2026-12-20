@@ -1314,9 +1314,33 @@
       // that handle's person page, and identityKey stays display-only (no
       // cross-app navigation is built from it).
       const also = h('div', null);
+      const switchSlot = h('div', null);
+      const gridSlot = h('div', null);
+      const lq = lengthQuery(r);
+      // U5: combined clips come from TikShortis' own person link only.
+      // All linked = the person feed; a single source = that member
+      // handle's feed. The grid dedupes clip ids while paging.
+      const paintGrid = (sourceHandle) => {
+        const scoped = sourceHandle || handle;
+        fill(gridSlot, grid({
+          key: `${gridKey(r)}|src:${scoped}`,
+          query: { channel: 'main', handle: scoped, ...lq },
+          tileHref: (s) => link('watch', { handle: scoped, length: lq.length, focus: s.id }),
+          controls: lengthControls(r),
+          admin: true,
+          universal: true,
+        }));
+      };
+      paintGrid('');
       call(`shorts/people/${enc(handle)}`).then((d) => {
         if (!live(gen)) return;
         const m = (d.person && d.person.members) || [];
+        const members = [...new Set(m.map((x) => handleOf(x)).filter(Boolean))];
+        if (members.length > 1) {
+          fill(switchSlot,
+            CR.universalSourceSwitch(members.map((x) => ({ id: x, label: `@${x}` })), '', paintGrid),
+            h('p', { class: 'muted small' }, 'Combined from the handles TikShortis links under this person only.'));
+        }
         fill(also, ...(m.length
           ? [h('h2', { class: 'section' }, 'Linked profiles'),
             h('div', { class: 'creator-rows' }, m.map((x) => {
@@ -1325,7 +1349,6 @@
             }))]
           : []));
       }).catch((e) => { if (live(gen)) fill(also, e.status === 404 ? h('p', { class: 'muted' }, 'Nobody uses this handle.') : h('p', { class: 'err' }, `Linked profiles unavailable: ${e.message}`)); });
-      const lq = lengthQuery(r);
       const vm = CR.fromTikCreator({ name: handle }, { href: link(`person/${enc(handle)}`) });
       return [CR.universalProfile({
         vm, num,
@@ -1338,14 +1361,7 @@
         },
         activeTab: 'videos',
         panels: {
-          videos: grid({
-            key: gridKey(r),
-            query: { channel: 'main', handle, ...lq },
-            tileHref: (s) => link('watch', { handle, length: lq.length, focus: s.id }),
-            controls: lengthControls(r),
-            admin: true,
-            universal: true,
-          }),
+          videos: h('div', null, switchSlot, gridSlot),
           accounts: h('div', null,
             h('p', { class: 'muted small' }, 'Handles TikShortis itself links under this person. Only these verified members are combined; similar names elsewhere are not.'),
             also),
