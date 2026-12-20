@@ -4626,7 +4626,7 @@
           parts.push(h('p', { class: 'note sug-skipped', role: 'note' },
             `This list may be incomplete: ${num(sug.skippedBuckets)} very common name or account `
             + `part${sug.skippedBuckets === 1 ? ' is' : 's are'} shared by more than ${num(sug.bucketMax)} profiles `
-            + 'and was not compared pair by pair. Search the profile list by name to check those by hand.'));
+            + `and ${sug.skippedBuckets === 1 ? 'was' : 'were'} not compared pair by pair. Search the profile list by name to check those by hand.`));
         }
         parts.push(...sug.items.map(suggestionCard));
         if (sug.items.length < sug.total) {
