@@ -9950,7 +9950,7 @@ async function produceCut(job, meta, params, onProgress) {
 // yt-dlp run for produceCut: downloads into tmpDir using output templates that
 // keep multiple section/chapter files apart. Resolves when yt-dlp exits 0.
 function ytdlpCut(job, tmpDir, stem, opts = {}) {
-  return withThumbnailFallback(opts, (o) => ytdlpCutRaw(job, tmpDir, stem, o));
+  return withThumbnailFallback(opts, (o) => ytdlpCutRaw(job, tmpDir, stem, o), thumbFallbackLogger(job));
 }
 
 function ytdlpCutRaw(job, tmpDir, stem, opts = {}) {
@@ -11239,15 +11239,38 @@ async function withYoutubeFallback(job, run) {
   }
 }
 
+// Server-log lines for the thumbnail fallback (download-errors.js): one when
+// a job is retried without thumbnails, one when that retry ends. Without
+// them a site whose thumbnails always break was invisible: the job just
+// succeeded with no cover.
+function firstErrorLine(e) {
+  const text = String((e && e.message) || e || '');
+  const line = text.split('\n').find((l) => /ERROR/i.test(l)) || text.split('\n')[0] || '';
+  return line.trim().slice(0, 300);
+}
+
+function thumbFallbackLogger(job) {
+  const url = (job && job.url) || '?';
+  return (ev) => {
+    if (ev.stage === 'retry') {
+      console.warn(`thumbnail fallback: retrying without thumbnails: ${url} (${firstErrorLine(ev.error)})`);
+    } else if (ev.stage === 'ok') {
+      console.warn(`thumbnail fallback: succeeded without thumbnails: ${url}`);
+    } else if (ev.stage === 'failed') {
+      console.warn(`thumbnail fallback: retry failed too: ${url} (${firstErrorLine(ev.retryError)})`);
+    }
+  };
+}
+
 function downloadYtdlp(job, dest, opts = {}) {
   return withYoutubeFallback(job, (j) =>
-    withThumbnailFallback(opts, (o) => downloadYtdlpRaw(j, dest, o))
+    withThumbnailFallback(opts, (o) => downloadYtdlpRaw(j, dest, o), thumbFallbackLogger(j))
   );
 }
 
 function downloadYtdlpAudio(job, destNoExt, afmt, opts = {}) {
   return withYoutubeFallback(job, (j) =>
-    withThumbnailFallback(opts, (o) => downloadYtdlpAudioRaw(j, destNoExt, afmt, o))
+    withThumbnailFallback(opts, (o) => downloadYtdlpAudioRaw(j, destNoExt, afmt, o), thumbFallbackLogger(j))
   );
 }
 

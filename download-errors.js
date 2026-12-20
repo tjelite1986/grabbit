@@ -45,16 +45,35 @@ function withoutThumbnail(opts) {
 // thumbnail handling. Any other failure, and a failure of the fallback
 // itself, surfaces the original error so the job reports what actually
 // went wrong first.
-async function withThumbnailFallback(opts, run) {
+//
+// `onEvent`, if given, is told when the fallback fires and how it ended, so
+// the caller can log it: { stage: 'retry', error } before the second run,
+// then { stage: 'ok', error } or { stage: 'failed', error, retryError }.
+// It stays a callback so this module keeps doing no I/O; a throwing
+// callback is ignored and never changes the download's outcome.
+async function withThumbnailFallback(opts, run, onEvent) {
+  const tell = (event) => {
+    if (typeof onEvent !== 'function') return;
+    try {
+      onEvent(event);
+    } catch {
+      /* logging must not affect the download */
+    }
+  };
   try {
     return await run(opts);
   } catch (e) {
     if (!isThumbnailFailure(e)) throw e;
+    tell({ stage: 'retry', error: e });
+    let out;
     try {
-      return await run(withoutThumbnail(opts));
-    } catch {
+      out = await run(withoutThumbnail(opts));
+    } catch (retryError) {
+      tell({ stage: 'failed', error: e, retryError });
       throw e;
     }
+    tell({ stage: 'ok', error: e });
+    return out;
   }
 }
 

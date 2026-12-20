@@ -135,3 +135,63 @@ test('friendlyDownloadError passes other failures through unchanged', () => {
   const other = 'ERROR: [SomeSite] 1: No video formats found!';
   assert.strictEqual(friendlyDownloadError(other, 'https://example.com/x'), other);
 });
+
+test('withThumbnailFallback reports retry then ok to the event callback', async () => {
+  const events = [];
+  let calls = 0;
+  const out = await withThumbnailFallback(
+    {},
+    async () => {
+      calls++;
+      if (calls === 1) throw new Error(UNUSUAL);
+      return 'ok';
+    },
+    (ev) => events.push(ev)
+  );
+  assert.strictEqual(out, 'ok');
+  assert.deepStrictEqual(events.map((e) => e.stage), ['retry', 'ok']);
+  assert.match(events[0].error.message, /extracted extension/);
+});
+
+test('withThumbnailFallback reports a failed retry with both errors', async () => {
+  const events = [];
+  let calls = 0;
+  await assert.rejects(
+    withThumbnailFallback(
+      {},
+      async () => {
+        calls++;
+        throw new Error(calls === 1 ? DECODER : 'ERROR: HTTP Error 503');
+      },
+      (ev) => events.push(ev)
+    ),
+    /Decoder/
+  );
+  assert.deepStrictEqual(events.map((e) => e.stage), ['retry', 'failed']);
+  assert.match(events[1].retryError.message, /503/);
+});
+
+test('withThumbnailFallback stays silent when the fallback never fires', async () => {
+  const events = [];
+  assert.strictEqual(await withThumbnailFallback({}, async () => 'ok', (ev) => events.push(ev)), 'ok');
+  await assert.rejects(
+    withThumbnailFallback({}, async () => { throw new Error('ERROR: HTTP Error 404'); }, (ev) => events.push(ev)),
+    /404/
+  );
+  assert.deepStrictEqual(events, []);
+});
+
+test('a throwing event callback does not change the outcome', async () => {
+  let calls = 0;
+  const out = await withThumbnailFallback(
+    {},
+    async () => {
+      calls++;
+      if (calls === 1) throw new Error(UNUSUAL);
+      return 'ok';
+    },
+    () => { throw new Error('logger broke'); }
+  );
+  assert.strictEqual(out, 'ok');
+  assert.strictEqual(calls, 2);
+});
