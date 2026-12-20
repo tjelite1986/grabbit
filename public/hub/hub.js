@@ -67,6 +67,14 @@
     return svg;
   }
 
+  // The release series the server stamped into this shell (version.js via
+  // server.js sendShell); plain 'Grabbit' if the meta is absent, never a
+  // stale hard-coded series.
+  const seriesLabel = () => {
+    const m = document.querySelector('meta[name="grabbit-version"]');
+    const v = m && /^(\d+)\.(\d+)\.\d+$/.exec(m.getAttribute('content') || '');
+    return v ? `Grabbit ${v[1]}.${v[2]}` : 'Grabbit';
+  };
   const nf = new Intl.NumberFormat('en-US');
   const num = (n) => nf.format(Number(n) || 0);
   function ago(t) {
@@ -1897,7 +1905,7 @@
       h('span', { class: 'need-a' }, `${c.action} →`));
     return [
       h('h1', null, 'Welcome back'),
-      h('p', { class: 'lead' }, 'Grabbit 3.0 - one place to download, sort, convert and hand media to your apps.'),
+      h('p', { class: 'lead' }, `${seriesLabel()} - one place to download, sort, convert and hand media to your apps.`),
       h('div', { class: 'dash' },
         h('div', { class: 'stat-strip' }, DASH.statStrip(state.summary).map(stripItem)),
         grabForm({ big: false }),

@@ -21,6 +21,7 @@ const { safeFetch } = require('./url-guard');
 const { readBodyCapped } = require('./bounded');
 const { createLookupGate, disconnectSignal, sendLookupError } = require('./lookup-limit');
 const { releaseSha } = require('./release');
+const { VERSION, SERIES_LABEL, VERSION_LABEL } = require('./version');
 const { isRecoverableYoutubeError, isMusicPremiumLock, findFreeAlternate } = require('./premium-fallback');
 const gda = require('./gda');
 const { createSessions } = require('./sessions');
@@ -2035,14 +2036,22 @@ const queryOf = (req) => {
 };
 // The hub's shell carries the build it was served by (H85), so a page can tell
 // when the server under it has changed. No sha (not a release build): no meta.
+// It also carries the release version (version.js, the one source): the shell
+// file holds __GRABBIT_*__ placeholders, stamped here, so the title, brand
+// and footer can never again be left at an old release by hand (3.1.1 U1).
 const BUILD_SHA = releaseSha();
 const BUILD_META = BUILD_SHA ? `<meta name="grabbit-build" content="${BUILD_SHA}">` : '';
+const VERSION_META = `<meta name="grabbit-version" content="${VERSION}">`;
+const stampShell = (html) => html
+  .replace('<head>', `<head>\n    ${VERSION_META}${BUILD_META ? `\n    ${BUILD_META}` : ''}`)
+  .split('__GRABBIT_SERIES__').join(SERIES_LABEL)
+  .split('__GRABBIT_VERSION_LABEL__').join(VERSION_LABEL);
 const sendShell = (res, file) => {
   res.setHeader('Cache-Control', 'no-cache');
-  if (file === 'hub/index.html' && BUILD_META) {
+  if (file === 'hub/index.html') {
     return fs.readFile(path.join(PUBLIC_DIR, file), 'utf8', (err, html) => {
       if (err) return res.sendFile(path.join(PUBLIC_DIR, file), { cacheControl: false });
-      res.type('html').send(html.replace('<head>', `<head>\n    ${BUILD_META}`));
+      res.type('html').send(stampShell(html));
     });
   }
   res.sendFile(path.join(PUBLIC_DIR, file), { cacheControl: false });
@@ -3580,8 +3589,9 @@ app.get('/api/config', (_req, res) =>
     adshortisMode: ADSHORTIS_MODE,
     adshortisEmbed: ADSHORTIS_MODE !== 'off' && ADSHORTIS_EMBED ? `${ADSHORTIS_EMBED}/` : null,
     // The release this server runs (40 hex) or null; null turns the hub's
-    // build check off.
+    // build check off. `version` is the product version label (version.js).
     build: BUILD_SHA,
+    version: VERSION,
     modules: modules.modulesFor({ tikMode: TIKSHORTIS_MODE, egramMode: EGRAM_MODE, adsMode: ADSHORTIS_MODE }),
   })
 );
@@ -11150,6 +11160,7 @@ app.get('/api/health', async (_req, res) => {
   const now = Date.now();
   res.json({
     sha: releaseSha(), // first key on purpose: must sit within the first 4 KiB
+    version: VERSION,
     ok: true,
     now,
     uptimeSec: Math.round(process.uptime()),

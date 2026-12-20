@@ -27,7 +27,8 @@
 // v31: Review Center view model (public/hub/review.js) for 3.1 P8.
 // v32: Adflix studio/performer view model (public/hub/adflix.js) for 3.1 P9.
 // v33: 3.1 integration R2 fixes (scoped creator rename, P6 skip note).
-const CACHE = 'grabbit-v33';
+// v34: 3.1.1 version labels stamped from version.js (hub shell + lead).
+const CACHE = 'grabbit-v34';
 const SHELL = [
   '/',
   '/share',

@@ -97,12 +97,14 @@ test('hub.js passes the menu hooks to the module and tik.js calls them', () => {
   }
 });
 
-test('version labels and the service worker cache name moved to 3.0.4', () => {
-  assert.match(read('hub/index.html'), /<span id="version">v3\.0\.4<\/span>/);
-  // 3.0.4 added the duplicate manager's files to the shell, and Adshortis
-  // phase 2 the shared helpers and phase 3 the Adshortis module, so the
-  // cache moved on.
-  assert.match(read('sw.js'), /const CACHE = 'grabbit-v33';/);
+test('version labels are stamped from version.js, cache moved on (3.1.1)', () => {
+  // The shell file holds placeholders only; server.js stamps the labels
+  // from version.js when it serves the shell (test/version-labels.test.js
+  // checks the served result), so no hard-coded release can go stale here.
+  const shell = read('hub/index.html');
+  assert.match(shell, /<span id="version">__GRABBIT_VERSION_LABEL__<\/span>/);
+  assert.doesNotMatch(shell, /Grabbit 3\.0|v3\.0\.4/);
+  assert.match(read('sw.js'), /const CACHE = 'grabbit-v34';/);
 });
 
 test('3.0.2: sheets ride on top of the on-screen keyboard (visualViewport)', () => {
