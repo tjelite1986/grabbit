@@ -7,16 +7,35 @@
 // with the calling module. General and 18+ data are never mixed here; a
 // view-model carries exactly the audience/status its source reported.
 //
-// PROPOSED view-model (P1, for Claude/Codex to freeze at contract review):
+// View-model contract FROZEN-BY-PIP-PENDING-REVIEW (P1 contracts, 20 Dec
+// 2026; Pip built Claude's assigned backend part at the Boss's instruction,
+// Codex/Claude freeze review still owed):
 //   { key, source, id, name, handle, avatarUrl, coverUrl, href,
 //     audience, status, counts: [{ key, label, value, title }],
 //     aliases: [{ name, files, lastAt }],
-//     accounts: [{ platform, handle, label, key, url, source }],
-//     sites, following, limited, note, files, lastAt }
+//     accounts: [{ platform, handle, label, key, identityKey, url, source }],
+//     sites, following, limited, note, files, lastAt,
+//     person?, mergedInto?, redirect? }   (Adshortis detail only)
 // audience is the source's effective audience ('general' | 'adult' |
 // 'unknown'); status is what a badge shows (Hub Profiles: classification
-// status, which may differ). Counts are always labelled: a bare number
-// never says whether it means downloaded-ever or in-the-library-now.
+// status, which may differ). following is true/false only when the source
+// reported it, otherwise null (an Adshortis list row reports no follow
+// state; its detail and clip rows do). Adapters never infer identity across
+// sources and never mix audiences in one list, counter or neighbour set.
+//
+// Labelled counts, per source (never compare unlike numbers):
+// - hub-profile 'downloaded': registry downloads remembered, including files
+//   deleted since; 'aliases': creator names held. Library-now counts come
+//   from the profile media endpoint, not this adapter.
+// - adshortis 'clips': the upstream creator count (clips in Adshortis as
+//   upstream counts them), not downloads and not Grabbit library files.
+// - tik/social adapters (P4) must label gateway posts/clips and followers
+//   as their own keys, never as 'downloaded'.
+//
+// Cross-app identity: account.identityKey is the stable display-only key
+// 'platform:handle' with both parts normalised (lowercase, leading @ and
+// punctuation removed). It may be shown and matched for display; it is not
+// navigable (Boss decision still open) and no href is ever built from it.
 (() => {
   const root = typeof window !== 'undefined' ? window : globalThis;
   const shared = (root.GrabbitShared = root.GrabbitShared || {});
@@ -45,6 +64,16 @@
 
   const accountLabel = (a) => `${a.platform} @${a.handle}`;
   const accountKey = (a) => `${a.platform}:${String(a.handle || '').toLowerCase()}`;
+  // Display-only cross-app identity key (see header): normalised on both
+  // sides, so "TikTok @Anna.B" and "tiktok annab" share a key. Matching keys
+  // are a display hint, never proof two profiles are one person.
+  const identityKey = (a) => {
+    const fold = (v) => String(v || '').toLowerCase().normalize('NFKD')
+      .replace(/[\u0300-\u036f]+/g, '').replace(/^@+/, '').replace(/[^\p{L}\p{N}]+/gu, '');
+    const platform = fold(a && a.platform);
+    const handle = fold(a && a.handle);
+    return platform && handle ? `${platform}:${handle}` : null;
+  };
 
   function normaliseAccount(a) {
     const account = a || {};
@@ -53,6 +82,7 @@
       handle: String(account.handle || ''),
       label: accountLabel(account),
       key: accountKey(account),
+      identityKey: identityKey(account),
       url: safeUrl(account.url),
       source: account.source || null,
       addedAt: account.addedAt || null,
@@ -96,6 +126,51 @@
       note: profile.note || null,
       files,
       lastAt: profile.lastAt || null,
+    };
+  }
+
+  // Adapter: one Adshortis creator card (list/lookup) or detail record ->
+  // creator view-model. Adshortis is the 18+ app, so the audience is always
+  // 'adult' whatever the record says. Picture URLs pass only as same-origin
+  // paths: the 18+ module hands in gateway URLs (the gateway projection has
+  // already rewritten or dropped the upstream value, and the gateway itself
+  // answers only the owner's linked session), while a foreign, absolute or
+  // protocol-relative avatar URL is dropped here. This shared file names no
+  // module's API (isolation S5). List rows carry no follow state
+  // (following: null); detail rows do.
+  function fromAdsCreator(c) {
+    const creator = c || {};
+    const id = Number.isSafeInteger(creator.id) && creator.id > 0 ? creator.id : null;
+    const gatewayUrl = (u) => (typeof u === 'string' && /^\/[A-Za-z0-9._~/-]+$/.test(u)
+      && !u.startsWith('//') && !u.includes('..') ? u : null);
+    const aliases = (Array.isArray(creator.aliases) ? creator.aliases : []).map(normaliseAlias);
+    return {
+      key: `adshortis-creator:${id}`,
+      source: 'adshortis',
+      id,
+      name: String(creator.name || ''),
+      handle: null,
+      avatarUrl: gatewayUrl(creator.avatar),
+      coverUrl: gatewayUrl(creator.cover),
+      href: id ? `#/adshortis/creator/${id}` : null,
+      audience: 'adult',
+      status: 'adult',
+      counts: Number.isSafeInteger(creator.count)
+        ? [{ key: 'clips', label: 'Clips in Adshortis', value: creator.count, title: 'Clips as Adshortis counts them, not Grabbit downloads' }]
+        : [],
+      aliases,
+      accounts: [],
+      sites: [],
+      following: typeof creator.following === 'boolean' ? creator.following : null,
+      limited: false,
+      note: null,
+      files: 0,
+      lastAt: null,
+      person: creator.person && Number.isSafeInteger(creator.person.id)
+        ? { id: creator.person.id, name: String(creator.person.name || '') }
+        : null,
+      mergedInto: Number.isSafeInteger(creator.merged_into) ? creator.merged_into : null,
+      redirect: Number.isSafeInteger(creator.redirect) ? creator.redirect : null,
     };
   }
 
@@ -205,9 +280,10 @@
     ];
   }
 
-  // Merge-suggestion card shell for P6. UI only: suggestions, scoring and
-  // dismissal storage are a backend contract still to be frozen, and
-  // accepting must go through the existing manual merge endpoint.
+  // Merge-suggestion card shell for P6. UI only: suggestions come from
+  // GET /api/hub/profiles/merge-suggestions (reason labels render verbatim),
+  // dismissal posts to .../merge-suggestions/dismiss, and accepting must go
+  // through the existing manual merge endpoint with the owner's confirm.
   function mergeSuggestionCard(pair, opts = {}) {
     const [a, b] = pair;
     const side = (vm) => el('span', { class: 'who' }, avatarDisc(vm),
@@ -224,12 +300,14 @@
 
   const creators = {
     fromHubProfile,
+    fromAdsCreator,
     audienceBadge,
     avatarDisc,
     accountChips,
     aliasChips,
     accountLabel,
     accountKey,
+    identityKey,
     creatorRow,
     creatorCard,
     creatorHeader,

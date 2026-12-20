@@ -24,6 +24,16 @@
 // - Source info is kept. Each account records where it came from (`manual`,
 //   or the importer that will add it later) and when; a merge keeps every
 //   account, and each profile remembers the ids merged into it.
+//
+// Grabbit 3.1 P1 contracts (FROZEN-BY-PIP-PENDING-REVIEW, 20 Dec 2026; Pip
+// built Claude's assigned backend part at the Boss's instruction, Codex/Claude
+// freeze review still owed): merge suggestions below are read-only advice.
+// They never merge anything; accepting one is the existing manual merge()
+// above, with its own refusals and audit log entry. A pair is suggested only
+// when merge() would accept its audiences: same registry bucket, and either
+// both effectively 18+ or both not. An unclassified profile may therefore be
+// paired with a general or another unclassified profile of the same bucket
+// (labelled 'unknown', never 'general'), and never with an 18+ one.
 
 const hub = require('./hub');
 
@@ -43,7 +53,7 @@ class ProfileError extends Error {
 const bad = (msg) => new ProfileError(400, msg);
 
 function emptyStore() {
-  return { version: VERSION, nextId: 1, profiles: [], log: [] };
+  return { version: VERSION, nextId: 1, profiles: [], log: [], mergeSuggestionDismissals: [] };
 }
 
 const CLASSIFY_MAX = 5000;
@@ -97,6 +107,29 @@ function cleanAccount(raw, now) {
   return { platform, handle, url, source, addedAt };
 }
 
+const DISMISS_MAX = 1000;
+
+// Dismissed merge-suggestion pairs, sanitised on read: malformed entries are
+// dropped (a dismissal is advice state, never identity data, so dropping one
+// only makes a suggestion reappear). One entry per unordered pair, newest
+// dismissal wins, capped at DISMISS_MAX.
+function normalizeDismissals(raw) {
+  if (!Array.isArray(raw)) return [];
+  const byPair = new Map();
+  for (const d of raw) {
+    if (!d || !Number.isInteger(d.a) || !Number.isInteger(d.b) || d.a < 1 || d.b < 1 || d.a === d.b) continue;
+    if (!Number.isFinite(d.dismissedAt) || !Number.isFinite(d.expiresAt)) continue;
+    const a = Math.min(d.a, d.b);
+    const b = Math.max(d.a, d.b);
+    const entry = { a, b, dismissedAt: d.dismissedAt, expiresAt: d.expiresAt };
+    const prev = byPair.get(`${a}:${b}`);
+    if (!prev || entry.dismissedAt >= prev.dismissedAt) byPair.set(`${a}:${b}`, entry);
+  }
+  return [...byPair.values()]
+    .sort((x, y) => x.dismissedAt - y.dismissedAt || x.a - y.a || x.b - y.b)
+    .slice(-DISMISS_MAX);
+}
+
 // A stored file read back in. Anything malformed is a bug or hand-editing,
 // and refusing to start beats silently dropping a profile.
 function normalizeStore(raw) {
@@ -123,6 +156,7 @@ function normalizeStore(raw) {
       updatedAt: Number(p.updatedAt) || 0,
     })),
     log: Array.isArray(raw.log) ? raw.log.slice(-LOG_MAX) : [],
+    mergeSuggestionDismissals: normalizeDismissals(raw.mergeSuggestionDismissals),
   };
   for (const p of store.profiles) if (Number.isInteger(p.id) && p.id >= store.nextId) store.nextId = p.id + 1;
   const problems = check(store);
@@ -331,6 +365,8 @@ function merge(store, targetId, sourceIds, now) {
   }
   const gone = new Set(sources.map((s) => s.id));
   next.profiles = next.profiles.filter((p) => !gone.has(p.id));
+  next.mergeSuggestionDismissals = (next.mergeSuggestionDismissals || [])
+    .filter((d) => !gone.has(d.a) && !gone.has(d.b));
   target.updatedAt = now;
   logEntry(next, now, 'merge', { id: target.id, merged: [...gone] });
   const problems = check(next);
@@ -526,9 +562,264 @@ function groups(store, stats, { status = 'unknown', q = '', except = null } = {}
   return [...out.values()].sort((a, b) => b.count - a.count || b.files - a.files || (a.group < b.group ? -1 : 1));
 }
 
+// --- Grabbit 3.1 P1: merge suggestions (read-only) ---------------------------
+// Candidate pairs that might be the same creator, with reason codes the UI
+// renders verbatim. Nothing here merges, classifies or writes: the owner
+// accepts through merge() (manual confirm, existing endpoint) or dismisses
+// through dismissMergeSuggestion(). Zero automatic merges, ever.
+//
+// Reason codes (stable contract): shared_account, name_overlap,
+// handle_matches_name, shared_handle, similar_name. Each reason carries a
+// ready-to-render `label`, a structured `detail`, and its own `score`;
+// the pair score is the best reason plus a small bonus per extra reason.
+//
+// Note on shared_account / exact alias overlap: the store invariants above
+// make one account (and one alias per audience) belong to exactly one
+// profile, so those reasons cannot arise from a store this build wrote.
+// They are scored anyway, defensively, for a hand-edited or future-imported
+// store, and the realistic in-store forms (same handle on another platform,
+// a handle that equals the other profile's name, names that differ only in
+// punctuation/case/accents) have their own codes.
+const MERGE_SUGGESTION_TTL_MS = 90 * 24 * 60 * 60 * 1000;
+const MERGE_SUGGESTION_MAX = 200;
+const MERGE_SUGGESTION_MIN_SCORE = 70;
+// Candidate blocking: pairs are only compared when they share a blocking key
+// (name/handle prefix or suffix, exact handle, exact account), so a large
+// store does not cost a full O(n^2) comparison. A blocking bucket larger
+// than this is skipped rather than compared pair by pair.
+const MERGE_SUGGESTION_BUCKET_MAX = 500;
+
+// The comparison form of a name or handle: lowercase, accents folded, every
+// non-letter/digit removed ("Anna-B." and "anna b" both become "annab").
+function compactName(v) {
+  return String(v || '')
+    .toLowerCase()
+    .normalize('NFKD')
+    .replace(/[\u0300-\u036f]+/g, '')
+    .replace(/[^\p{L}\p{N}]+/gu, '');
+}
+const tokenKey = (v) => String(v || '').toLowerCase().normalize('NFKD')
+  .replace(/[\u0300-\u036f]+/g, '').split(/[^\p{L}\p{N}]+/u).filter(Boolean).sort().join(' ');
+
+// Edit distance, giving up above 2 (the only range scoring uses).
+function editDistance(a, b) {
+  if (Math.abs(a.length - b.length) > 2) return 3;
+  let prev = Array.from({ length: b.length + 1 }, (_, i) => i);
+  for (let i = 1; i <= a.length; i++) {
+    const cur = [i];
+    let best = i;
+    for (let j = 1; j <= b.length; j++) {
+      cur[j] = Math.min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
+      best = Math.min(best, cur[j]);
+    }
+    if (best > 2) return 3;
+    prev = cur;
+  }
+  return prev[b.length];
+}
+
+// Whether merge() would accept this pair's audiences, and the audience label
+// the pair carries: 'adult' only when both are effectively 18+, 'general'
+// only when both are classified general, otherwise 'unknown' (at least one
+// side unclassified, so the pair must never render as general).
+function suggestionAudience(a, b) {
+  if (a.audience !== b.audience) return null;
+  const ea = effectiveAudience(a);
+  const eb = effectiveAudience(b);
+  if ((ea === 'adult') !== (eb === 'adult')) return null;
+  if (ea === 'adult') return 'adult';
+  return ea === 'general' && eb === 'general' ? 'general' : 'unknown';
+}
+
+function suggestionNames(p) {
+  const out = [];
+  const seen = new Set();
+  const add = (raw, kind) => {
+    const compact = compactName(raw);
+    if (!compact || seen.has(compact)) return;
+    seen.add(compact);
+    out.push({ raw: String(raw), compact, tokens: tokenKey(raw), kind });
+  };
+  add(p.name, 'name');
+  for (const a of p.aliases || []) add(a.name, 'alias');
+  return out;
+}
+const suggestionAccounts = (p) => (p.accounts || []).map((a) => ({
+  platform: String(a.platform || '').toLowerCase(),
+  handle: String(a.handle || ''),
+  compact: compactName(String(a.handle || '').replace(/^@+/, '')),
+})).filter((a) => a.platform && a.compact);
+
+// The reasons one pair might be the same creator, best first.
+function suggestionReasons(a, b) {
+  const byCode = new Map();
+  const add = (code, label, detail, score) => {
+    const prev = byCode.get(code);
+    if (!prev || score > prev.score) byCode.set(code, { code, label, detail, score });
+  };
+  const namesA = suggestionNames(a);
+  const namesB = suggestionNames(b);
+  const accountsA = suggestionAccounts(a);
+  const accountsB = suggestionAccounts(b);
+
+  for (const x of accountsA) for (const y of accountsB) {
+    if (x.platform === y.platform && x.compact === y.compact) {
+      add('shared_account', `Same account: ${x.platform} @${x.handle}`,
+        { platform: x.platform, handle: x.handle }, 100);
+    } else if (x.compact === y.compact && x.compact.length >= 3) {
+      add('shared_handle', `Same handle on different platforms: @${x.handle}`,
+        { handle: x.handle, platforms: [x.platform, y.platform].sort() }, 72);
+    }
+  }
+  const handleVsName = (accounts, names) => {
+    for (const acc of accounts) for (const n of names) {
+      if (acc.compact.length >= 3 && acc.compact === n.compact) {
+        add('handle_matches_name', `Account ${acc.platform} @${acc.handle} matches the name "${n.raw}"`,
+          { platform: acc.platform, handle: acc.handle, name: n.raw }, 78);
+      }
+    }
+  };
+  handleVsName(accountsA, namesB);
+  handleVsName(accountsB, namesA);
+
+  for (const x of namesA) for (const y of namesB) {
+    if (x.compact.length >= 3 && x.compact === y.compact) {
+      add('name_overlap',
+        x.raw === y.raw ? `Same name: "${x.raw}"` : `Same name, written differently: "${x.raw}" / "${y.raw}"`,
+        { a: x.raw, b: y.raw }, 92);
+      continue;
+    }
+    if (x.tokens && x.tokens === y.tokens && x.tokens.includes(' ')) {
+      add('name_overlap', `Same name, words reordered: "${x.raw}" / "${y.raw}"`,
+        { a: x.raw, b: y.raw }, 90);
+      continue;
+    }
+    const [short, long] = x.compact.length <= y.compact.length ? [x, y] : [y, x];
+    if (short.compact.length >= 4 && long.compact.startsWith(short.compact)) {
+      const ratio = short.compact.length / long.compact.length;
+      if (ratio >= 0.6) {
+        add('similar_name', `Similar names: "${x.raw}" / "${y.raw}"`,
+          { a: x.raw, b: y.raw, match: 'prefix' }, 58 + Math.round(30 * ratio));
+        continue;
+      }
+    }
+    const maxLen = Math.max(x.compact.length, y.compact.length);
+    if (maxLen >= 5) {
+      const dist = editDistance(x.compact, y.compact);
+      const ratio = 1 - dist / maxLen;
+      if (dist <= (maxLen >= 8 ? 2 : 1) && ratio >= 0.8) {
+        add('similar_name', `Similar names: "${x.raw}" / "${y.raw}"`,
+          { a: x.raw, b: y.raw, match: 'spelling' }, 58 + Math.round(30 * ratio));
+      }
+    }
+  }
+  return [...byCode.values()].sort((r, q) => q.score - r.score || (r.code < q.code ? -1 : 1));
+}
+
+// Suggested pairs, best first, deterministic (score, then the lower profile
+// id, then the higher). `audience` filters on the pair label ('general',
+// 'adult', 'unknown'); '' is the owner's management view of every pair, each
+// labelled. Dismissed pairs stay out until their dismissal expires
+// (MERGE_SUGGESTION_TTL_MS after the dismissal). `limit` is capped at
+// MERGE_SUGGESTION_MAX; `total` counts every pair that passed, before the cap.
+function mergeSuggestions(store, stats, { limit = 50, audience = '', now = Date.now() } = {}) {
+  const statMap = stats instanceof Map ? stats : new Map();
+  const dismissed = new Set((store.mergeSuggestionDismissals || [])
+    .filter((d) => d.expiresAt > now)
+    .map((d) => `${Math.min(d.a, d.b)}:${Math.max(d.a, d.b)}`));
+
+  const buckets = new Map();
+  const block = (key, p) => {
+    let list = buckets.get(key);
+    if (!list) buckets.set(key, (list = []));
+    if (!list.includes(p)) list.push(p);
+  };
+  for (const p of store.profiles) {
+    for (const n of suggestionNames(p)) {
+      if (n.compact.length >= 3) {
+        block(`p:${n.compact.slice(0, 3)}`, p);
+        block(`s:${n.compact.slice(-3)}`, p);
+      }
+    }
+    for (const acc of suggestionAccounts(p)) {
+      block(`h:${acc.compact}`, p);
+      block(`acct:${acc.platform}:${acc.compact}`, p);
+      if (acc.compact.length >= 3) block(`p:${acc.compact.slice(0, 3)}`, p);
+    }
+  }
+  const pairs = new Map();
+  for (const list of buckets.values()) {
+    if (list.length < 2 || list.length > MERGE_SUGGESTION_BUCKET_MAX) continue;
+    const sorted = [...list].sort((x, y) => x.id - y.id);
+    for (let i = 0; i < sorted.length; i++) {
+      for (let j = i + 1; j < sorted.length; j++) {
+        pairs.set(`${sorted[i].id}:${sorted[j].id}`, [sorted[i], sorted[j]]);
+      }
+    }
+  }
+
+  const items = [];
+  for (const [key, [a, b]] of pairs) {
+    if (dismissed.has(key)) continue;
+    const pairAudience = suggestionAudience(a, b);
+    if (!pairAudience) continue;
+    if (audience && pairAudience !== audience) continue;
+    const reasons = suggestionReasons(a, b);
+    if (!reasons.length) continue;
+    const score = reasons[0].score >= 100
+      ? 100
+      : Math.min(99, reasons[0].score + Math.min(6, 3 * (reasons.length - 1)));
+    if (score < MERGE_SUGGESTION_MIN_SCORE) continue;
+    const views = [view(a, statMap), view(b, statMap)];
+    const target = [...views].sort((x, y) => y.files - x.files
+      || y.aliases.length - x.aliases.length || x.id - y.id)[0];
+    items.push({
+      id: key,
+      score,
+      audience: pairAudience,
+      bucket: a.audience,
+      reasons,
+      profiles: views,
+      targetId: target.id,
+      sourceId: target.id === a.id ? b.id : a.id,
+    });
+  }
+  items.sort((x, y) => y.score - x.score
+    || x.profiles[0].id - y.profiles[0].id || x.profiles[1].id - y.profiles[1].id);
+  const cap = Math.max(1, Math.min(MERGE_SUGGESTION_MAX, Number(limit) || 50));
+  return { items: items.slice(0, cap), total: items.length, limit: cap, ttlDays: MERGE_SUGGESTION_TTL_MS / 86400000 };
+}
+
+// "Not the same person": remember the pair for MERGE_SUGGESTION_TTL_MS, then
+// it may be suggested again (the profiles may have changed meanwhile).
+// Additive store field only; audited in the store log like every other
+// profile decision. Re-dismissing refreshes the expiry.
+function dismissMergeSuggestion(store, aId, bId, now) {
+  const a = findProfile(store, aId);
+  const b = findProfile(store, bId);
+  if (a.id === b.id) throw bad('a profile cannot be dismissed against itself');
+  if (!suggestionAudience(a, b)) {
+    throw new ProfileError(409, 'These profiles are never suggested as a merge (different audiences), so there is nothing to dismiss');
+  }
+  const lo = Math.min(a.id, b.id);
+  const hi = Math.max(a.id, b.id);
+  const next = clone(store);
+  const dismissal = { a: lo, b: hi, dismissedAt: now, expiresAt: now + MERGE_SUGGESTION_TTL_MS };
+  next.mergeSuggestionDismissals = normalizeDismissals([
+    ...(next.mergeSuggestionDismissals || []).filter((d) => d.expiresAt > now
+      && !(Math.min(d.a, d.b) === lo && Math.max(d.a, d.b) === hi)),
+    dismissal,
+  ]);
+  logEntry(next, now, 'merge-suggestion-dismiss', { a: lo, b: hi });
+  return { store: next, dismissal };
+}
+
+
 module.exports = {
   VERSION, AUDIENCES, PLATFORMS, LIMITS, ProfileError,
   emptyStore, normalizeStore, check, aliasStats, audienceOfChannel, aliasKey, accountKey,
   sync, create, update, merge, split, view, list, findProfile,
   effectiveAudience, classifyProfiles, matching, groups, groupKey, historyOf, CLASSIFY_MAX, CLASSIFY_REASONS,
+  mergeSuggestions, dismissMergeSuggestion, compactName, normalizeDismissals,
+  MERGE_SUGGESTION_TTL_MS, MERGE_SUGGESTION_MAX,
 };

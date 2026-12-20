@@ -30,6 +30,7 @@ const playerRouting = require('./player-routing');
 const thumbIndexLib = require('./thumb-index');
 const itemFileLib = require('./item-file');
 const profiles = require('./profiles');
+const navCounters = require('./nav-counters');
 const audience = require('./audience');
 const itemStore = require('./item-store');
 const libraryLib = require('./library');
@@ -4707,6 +4708,44 @@ app.get('/api/hub/profiles', (req, res) => {
     profileError(res, e);
   }
 });
+
+// GET /api/hub/profiles/merge-suggestions[?audience=general|adult|unknown&limit=]
+// Grabbit 3.1 P1 contract (FROZEN-BY-PIP-PENDING-REVIEW): read-only candidate
+// pairs that might be the same creator, best first, each with reason codes
+// the UI renders verbatim. Same-audience only, enforced in profiles.js: a
+// mixed general/18+ pair is never suggested, and a pair touching an
+// unclassified profile is labelled 'unknown', never 'general'. No audience
+// filter is the owner's management view (like the profiles list above it);
+// audience=general returns only pairs that are general on both sides.
+// Accepting a suggestion is the existing manual POST /api/hub/profiles/merge
+// { target, sources } with the owner's confirm; nothing merges by itself.
+app.get('/api/hub/profiles/merge-suggestions', (req, res) => {
+  const audience = req.query.audience === undefined ? '' : String(req.query.audience);
+  if (!['', 'general', 'adult', 'unknown'].includes(audience)) {
+    return res.status(400).json({ ok: false, error: 'audience must be general, adult or unknown' });
+  }
+  try {
+    const { store, stats } = readProfiles();
+    res.set('Cache-Control', 'private, no-store');
+    res.json({ ok: true, ...profiles.mergeSuggestions(store, stats, { audience, limit: Number(req.query.limit) || 50 }) });
+  } catch (e) {
+    profileError(res, e);
+  }
+});
+// POST /api/hub/profiles/merge-suggestions/dismiss { a, b } -> "not the same
+// person": the pair stays out of the suggestions for 90 days, then may be
+// suggested again. Audited in the profile store log.
+app.post('/api/hub/profiles/merge-suggestions/dismiss', (req, res) => {
+  try {
+    const { store } = readProfiles();
+    const body = req.body || {};
+    const r = profiles.dismissMergeSuggestion(store, body.a, body.b, Date.now());
+    saveProfiles(r.store);
+    res.json({ ok: true, dismissal: r.dismissal });
+  } catch (e) {
+    profileError(res, e);
+  }
+});
 // GET /api/hub/profiles/:id
 app.get('/api/hub/profiles/:id', (req, res) => {
   try {
@@ -5290,6 +5329,69 @@ app.get('/api/hub/sources', (_req, res) => {
     for (const id of Object.keys(rules)) seen.add(id);
     const sources = smartRouting.sourceOverview([...seen]).map((src) => ({ ...src, rule: rules[src.id] || null }));
     res.json({ ok: true, reviewFolder: smartRouting.REVIEW_FOLDER, sources });
+  } catch (e) {
+    profileError(res, e);
+  }
+});
+
+// GET /api/hub/nav-counters[?audience=adult] -> the P2 Dashboard Action
+// Center counters in one payload (nav-counters.js labels the shape and the
+// audience rules). Gathered from the existing sources only: the profile
+// store and item counts (review), the in-memory job map and the retry queue
+// file (failed/retry), the duplicate groups already in items.db, and the
+// source overview. No filesystem scan. The general view carries no 18+
+// count; audience=adult is the owner-all view, stated in the payload.
+app.get('/api/hub/nav-counters', (req, res) => {
+  try {
+    const { store, stats } = readProfiles();
+    const itemCounts = ITEM_STORE ? ITEM_STORE.counts() : null;
+    const review = {
+      creatorsUnclassified: profiles.matching(store, { status: 'unknown', stats, except: sourceRuleCoverage() }).length,
+      itemsUnknown: itemCounts ? itemCounts.unknown : 0,
+      itemsRefusedUnknown: itemCounts ? itemCounts.refusedUnknown : 0,
+    };
+    const failedJobs = { general: 0, unknown: 0, adult: 0 };
+    for (const job of jobsMap.values()) {
+      if (job.status !== 'error') continue;
+      const aud = jobAudience(job);
+      failedJobs[aud === 'adult' ? 'adult' : aud === 'general' ? 'general' : 'unknown']++;
+    }
+    const retryQueued = { unknown: 0, adult: 0 };
+    for (const entry of readRetryQueue()) {
+      const adult = entry && (entry.channel === '18plus' || entry.dest === 'elite'
+        || /^adults(\/|$)/.test(String(entry.folder || '')));
+      retryQueued[adult ? 'adult' : 'unknown']++;
+    }
+    let duplicateGroups = null;
+    if (ITEM_STORE && ITEM_STORE.dupeGroups) {
+      try {
+        const rootOf = new Map(DUPE_ROOT_CANDIDATES.filter((r) => r.path).map((r) => [r.path, r]));
+        duplicateGroups = { general: 0, unknown: 0, adult: 0 };
+        for (const g of ITEM_STORE.dupeGroups({ state: 'open', all: true }).items) {
+          const members = g.members || [];
+          const adult = members.some((m) => m.audience === 'adult'
+            || (rootOf.get(m.root) || {}).adult || (rootOf.get(m.root) || {}).mixedAudience);
+          const general = !adult && members.length > 0 && members.every((m) => m.audience === 'general');
+          duplicateGroups[adult ? 'adult' : general ? 'general' : 'unknown']++;
+        }
+      } catch {
+        duplicateGroups = null; // unavailable, never a guessed zero
+      }
+    }
+    const seen = new Set();
+    for (const st of stats.values()) st.sites.forEach((x) => seen.add(x));
+    const rules = SOURCE_RULES.read();
+    for (const id of Object.keys(rules)) seen.add(id);
+    const newSources = smartRouting.sourceOverview([...seen])
+      .filter((src) => src.detected && !rules[src.id]).length;
+    res.set('Cache-Control', 'private, no-store');
+    res.json({
+      ok: true,
+      ...navCounters.buildNavCounters(
+        { review, failedJobs, retryQueued, duplicateGroups, newSources },
+        { adultView: wantsAdultView(req) },
+      ),
+    });
   } catch (e) {
     profileError(res, e);
   }

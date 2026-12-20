@@ -74,6 +74,7 @@ test('accounts keep platform, handle, label, key and safe url', () => {
     handle: 'anna.example',
     label: 'facebook @anna.example',
     key: 'facebook:anna.example',
+    identityKey: 'facebook:annaexample',
     url: 'https://www.facebook.com/anna.example',
     source: 'manual',
     addedAt: null,
