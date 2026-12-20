@@ -26,6 +26,8 @@ test('legacy dest/channel/folder map to the target Grabbit already uses', () => 
   assert.equal(t({ dest: 'server', folder: ' .adults. ' }), 'library.adults');
   assert.equal(t({ dest: 'navidrome' }), 'library.music');
   assert.equal(t({ dest: 'audiobooks' }), 'library.audiobooks');
+  assert.equal(t({ dest: 'stories' }), 'library.stories');
+  assert.equal(t({ dest: 'audio' }), 'library.audio');
 });
 
 test('every target maps back to itself', () => {

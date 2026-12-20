@@ -23,9 +23,9 @@ test('xhamster mirror domains count as adult sites; look-alikes do not', () => {
     assert.equal(audience.isAdultSite(u), false, u);
 });
 
-test('dest=navidrome and dest=audiobooks refuse an adult URL at the door (422, no job)', async (t) => {
+test('every audio-library dest refuses an adult URL at the door (422, no job)', async (t) => {
   const s = await boot(t, { media: true });
-  for (const dest of ['navidrome', 'audiobooks']) {
+  for (const dest of ['navidrome', 'audiobooks', 'stories', 'audio']) {
     for (const url of ['https://xhamster2.com/videos/x-1', 'https://www.pornhub.com/view_video.php?viewkey=1']) {
       const { started } = await s.runJob({ url, dest });
       assert.equal(started.status, 422, `${dest} ${url}: ${JSON.stringify(started.body)}`);

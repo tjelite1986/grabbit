@@ -249,16 +249,32 @@ const NAVIDROME_DIR = process.env.NAVIDROME_MUSIC_DIR || path.join(DOWNLOAD_DIR,
 // (kids). Same tagging/layout, different root — nothing saved here ever shows
 // up in the main library.
 const NAVIDROME_KIDS_DIR = process.env.NAVIDROME_KIDS_DIR || path.join(DOWNLOAD_DIR, 'navidrome-kids');
-// Audiobook / audio-story library (host mount). dest=audiobooks saves extracted
-// audio into <root>/<Author>/<Book>/ — one folder per book or story, whether it
-// ends up holding a single file or one file per chapter.
+// Spoken-word and other audio libraries (host mounts), one root per category so
+// each can be its own library in an audiobook player. All three save extracted
+// audio into <root>/<Author>/<Book>/ — one folder per book, story or item,
+// whether it ends up holding a single file or one file per chapter.
+//   dest=audiobooks -> AUDIOBOOKS_DIR      (books)
+//   dest=stories    -> AUDIO_STORIES_DIR   (narrated stories, story channels)
+//   dest=audio      -> AUDIO_OTHER_DIR     (audio that is neither music, a book nor a story)
 const AUDIOBOOKS_DIR = process.env.AUDIOBOOKS_DIR || path.join(DOWNLOAD_DIR, 'audiobooks');
+const AUDIO_STORIES_DIR = process.env.AUDIO_STORIES_DIR || path.join(DOWNLOAD_DIR, 'audio-stories');
+const AUDIO_OTHER_DIR = process.env.AUDIO_OTHER_DIR || path.join(DOWNLOAD_DIR, 'audio-other');
+// Per dest: the library root, the history channel prefix (also the folder name
+// shown in messages), the default genre tag and the noun used in errors.
+const BOOK_LIBS = {
+  audiobooks: { root: AUDIOBOOKS_DIR, shelf: 'audiobooks', genre: 'Audiobook', releasetype: 'audiobook', noun: 'audiobook' },
+  stories: { root: AUDIO_STORIES_DIR, shelf: 'audio-stories', genre: 'Audio Story', releasetype: 'audiobook', noun: 'audio story' },
+  audio: { root: AUDIO_OTHER_DIR, shelf: 'audio-other', genre: 'Audio', releasetype: null, noun: 'audio' },
+};
+function isBookDest(dest) {
+  return Object.hasOwn(BOOK_LIBS, dest);
+}
 
 // Download destination: elite (shorts import), server (plain library),
-// navidrome (music library) or audiobooks (book/story library). The last two
-// are audio-only and force audio extraction.
+// navidrome (music library) or one of the BOOK_LIBS (audiobooks, stories,
+// audio). All but the first two are audio-only and force audio extraction.
 function parseDest(v) {
-  if (v === 'server' || v === 'navidrome' || v === 'audiobooks') return v;
+  if (v === 'server' || v === 'navidrome' || isBookDest(v)) return v;
   // 'elite' is the historical default, but only where it can be written to.
   return ELITE_ENABLED ? 'elite' : 'server';
 }
@@ -289,7 +305,7 @@ function postsUnavailable() {
 
 // The audio-library destinations: extracted audio, tagged, filed into a tree.
 function isAudioLibraryDest(dest) {
-  return dest === 'navidrome' || dest === 'audiobooks';
+  return dest === 'navidrome' || isBookDest(dest);
 }
 
 // Which Navidrome library a dest=navidrome save lands in.
@@ -2132,7 +2148,7 @@ function sanitizeRules(input) {
       if (Number.isFinite(n) && n > 0) m[k] = Math.round(n);
     }
     const a = {};
-    if ('dest' in apply && ['', 'server', 'navidrome', 'audiobooks'].includes(apply.dest)) a.dest = apply.dest;
+    if ('dest' in apply && ['', 'server', 'navidrome', ...Object.keys(BOOK_LIBS)].includes(apply.dest)) a.dest = apply.dest;
     if ('lib' in apply && ['main', 'kids'].includes(apply.lib)) a.lib = apply.lib;
     if ('channel' in apply && CHANNELS[apply.channel]) a.channel = apply.channel;
     const folder = cleanRuleStr(apply.folder, 40);
@@ -2404,7 +2420,7 @@ async function saveBookCover(meta, dir) {
 
 // The tag set written to every audiobook file. Keeping album=book and
 // albumartist=author is what makes a book show up as one item in the players.
-function audiobookTags({ author, book, part, track, date, year, genres }) {
+function audiobookTags({ author, book, part, track, date, year, genres }, releasetype = 'audiobook') {
   return {
     title: part,
     artist: [author],
@@ -2414,7 +2430,8 @@ function audiobookTags({ author, book, part, track, date, year, genres }) {
     // Implausible dates are dropped entirely, not written half-wrong.
     date: year ? date : null,
     genre: genres,
-    releasetype: 'audiobook',
+    // null leaves the tag alone (dest=audio is not a book).
+    releasetype,
     // Clear the video-site leftovers (description, watch links) that yt-dlp's
     // --embed-metadata writes.
     synopsis: '',
@@ -2426,7 +2443,7 @@ function audiobookTags({ author, book, part, track, date, year, genres }) {
 
 // Author/book/part/date/genres for a job, from the UI fields with the site
 // metadata filling the gaps. A one-file story ends up with part == book.
-function audiobookMeta(meta, params) {
+function audiobookMeta(meta, params, defaultGenre = 'Audiobook') {
   const m = meta.music || {};
   const author = (params.artists ? splitList(params.artists)[0] : null) || m.artist || meta.creator || 'Unknown Author';
   const book = (params.album || meta.title || 'Unknown Book').trim();
@@ -2438,7 +2455,7 @@ function audiobookMeta(meta, params) {
   const year = yearNum >= 1900 && yearNum <= new Date().getFullYear() + 1 ? String(yearNum) : null;
   // No genre lookup here (the music databases know nothing about audiobooks);
   // an unset genre just gets the obvious default.
-  const genres = params.genres ? splitGenres(params.genres) : m.genre ? [m.genre] : ['Audiobook'];
+  const genres = params.genres ? splitGenres(params.genres) : m.genre ? [m.genre] : [defaultGenre];
   return { author, book, part, date, year, genres };
 }
 
@@ -4081,6 +4098,8 @@ const DUPE_ROOT_CANDIDATES = [
   { path: NAVIDROME_DIR, label: 'Music library', owner: 'grabbit', app: 'Navidrome' },
   { path: NAVIDROME_KIDS_DIR, label: 'Kids music library', owner: 'grabbit', app: 'Navidrome' },
   { path: AUDIOBOOKS_DIR, label: 'Audiobooks', owner: 'grabbit' },
+  { path: AUDIO_STORIES_DIR, label: 'Audio stories', owner: 'grabbit' },
+  { path: AUDIO_OTHER_DIR, label: 'Other audio', owner: 'grabbit' },
   { path: TIKSHORTIS_ROOT, label: 'TikShortis', owner: 'app', app: 'TikShortis' },
   { path: PLATFORM_IMPORT_ROOT, label: 'Platform import', owner: 'app', app: 'Platform', import: true, importFor: PLATFORM_LIBRARY_DIR },
   { path: POSTS_ROOT, label: 'Posts import', owner: 'app', app: 'Posts', import: true },
@@ -5942,7 +5961,7 @@ function mediaDirsOf(entry) {
   if (ch === 'platform') return CHANNEL_ROOTS.platform ? [CHANNEL_ROOTS.platform] : [];
   if (ch === 'elite/posts') return POSTS_IMPORT_DIR ? [path.join(POSTS_IMPORT_DIR, postsCreator(entry.creator))] : [];
   const m = /^server\/([^/]+)(?:\/([^/]+))?$/.exec(ch);
-  if (!m) return []; // navidrome/*, audiobooks/*, audio/* and failed saves
+  if (!m) return []; // navidrome/*, audiobooks/*, audio-stories/*, audio-other/*, audio/* and failed saves
   const [, shelf, sub] = m;
   if (shelf === 'mp3') return sub ? [] : [AUDIO_DIR];
   if (sub !== undefined && !mediaViewer.isPlainName(sub)) return [];
@@ -8575,7 +8594,7 @@ app.post('/api/history/delete', (req, res) => {
 // GET /api/download?url=...&dest=elite|server&channel=main|18plus&device=1|0&web=1|0&quality=N&audio=1&afmt=
 //   dest=elite (default) saves into the elite-v2 shorts _import; dest=server
 //     saves into the plain server library (videos/mp3/adults). dest=navidrome
-//     and dest=audiobooks are jobs-API only (tagging + library sorting live
+//     and the book dests (audiobooks/stories/audio) are jobs-API only (tagging + library sorting live
 //     there) and are rejected.
 //   device=1 (default) streams the file to the browser; device=0 saves only.
 //   web=1 saves a web-optimized .web.mp4 (lands ready; the transcoder skips it).
@@ -9238,7 +9257,7 @@ function failJob(job, message, err) {
     channel: job.dest === 'navidrome'
       ? `navidrome/${job.lib === 'kids' ? 'kids' : 'music'}`
       : job.dest === 'elite' ? job.channel || 'main'
-      : jobClassChannel(job) || job.dest || null,
+      : jobClassChannel(job) || (isBookDest(job.dest) ? BOOK_LIBS[job.dest].shelf : job.dest) || null,
     ...(job.site ? { site: job.site } : {}),
     ...(job.audience === 'adult' ? { audience: 'adult' } : {}),
     filename: null,
@@ -9446,7 +9465,7 @@ async function runJob(job, params) {
   // short link can hand an adult page to the generic extractor.
   // Fails closed when the classification could not run at all.
   if (isAudioLibraryDest(params.dest)) {
-    const lib = params.dest === 'audiobooks' ? 'audiobook' : 'music';
+    const lib = isBookDest(params.dest) ? BOOK_LIBS[params.dest].noun : 'music';
     let c = null;
     try {
       c = classifyJob('main', meta, { readOnly: true });
@@ -9696,9 +9715,10 @@ async function produceAudio(job, meta, params, onProgress) {
     const realExt = safeExt(path.extname(outPath).slice(1), 'm4a');
     const mime = audioMime(realExt);
     const outName = `${stem}.${realExt}`;
-    if (params.dest === 'audiobooks') {
-      const book = audiobookMeta(meta, params);
-      const libDir = audiobookDir(AUDIOBOOKS_DIR, book.author, book.book);
+    if (isBookDest(params.dest)) {
+      const bl = BOOK_LIBS[params.dest];
+      const book = audiobookMeta(meta, params, bl.genre);
+      const libDir = audiobookDir(bl.root, book.author, book.book);
       // Reserve the part number and write inside the folder lock: a second job
       // adding to the same book must not claim the same number.
       const finalName = await withBookFolderLock(libDir, async () => {
@@ -9709,7 +9729,7 @@ async function produceAudio(job, meta, params, onProgress) {
         const track = existing + 1;
         const name = audiobookFileName(book.part, realExt, existing ? track : null);
         try {
-          await tagAudio(outPath, audiobookTags({ ...book, track }));
+          await tagAudio(outPath, audiobookTags({ ...book, track }, bl.releasetype));
         } catch (e) {
           console.warn('audiobook tagging failed, saving untagged:', String(e.message || e));
         }
@@ -9718,12 +9738,12 @@ async function produceAudio(job, meta, params, onProgress) {
       });
       await saveBookCover(meta, libDir);
       const libPath = path.join(libDir, finalName);
-      recordJobHistory(meta, params, `audiobooks/${book.author}`, finalName, false);
+      recordJobHistory(meta, params, `${bl.shelf}/${book.author}`, finalName, false);
       finishJob(job, {
-        saved: true, dest: 'audiobooks', dir: book.book, filename: finalName, mime,
+        saved: true, dest: params.dest, dir: book.book, filename: finalName, mime,
         deliverable: !!params.device, finalPath: params.device ? libPath : null, deliverTemp: false,
         savedPaths: [libPath],
-        message: `Saved to audiobooks/${book.author}/${book.book}.`,
+        message: `Saved to ${bl.shelf}/${book.author}/${book.book}.`,
       });
     } else if (params.dest === 'server' || params.dest === 'navidrome') {
       const nav = params.dest === 'navidrome';
@@ -9855,10 +9875,11 @@ async function produceCut(job, meta, params, onProgress) {
   }
   const stem = `${safeCreator(meta.creator)}_-_${safeTitle(meta.title)}`;
   const audio = !!params.audio;
-  const toBook = params.dest === 'audiobooks';
-  const book = toBook ? audiobookMeta(meta, params) : null;
+  const toBook = isBookDest(params.dest);
+  const bl = toBook ? BOOK_LIBS[params.dest] : null;
+  const book = toBook ? audiobookMeta(meta, params, bl.genre) : null;
   const dir = toBook
-    ? audiobookDir(AUDIOBOOKS_DIR, book.author, book.book)
+    ? audiobookDir(bl.root, book.author, book.book)
     : audio
       ? AUDIO_DIR
       : serverSaveDir(params.folder, meta.creator);
@@ -9904,7 +9925,7 @@ async function produceCut(job, meta, params, onProgress) {
           const track = offset + i + 1;
           const part = chapterPartTitle(f, `${book.book} ${track}`);
           try {
-            await tagAudio(src, audiobookTags({ ...book, part, track }));
+            await tagAudio(src, audiobookTags({ ...book, part, track }, bl.releasetype));
           } catch (e) {
             console.warn('audiobook tagging failed, saving untagged:', String(e.message || e));
           }
@@ -9925,13 +9946,13 @@ async function produceCut(job, meta, params, onProgress) {
     }
     recordJobHistory(
       meta, params,
-      toBook ? `audiobooks/${book.author}` : `server/${serverShelf(params.folder, dir)}`,
+      toBook ? `${bl.shelf}/${book.author}` : `server/${serverShelf(params.folder, dir)}`,
       savedNames[0], false
     );
     const single = savedNames.length === 1 ? path.join(dir, savedNames[0]) : null;
     finishJob(job, {
       saved: true,
-      dest: toBook ? 'audiobooks' : 'server',
+      dest: toBook ? params.dest : 'server',
       dir: toBook ? book.book : serverShelf(params.folder, dir),
       filename: savedNames[0],
       mime: single ? (audio ? audioMime(safeExt(path.extname(single).slice(1), 'm4a')) : videoMime(safeExt(path.extname(single).slice(1), 'mp4'))) : null,
@@ -9940,7 +9961,7 @@ async function produceCut(job, meta, params, onProgress) {
       deliverTemp: false,
       savedPaths: savedNames.map((n) => path.join(dir, n)),
       message: toBook
-        ? `Saved ${savedNames.length} part(s) to audiobooks/${book.author}/${book.book}.`
+        ? `Saved ${savedNames.length} part(s) to ${bl.shelf}/${book.author}/${book.book}.`
         : `Saved ${savedNames.length} cut file(s) to library/${serverShelf(params.folder, dir)}.`,
     });
   } finally {
@@ -10118,8 +10139,8 @@ function startJobFromQuery(query, who, via) {
       // list, genres also take hashtags or plain spaces (see splitGenres),
       // date is YYYY or YYYY-MM-DD. release is album|single|ep
       // (single files the song as its own album); legacy single=1 still works.
-      // dest=audiobooks reuses the same three: artists = author (first one
-      // wins), album = book title, title = the part's title.
+      // dest=audiobooks/stories/audio reuse the same three: artists = author
+      // (first one wins), album = book title, title = the part's title.
       artists: req.query.artists ? String(req.query.artists).slice(0, 300) : null,
       album: req.query.album ? String(req.query.album).slice(0, 200) : null,
       release: ['album', 'single', 'ep'].includes(req.query.release)
@@ -10161,8 +10182,8 @@ function startJobFromQuery(query, who, via) {
   // Cut downloads produce several files at once: the server library takes them
   // as loose files, an audiobook takes them as numbered parts of one book. The
   // elite-v2 shorts import and Navidrome tagging are single-file only.
-  if ((params.sections.length || params.splitChapters) && !['server', 'audiobooks'].includes(params.dest)) {
-    return { status: 400, body: { ok: false, error: 'Cutting/splitting is only supported for the server and audiobook libraries.' } };
+  if ((params.sections.length || params.splitChapters) && params.dest !== 'server' && !isBookDest(params.dest)) {
+    return { status: 400, body: { ok: false, error: 'Cutting/splitting is only supported for the server, audiobook, audio story and audio libraries.' } };
   }
   const at = parseAt(req.query.at);
   const job = newJob({ dest: params.dest, channel: params.channel, lib: params.navLib, device: params.device, clientId: who.id, target });
@@ -10860,6 +10881,8 @@ app.get('/api/health', async (_req, res) => {
       dirHealth('navidrome music', NAVIDROME_DIR, true),
       dirHealth('navidrome kids', NAVIDROME_KIDS_DIR, true),
       dirHealth('audiobooks', AUDIOBOOKS_DIR, true),
+      dirHealth('audio stories', AUDIO_STORIES_DIR, true),
+      dirHealth('other audio', AUDIO_OTHER_DIR, true),
       dirHealth('data', DATA_DIR, true),
     ]),
     state: stateHealth(),

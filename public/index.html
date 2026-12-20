@@ -664,7 +664,7 @@
           <button class="mode active" type="button" data-mode="">Grabbit</button>
           <button class="mode" type="button" data-mode="elite">Shorts</button>
           <button class="mode" type="button" data-mode="music">Music</button>
-          <button class="mode" type="button" data-mode="audiobooks">Audiobook</button>
+          <button class="mode" type="button" data-mode="audiobooks" title="Audiobooks, audio stories and other audio">Audio</button>
         </div>
       </div>
 
@@ -793,7 +793,9 @@
               <option value="">Shorts</option>
               <option value="server">Server library</option>
               <option value="navidrome">Navidrome (music)</option>
-              <option value="audiobooks">Audiobooks / stories</option>
+              <option value="audiobooks">Audiobooks</option>
+              <option value="stories">Audio stories</option>
+              <option value="audio">Other audio</option>
             </select>
           </div>
           <div class="setrow hidden" id="setNavLibRow">
@@ -1116,6 +1118,8 @@
             <button type="button" data-v="server">Server library</button>
             <button type="button" data-v="navidrome">Navidrome</button>
             <button type="button" data-v="audiobooks">Audiobooks</button>
+            <button type="button" data-v="stories">Audio stories</button>
+            <button type="button" data-v="audio">Other audio</button>
           </div>
         </div>
 
@@ -1444,7 +1448,7 @@
       // poisoned/legacy data can neither accumulate junk nor feed an unexpected
       // value into a request.
       const SETTING_ENUMS = {
-        dest: ['', 'server', 'navidrome', 'audiobooks'], channel: ['main', '18plus'], navLib: ['main', 'kids'],
+        dest: ['', 'server', 'navidrome', 'audiobooks', 'stories', 'audio'], channel: ['main', '18plus'], navLib: ['main', 'kids'],
         quality: ['', '2160', '1440', '1080', '720', '480', '360'],
         afmt: ['best', 'm4a', 'mp3', 'opus', 'flac', 'wav', 'vorbis', 'aac', 'alac'],
         aq: ['', '320', '256', '192', '160', '128', '96'],
@@ -1559,6 +1563,13 @@
       // Grabbit is the everything view; the other three narrow the app to one
       // destination: history and queue only show that target's items, and the
       // download sheet opens with it preselected. Client state only.
+      // The three book-like audio libraries (one folder per book, story or
+      // item; same tag fields). BOOK_SHELF is the folder name the server
+      // records in history channels and messages.
+      const BOOK_DESTS = ['audiobooks', 'stories', 'audio'];
+      const BOOK_SHELF = { audiobooks: 'audiobooks', stories: 'audio-stories', audio: 'audio-other' };
+      const BOOK_NAME = { audiobooks: 'audiobook library', stories: 'audio story library', audio: 'other audio library' };
+      const isBookDest = (d) => BOOK_DESTS.includes(d);
       const MODE_KEY = 'grabbit.mode.v1';
       let mode = '';
       try {
@@ -1569,13 +1580,14 @@
       const MODE_CHANNEL = {
         elite: (c) => c === 'main' || c === '18plus' || c === 'elite' || c.startsWith('elite/'),
         music: (c) => c.startsWith('navidrome/'),
-        audiobooks: (c) => c.startsWith('audiobooks/'),
+        // The "Audio" mode covers all three book-like libraries.
+        audiobooks: (c) => Object.values(BOOK_SHELF).some((s) => c === s || c.startsWith(s + '/')),
       };
       // The sheet's preselected destination for the current mode.
       function modeDest() {
         if (mode === 'elite') return '';
         if (mode === 'music') return 'navidrome';
-        if (mode === 'audiobooks') return 'audiobooks';
+        if (mode === 'audiobooks') return isBookDest(settings.dest) ? settings.dest : 'audiobooks';
         return settings.dest;
       }
       function reflectMode() {
@@ -1735,7 +1747,7 @@
           // A fully-automatic rule on a shared link: fill the sheet from the
           // rule and confirm it programmatically — zero-decision download.
           if (wasAuto && d.rule && d.rule.auto) {
-            const mode = d.rule.apply && (d.rule.apply.audio || d.rule.apply.dest === 'navidrome' || d.rule.apply.dest === 'audiobooks')
+            const mode = d.rule.apply && (d.rule.apply.audio || d.rule.apply.dest === 'navidrome' || isBookDest(d.rule.apply.dest))
               ? 'audio' : d.mediaType === 'image' ? 'image' : 'video';
             openSheet(mode, d);
             $('shConfirm').click();
@@ -2251,8 +2263,8 @@
       async function startNavidromeBatch(items, afmt, aq, lib, dest) {
         if (!items.length) return;
         connectJobStream();
-        const target = dest === 'audiobooks' ? 'audiobooks' : 'navidrome';
-        const books = target === 'audiobooks';
+        const target = isBookDest(dest) ? dest : 'navidrome';
+        const books = isBookDest(target);
         const navLib = lib === 'kids' ? 'kids' : 'main';
         let started = 0;
         for (const it of items) {
@@ -2272,7 +2284,7 @@
         urlInput.value = '';
         toast(
           books
-            ? 'Queued ' + started + ' items for the audiobook library'
+            ? 'Queued ' + started + ' items for the ' + BOOK_NAME[target]
             : 'Queued ' + started + ' tracks for Navidrome' + (navLib === 'kids' ? ' (kids)' : ''),
           'good'
         );
@@ -2569,14 +2581,15 @@
 
         // The audio libraries take audio only; lock them out for images.
         const audioLibBlocked = isImage;
-        for (const v of ['navidrome', 'audiobooks']) {
+        for (const v of ['navidrome', ...BOOK_DESTS]) {
           const btn = $('shDest').querySelector('[data-v="' + v + '"]');
           if (audioLibBlocked && segValue($('shDest')) === v) segSet($('shDest'), 'server');
           btn.style.pointerEvents = audioLibBlocked ? 'none' : '';
           btn.style.opacity = audioLibBlocked ? '0.4' : '';
         }
         const isNavidrome = segValue($('shDest')) === 'navidrome';
-        const isBooks = segValue($('shDest')) === 'audiobooks';
+        const bookDest = segValue($('shDest'));
+        const isBooks = isBookDest(bookDest);
         const isAudioLib = isNavidrome || isBooks;
 
         // A long video can't go into shorts: force the server library and lock the
@@ -2696,7 +2709,7 @@
         } else if (isBooks) {
           msg = $('shSplit').checked
             ? 'Each chapter becomes a numbered part inside the book folder.'
-            : 'Audio only: saved as audiobooks/<author>/<book>/. Turn on chapter splitting for a book that comes as one long file.';
+            : 'Audio only: saved as ' + BOOK_SHELF[bookDest] + '/<author>/<book>/. Turn on chapter splitting for a book that comes as one long file.';
         } else if (!sheetAll) {
           const imp = sheetTarget && sheetTarget.imported;
           // Images: the same warning applies to both destinations (the photos
@@ -2716,12 +2729,12 @@
         if (sheetMulti) label = 'Download ' + multiUrls.length + ' links';
         else if (sheetAll && isAudioLib) {
           const fresh = profileItems.filter((it) => it.mediaType !== 'image' && !haveIt(it)).length;
-          label = isBooks ? 'Download new to audiobooks (' + fresh + ')' : 'Download new to Navidrome (' + fresh + ')';
+          label = isBooks ? 'Download new to ' + BOOK_SHELF[bookDest] + ' (' + fresh + ')' : 'Download new to Navidrome (' + fresh + ')';
         } else if (sheetAll) label = sheetSelectedIds
           ? 'Download selected (' + sheetSelectedIds.length + ')'
           : 'Download all (' + profileItems.length + ')';
         else if (isNavidrome) label = 'Save to Navidrome';
-        else if (isBooks) label = 'Save to audiobooks';
+        else if (isBooks) label = 'Save to ' + BOOK_SHELF[bookDest];
         else if (isAudio) label = isServer ? 'Save audio' : 'Download audio';
         else if (isImage) label = device ? 'Download image' : (isServer ? 'Save image' : 'Save image to posts');
         else if (isServer) label = device ? 'Download' : 'Save to library';
@@ -2910,7 +2923,7 @@
         const setv = (id, v) => { if (v && !$(id).value.trim()) $(id).value = v; };
         // The audiobook fields want the same late-arriving metadata, but not
         // the music-database lookup — it knows nothing about books.
-        if (d && segValue($('shDest')) === 'audiobooks') {
+        if (d && isBookDest(segValue($('shDest')))) {
           const m = d.music || {};
           setv('shBookAuthor', m.artist || d.creator);
           setv('shBookTitle', m.album || d.title);
@@ -3005,7 +3018,7 @@
         const channel = segValue($('shChannel'));
         const creator = $('shCreator').value.trim();
         // The audio libraries are audio-only, whatever the sheet mode.
-        const isAudioLib = dest === 'navidrome' || dest === 'audiobooks';
+        const isAudioLib = dest === 'navidrome' || isBookDest(dest);
         const isAudio = sheetMode === 'audio' || isAudioLib;
         const p = new URLSearchParams();
         p.set('channel', channel);
@@ -3023,7 +3036,7 @@
         }
         // Audiobooks reuse the tag params: artists = author, album = book
         // title, title = the part's title.
-        if (dest === 'audiobooks' && !$('shBookFields').classList.contains('hidden')) {
+        if (isBookDest(dest) && !$('shBookFields').classList.contains('hidden')) {
           const author = $('shBookAuthor').value.trim();
           if (author) p.set('artists', author);
           const bookTitle = $('shBookTitle').value.trim();
@@ -3147,7 +3160,7 @@
         if (sheetAll) {
           const selSet = sheetSelectedIds ? new Set(sheetSelectedIds) : null;
           const batchDest = segValue($('shDest'));
-          if (batchDest === 'navidrome' || batchDest === 'audiobooks') {
+          if (batchDest === 'navidrome' || isBookDest(batchDest)) {
             closeSheet();
             startNavidromeBatch(
               profileItems.filter((it) => it.mediaType !== 'image' && !haveIt(it) && (!selSet || selSet.has(it.id))),
@@ -3164,7 +3177,7 @@
           // A pasted link has no profile behind it, so it always runs as its own
           // job — the batch endpoint needs a profile URL to enumerate.
           const itemDest = segValue($('shDest'));
-          if (sheetItem.standalone || sheetMode === 'audio' || itemDest === 'navidrome' || itemDest === 'audiobooks') {
+          if (sheetItem.standalone || sheetMode === 'audio' || itemDest === 'navidrome' || isBookDest(itemDest)) {
             // Audio (or an audio library) for one playlist item: run it as a
             // normal job against the item's own URL — the batch pipeline is
             // video-only.
@@ -3261,8 +3274,8 @@
       // Merge server jobs + batch rows into one time-sorted list.
       function queueEntries() {
         // Same narrowing as the history: a mode only shows its own jobs.
-        const wantDest = mode === 'elite' ? 'elite' : mode === 'music' ? 'navidrome' : mode === 'audiobooks' ? 'audiobooks' : null;
-        const jobs = [...jobMap.values()].filter((j) => !wantDest || j.dest === wantDest).map((j) => ({
+        const wantDest = mode === 'elite' ? 'elite' : mode === 'music' ? 'navidrome' : mode === 'audiobooks' ? 'books' : null;
+        const jobs = [...jobMap.values()].filter((j) => !wantDest || j.dest === wantDest || (wantDest === 'books' && isBookDest(j.dest))).map((j) => ({
           id: j.id, title: j.audienceHidden ? '18+ or unclassified item' : j.title || j.filename || 'download', thumbnail: j.thumbnail,
           status: j.status, percent: j.percent, phase: j.phase, speed: j.speed, eta: j.eta,
           message: j.message, error: j.error, duration: j.duration, at: j.at, _t: j.createdAt || 0,
@@ -3563,7 +3576,7 @@
 
       function itemKind(it) {
         const f = (it.filename || '').toLowerCase();
-        if (/\.(mp3|m4a|m4b|opus|ogg|aac|flac)$/.test(f) || /^(audio|navidrome|audiobooks)\//.test(it.channel || '')) return 'audio';
+        if (/\.(mp3|m4a|m4b|opus|ogg|aac|flac)$/.test(f) || /^(audio|navidrome|audiobooks|audio-stories|audio-other)\//.test(it.channel || '')) return 'audio';
         if (/\.(jpg|jpeg|png|webp|gif)$/.test(f) || /photos$/.test(it.channel || '')) return 'image';
         return 'video';
       }
@@ -4080,7 +4093,7 @@
         }
       }
 
-      const RULE_DEST_NAMES = { '': 'Elite shorts', server: 'Server library', navidrome: 'Navidrome', audiobooks: 'Audiobooks' };
+      const RULE_DEST_NAMES = { '': 'Elite shorts', server: 'Server library', navidrome: 'Navidrome', audiobooks: 'Audiobooks', stories: 'Audio stories', audio: 'Other audio' };
       function ruleSummary(r) {
         const m = r.match || {}, a = r.apply || {};
         const when = [
@@ -4136,7 +4149,7 @@
           '<h4>Then</h4>' +
           '<div class="rgrid">' +
           '<div class="field"><label>Save to</label><select id="ruDest">' +
-            ruleOpt('-', "Don't change", dest) + (config.elite ? ruleOpt('', 'Shorts libraries', dest) : '') + ruleOpt('server', 'Server library', dest) + ruleOpt('navidrome', 'Navidrome (music)', dest) + ruleOpt('audiobooks', 'Audiobooks / stories', dest) +
+            ruleOpt('-', "Don't change", dest) + (config.elite ? ruleOpt('', 'Shorts libraries', dest) : '') + ruleOpt('server', 'Server library', dest) + ruleOpt('navidrome', 'Navidrome (music)', dest) + ruleOpt('audiobooks', 'Audiobooks', dest) + ruleOpt('stories', 'Audio stories', dest) + ruleOpt('audio', 'Other audio', dest) +
           '</select></div>' +
           '<div class="field"><label>Channel</label><select id="ruChannel">' +
             ruleOpt('-', "Don't change", channel) + config.channels.map((c) => ruleOpt(c, c === '18plus' ? '18+' : c, channel)).join('') +

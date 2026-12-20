@@ -62,6 +62,16 @@ const TARGETS = {
     audience: 'general',
     label: 'Audiobook library',
     legacy: { dest: 'audiobooks' },
+  },
+  'library.stories': {
+    audience: 'general',
+    label: 'Audio story library',
+    legacy: { dest: 'stories' },
+  },
+  'library.audio': {
+    audience: 'general',
+    label: 'Other audio library',
+    legacy: { dest: 'audio' },
   },  // A social app's drop folder (contract v1): videos only, filed as posts by
   // auto-created creator profiles. Opt-in via PLATFORM_IMPORT_ROOT.
   'platform.inbox': {
@@ -83,6 +93,8 @@ function targetForLegacy({ dest, channel, folder }) {
   }
   if (dest === 'navidrome') return 'library.music';
   if (dest === 'audiobooks') return 'library.audiobooks';
+  if (dest === 'stories') return 'library.stories';
+  if (dest === 'audio') return 'library.audio';
   const f = String(folder || '')
     .replace(/[^a-zA-Z0-9 _-]+/g, '')
     .replace(/^[ ._-]+|[ ._-]+$/g, '')

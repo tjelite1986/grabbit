@@ -311,7 +311,7 @@ test('job start: parameter validation and response shape', async (t) => {
     for (const extra of [{ dest: 'elite', split: '1' }, { dest: 'elite', sections: '0:10-0:20' }]) {
       const r = await s.call(`/api/jobs/start?${startQuery(extra)}`);
       assert.equal(r.status, 400, JSON.stringify(extra));
-      assert.deepEqual(r.body, { ok: false, error: 'Cutting/splitting is only supported for the server and audiobook libraries.' });
+      assert.deepEqual(r.body, { ok: false, error: 'Cutting/splitting is only supported for the server, audiobook, audio story and audio libraries.' });
     }
     const bad = await s.call(`/api/jobs/start?${startQuery({ sections: 'nonsense' })}`);
     assert.equal(bad.status, 400);

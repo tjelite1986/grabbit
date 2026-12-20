@@ -494,11 +494,15 @@
     if (ch.includes('main')) out.push({ value: 'main', label: 'Tikshortis (shorts)', q: { dest: 'elite', channel: 'main' }, shorts: true });
     out.push({ value: 'navidrome', label: 'Music library (audio)', q: { dest: 'navidrome' } });
     out.push({ value: 'audiobooks', label: 'Audiobooks (audio)', q: { dest: 'audiobooks' } });
+    out.push({ value: 'stories', label: 'Audio stories (audio)', q: { dest: 'stories' } });
+    out.push({ value: 'audio', label: 'Other audio (audio)', q: { dest: 'audio' } });
     // Adshortis is its own destination, listed apart from every general one
     // and only when the server reports it configured and separate.
     if (ch.includes('18plus')) out.push({ value: '18plus', label: 'Adshortis (18+ shorts)', q: { dest: 'elite', channel: '18plus' }, shorts: true, adult: true });
     return out;
   }
+  // Destinations that save extracted audio only (music, books, stories, other).
+  const AUDIO_DESTS = ['navidrome', 'audiobooks', 'stories', 'audio'];
   const DEST_KEY = 'grabbit.hub.dest';
   // The owner's "Classify as" choice on the Add form, kept between visits so a
   // run of downloads does not need a trip to Review for each one.
@@ -546,7 +550,7 @@
       adultLabel.hidden = !(d && d.adult);
       adultBox.checked = false;
       // Audio libraries and the 18+ app have no General/18+ choice to make.
-      classify.hidden = !d || !!d.adult || ['navidrome', 'audiobooks'].includes(d.value);
+      classify.hidden = !d || !!d.adult || AUDIO_DESTS.includes(d.value);
     };
     select.addEventListener('change', () => {
       const d = dests.find((x) => x.value === select.value);
@@ -787,7 +791,7 @@
       const d = ctl && (ctl.dests.find((x) => x.value === ctl.select.value) || ctl.dests[0]);
       destHint.textContent = !d ? ''
         : d.value === 'navidrome' ? `Audio as Opus to ${d.label}`
-        : d.value === 'audiobooks' ? `Audio as M4A to ${d.label}`
+        : AUDIO_DESTS.includes(d.value) ? `Audio as M4A to ${d.label}`
         : `Video as MP4 (images as they are) to ${d.label}`;
     };
     if (grabCtl) grabCtl.select.addEventListener('change', paintHint);
@@ -857,7 +861,7 @@
         : ctl.dests.find((x) => x.value === ctl.select.value) || ctl.dests[0];
       if (!d) return toast('The music library is not available on this server');
       if (d.adult && !ctl.adultBox.checked) return toast('Tick "This link is 18+ content" under the form first');
-      const audio = d.value === 'navidrome' || d.value === 'audiobooks';
+      const audio = AUDIO_DESTS.includes(d.value);
       const picked = [...b.picked].sort((x, y) => x - y);
       const idx = picked.filter((i) => !(audio && b.items[i].mediaType === 'image'));
       const skipped = picked.length - idx.length;
