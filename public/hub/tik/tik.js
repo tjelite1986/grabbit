@@ -1211,6 +1211,11 @@
           extra: h('div', { class: 'tik-row-btns' },
             h('a', { class: 'btn small ghost', href: link(`person/${enc(p.handle || handleOf(p.name))}`) }, 'All handles of this person'),
             isAdmin() ? h('a', { class: 'btn small ghost', href: link(`profile/${id}/candidates`) }, 'Source videos') : null),
+          tabs: {
+            videos: { label: 'Clips', count: Number.isFinite(p.clip_count) ? p.clip_count : null },
+            photos: { available: false, reason: 'TikShortis profiles hold clips only.' },
+            accounts: true, info: true,
+          },
           accountsOpts: {
             note: 'External links are claims recorded on this TikShortis profile, shown as links only; they do not merge media from other apps.',
             extra: linksRow(id, d.links || []),

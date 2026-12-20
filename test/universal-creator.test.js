@@ -71,3 +71,32 @@ test('U2: entry context is preserved (routes, back, filters, players)', () => {
   assert.match(ads, /CR\.followCreatorRedirects\(startId/);
   assert.match(ads, /q\.set\('creator', String\(finalId\)\)/);
 });
+
+test('U3: header model labels stats, handle, source; never invents follow', () => {
+  const social = CR.universalHeaderModel(
+    CR.fromSocialCreator({ handle: 'anna', display_name: 'Anna Example', bio: 'Synthetic bio', post_count: 3, follower_count: 9, following: true }),
+    { accounts: true });
+  assert.equal(social.handleLine, '@anna');
+  assert.equal(social.sourceLabel, 'Social & Photos');
+  assert.equal(social.description, 'Synthetic bio');
+  assert.deepEqual(social.stats.map((x) => x.label),
+    ['Posts in Social & Photos', 'Followers in Social & Photos']);
+  assert.equal(social.following, true);
+  // No follow state reported -> null, and no stats are invented or summed.
+  const studio = CR.universalHeaderModel(CR.fromAdflixStudio({ name: 'Studio Example', films: 4, related: [] }));
+  assert.equal(studio.following, null);
+  assert.deepEqual(studio.stats, [{ value: 4, label: 'Films in Adflix', title: 'Films in the Adflix library on this server, not downloads' }]);
+  const bare = CR.universalHeaderModel(CR.fromTikCreator({ name: 'bert' }), { stats: [{ value: NaN, label: 'x' }, { value: -1, label: 'y' }] });
+  assert.deepEqual(bare.stats, []);
+  assert.equal(bare.handleLine, null); // name already is the handle
+  // Unclassified stays unclassified in the header model.
+  assert.equal(CR.universalHeaderModel(CR.fromSocialCreator({ handle: 'x', limited: true })).audience, 'unknown');
+});
+
+test('U3: follow controls only where the source supports them', () => {
+  assert.match(read('public/hub/social/social.js'), /followNode: follow,/);
+  assert.match(read('public/hub/ads/ads.js'), /followNode: followBtn,/);
+  // TikShortis/Adflix/Hub pass no followNode: no fake follow button.
+  assert.doesNotMatch(read('public/hub/tik/tik.js'), /followNode/);
+  assert.doesNotMatch(read('public/hub/hub.js'), /followNode/);
+});

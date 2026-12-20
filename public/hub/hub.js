@@ -4831,6 +4831,7 @@
       vm: CR.fromHubProfile(p),
       num,
       showAccounts: true,
+      sources: (p.sites || []).map((site) => ({ label: site })),
       avatarImgSrc: src,
       onAvatarError: dropBrokenImg,
       stats: [

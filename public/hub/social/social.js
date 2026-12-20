@@ -1818,10 +1818,11 @@
           // A limited creator shows no counts (as before); otherwise the
           // labelled Social & Photos counts, never a mentioned-in number.
           stats: c.limited ? [] : vm.counts.map((x) => ({ value: x.value, label: x.label.replace(' in Social & Photos', '').toLowerCase() + ' in Social & Photos' })),
+          followNode: follow,
           extra: h('div', null,
             c.limited ? h('p', { class: 'muted small sg-limited' }, 'Known only from mentions in other posts. Not classified yet.') : null,
-            h('div', { class: 'sg-inline' }, follow,
-              lane === 'review' && canClassify() ? classifyCreatorButtons([c.handle], () => { location.hash = link('review'); }) : null)),
+            lane === 'review' && canClassify() ? classifyCreatorButtons([c.handle], () => { location.hash = link('review'); }) : null),
+          tabs: { all: { count: c.limited ? null : posts }, accounts: true, info: true },
           panels: { all: body },
           accountsOpts: { note: 'No verified cross-app link is recorded for Social & Photos creators, so no media from other apps is combined here. Mentions prove only a mention.' },
           infoOpts: { note: lane === 'review' ? 'Review lane: unclassified only, labelled as such.' : 'General lane only.' },

@@ -444,24 +444,67 @@
       counts ? el('small', { class: 'muted' }, counts) : null);
   }
 
+  // 3.1.1 U3: one header model for every entry. Pure: display name,
+  // @handle line (only when it adds information), source label,
+  // description, labelled stats (finite values only, never summed or
+  // invented) and linked accounts. Follow exists only where the caller
+  // passes a follow control; a source without follow reports
+  // following: null and gets no button and no fake state.
+  const SOURCE_LABELS = {
+    'hub-profile': 'Manage Profiles',
+    tikshortis: 'TikShortis',
+    social: 'Social & Photos',
+    adshortis: 'Adshortis',
+    'adflix-studio': 'Adflix studio',
+    'adflix-performer': 'Adflix performer',
+  };
+  function universalHeaderModel(vm, opts = {}) {
+    const v = vm || {};
+    const name = opts.nameText || v.name || '';
+    const handle = v.handle ? `@${v.handle}` : null;
+    const handleLine = opts.subline || (handle && handle.slice(1) !== String(name).toLowerCase().replace(/^@/, '') ? handle : null);
+    const stats = (opts.stats || v.counts || [])
+      .filter((x) => x && Number.isFinite(x.value) && x.value >= 0 && x.label)
+      .map((x) => ({ value: x.value, label: x.label, title: x.title || null }));
+    return {
+      name,
+      handleLine,
+      sourceLabel: opts.sourceLabel || SOURCE_LABELS[v.source] || null,
+      description: opts.description !== undefined ? opts.description : (v.note || null),
+      stats,
+      accounts: opts.accounts && v.accounts ? v.accounts : [],
+      sources: Array.isArray(opts.sources) ? opts.sources.filter((x) => x && x.label) : [],
+      following: typeof v.following === 'boolean' ? v.following : null,
+      audience: normaliseAudience(v.status),
+    };
+  }
+
   // Creator page header, matching the Hub profile header: avatar disc with
   // an optional picture laid over it, name + audience badge, labelled
   // stats, linked account chips, note. Stats are caller-computed because
   // only the caller knows which audience view the media came from.
   function creatorHeader(vm, opts = {}) {
     const num = opts.num || ((n) => String(Number(n) || 0));
-    const stat = (s) => el('div', { class: 'pf-stat' }, el('b', null, num(s.value)), el('span', null, s.label));
-    return el('div', { class: 'pf-head' },
+    const model = universalHeaderModel(vm, opts);
+    const stat = (s) => el('div', { class: 'pf-stat', title: s.title }, el('b', null, num(s.value)), el('span', null, s.label));
+    return el('div', { class: 'pf-head u-head' },
       el('div', { class: 'pf-avatar', 'data-media-bg': '1' },
         avatarDisc(vm, { big: true }),
         opts.avatarImgSrc ? el('img', { src: opts.avatarImgSrc, alt: '', 'data-media-bg': '1', onerror: opts.onAvatarError || null, onload: opts.onAvatarLoad || null }) : null),
       el('div', { class: 'pf-main' },
-        el('h1', null, opts.nameText || vm.name, ' ', audienceBadge(vm.status)),
-        opts.subline ? el('p', { class: 'muted pf-sub' }, opts.subline) : null,
-        (opts.stats || []).length ? el('div', { class: 'pf-stats' }, (opts.stats || []).map(stat)) : null,
-        opts.accounts && vm.accounts.length ? el('div', { class: 'pf-accounts' }, accountChips(vm, { link: true })) : null,
-        vm.note ? el('p', { class: 'pf-note' }, vm.note) : null,
-        opts.extra || null));
+        el('h1', null, model.name, ' ', audienceBadge(vm.status),
+          model.sourceLabel ? el('span', { class: 'chip u-source-chip' }, model.sourceLabel) : null),
+        model.handleLine ? el('p', { class: 'muted pf-sub' }, model.handleLine) : null,
+        model.stats.length ? el('div', { class: 'pf-stats' }, model.stats.map(stat)) : null,
+        model.accounts.length ? el('div', { class: 'pf-accounts' }, accountChips(vm, { link: true })) : null,
+        model.sources.length ? el('div', { class: 'pf-accounts u-sources' },
+          model.sources.map((x) => (x.href
+            ? el('a', { class: 'chip', href: x.href }, x.label)
+            : el('span', { class: 'chip' }, x.label)))) : null,
+        model.description ? el('p', { class: 'pf-note u-description' }, model.description) : null,
+        opts.followNode || opts.extra
+          ? el('div', { class: 'u-head-actions' }, opts.followNode || null, opts.extra || null)
+          : null));
   }
 
   // Media grid shell. Tile rendering stays with the caller so player
@@ -592,7 +635,12 @@
       if (vm) rootEl.setAttribute('data-u-audience', normaliseAudience(vm.status));
       headSlot.replaceChildren(...[
         current.back || null,
-        current.cover || null,
+        current.cover || (current.coverSrc
+          ? el('div', { class: 'u-cover', 'data-media-bg': '1' }, el('img', {
+            alt: '', src: current.coverSrc, 'data-media-bg': '1',
+            onerror: (e) => e.currentTarget.parentElement.remove(),
+          }))
+          : null),
         vm
           ? creatorHeader(vm, {
             num: current.num,
@@ -600,6 +648,9 @@
             subline: current.subline,
             stats: current.stats,
             accounts: current.showAccounts,
+            sources: current.sources,
+            description: current.description,
+            followNode: current.followNode,
             avatarImgSrc: current.avatarImgSrc,
             onAvatarError: current.onAvatarError,
             onAvatarLoad: current.onAvatarLoad,
@@ -944,6 +995,8 @@
     universalTabModel,
     universalAccountsPanel,
     universalInfoPanel,
+    universalHeaderModel,
+    SOURCE_LABELS,
     UNIVERSAL_TABS,
     mediaGrid,
     fillMediaGrid,

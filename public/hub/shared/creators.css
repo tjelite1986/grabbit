@@ -69,3 +69,12 @@
 .u-info-counts { margin: 8px 0; padding-left: 18px; }
 .u-description { overflow-wrap: anywhere; white-space: pre-wrap; }
 @media (max-width: 600px) { .u-tab { padding: 10px 9px; } }
+/* U3 unified header: cover banner, source chip, actions row. */
+.u-cover { border-radius: var(--radius, 12px); overflow: hidden; margin-bottom: 12px; aspect-ratio: 21 / 6; background: var(--panel-2, #1d1836); }
+.u-cover img, .ads-creator-cover img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.u-source-chip { vertical-align: middle; margin-left: 6px; }
+.u-head .pf-main { min-width: 0; flex: 1; }
+.u-head h1 { overflow-wrap: anywhere; }
+.u-head .pf-stats { flex-wrap: wrap; }
+.u-head-actions { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin-top: 8px; }
+@media (max-width: 600px) { .u-cover { aspect-ratio: 16 / 7; } }

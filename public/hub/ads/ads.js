@@ -1621,10 +1621,8 @@
       function paintHead(personDetail, personError) {
         const links = CR.httpsCreatorLinks(detail.links);
         followBtn = h('button', { type: 'button', class: 'btn ads-follow-btn', disabled: followPending, onclick: toggleFollow });
-        const extra = h('div', { class: 'ads-creator-actions' },
-          followBtn,
-          vm.person ? h('a', { class: 'btn ghost', href: link(`person/${vm.person.id}`) },
-            `Person: ${vm.person.name || 'linked person'}`) : null);
+        const extra = vm.person ? h('a', { class: 'btn ghost', href: link(`person/${vm.person.id}`) },
+          `Person: ${vm.person.name || 'linked person'}`) : null;
         const infoExtra = [
           vm.aliases.length
             ? h('div', { class: 'ads-creator-aliases' },
@@ -1665,8 +1663,14 @@
           avatarImgSrc: vm.avatarUrl,
           onAvatarLoad: (e) => { if (e.currentTarget.naturalWidth <= 1) e.currentTarget.remove(); },
           onAvatarError: (e) => e.currentTarget.remove(),
-          stats: vm.counts.map((c) => ({ value: c.value, label: c.label.toLowerCase() })),
+          stats: vm.counts.map((c) => ({ value: c.value, label: c.label.toLowerCase(), title: c.title })),
+          followNode: followBtn,
           extra,
+          tabs: {
+            videos: { label: 'Clips', count: vm.counts.length ? vm.counts[0].value : null },
+            photos: { available: false, reason: 'Adshortis creators hold clips only.' },
+            accounts: true, info: true,
+          },
           panels: {
             videos: [clipsNote, grid, pager],
             accounts: h('div', null,
