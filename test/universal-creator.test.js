@@ -1,0 +1,73 @@
+'use strict';
+// Grabbit 3.1.1 Universal Creator Experience: shared profile component
+// contract (U2), header/tab rules (U3), media grid helpers (U4) and
+// verified-link combining (U5). Pure helpers run directly; DOM adoption is
+// pinned statically per entry, as in the earlier creator suites. Synthetic
+// fixtures only.
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+
+const CR = require('../public/hub/shared/creators');
+const read = (f) => fs.readFileSync(path.join(__dirname, '..', f), 'utf8');
+
+test('U2: universal tab model shows declared tabs only, unavailable with reason', () => {
+  const m = CR.universalTabModel({
+    videos: { label: 'Clips', count: 12 },
+    photos: { available: false, reason: 'clips only.' },
+    accounts: true,
+    info: true,
+  }, 'photos');
+  assert.deepEqual(m.tabs.map((t) => t.key), ['photos', 'videos', 'accounts', 'info']);
+  assert.equal(m.tabs[0].available, false);
+  assert.equal(m.tabs[0].reason, 'clips only.');
+  assert.equal(m.tabs[1].label, 'Clips');
+  assert.equal(m.tabs[1].count, 12);
+  // An unavailable or undeclared active tab falls to the first usable tab.
+  assert.equal(m.active, 'videos');
+  assert.equal(CR.universalTabModel({ all: true }, 'videos').active, 'all');
+  assert.equal(CR.universalTabModel({}, 'all').active, null);
+  assert.deepEqual(CR.universalTabModel({ info: false }).tabs,
+    [{ key: 'info', label: 'Info', available: false, reason: null, count: null }]);
+});
+
+test('U2: every creator entry renders through universalProfile', () => {
+  const hub = read('public/hub/hub.js');
+  const tik = read('public/hub/tik/tik.js');
+  const social = read('public/hub/social/social.js');
+  const ads = read('public/hub/ads/ads.js');
+  // Manage Profile detail + Adflix studio/performer live in hub.js.
+  assert.ok((hub.match(/CR\.universalProfile\(/g) || []).length >= 2, 'hub: profile + adflix');
+  // TikShortis profile + person.
+  assert.ok((tik.match(/CR\.universalProfile\(/g) || []).length >= 2, 'tik: profile + person');
+  // Social creator.
+  assert.ok((social.match(/CR\.universalProfile\(/g) || []).length >= 1, 'social creator');
+  // Adshortis creator + person.
+  assert.ok((ads.match(/CR\.universalProfile\(/g) || []).length >= 2, 'ads: creator + person');
+  // No entry keeps its own creatorHeader copy; the header lives in shared.
+  for (const [name, src] of [['hub', hub], ['tik', tik], ['social', social], ['ads', ads]]) {
+    assert.doesNotMatch(src, /CR\.creatorHeader\(/, `${name} must not bypass the universal component`);
+  }
+  const shared = read('public/hub/shared/creators.js');
+  assert.match(shared, /function universalProfile\(/);
+  assert.match(shared, /creatorHeader\(vm, \{/);
+  // Isolation: the shared file names no module API and fetches nothing.
+  assert.doesNotMatch(shared, /\/api\/(tik|egram|ads|hub)\b/);
+  assert.doesNotMatch(shared, /\bfetch\(/);
+});
+
+test('U2: entry context is preserved (routes, back, filters, players)', () => {
+  const hub = read('public/hub/hub.js');
+  const tik = read('public/hub/tik/tik.js');
+  const social = read('public/hub/social/social.js');
+  const ads = read('public/hub/ads/ads.js');
+  assert.match(hub, /'← All profiles'/);
+  assert.match(hub, /tileQuery\.set\('studio', name\)/);
+  assert.match(tik, /All handles of this person/);
+  assert.match(tik, /lengthControls\(r\)/);
+  assert.match(social, /\['all', 'All'\], \['posts', `Published/);
+  assert.match(social, /lane === 'review'/);
+  assert.match(ads, /CR\.followCreatorRedirects\(startId/);
+  assert.match(ads, /q\.set\('creator', String\(finalId\)\)/);
+});

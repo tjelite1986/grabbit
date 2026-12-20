@@ -475,6 +475,178 @@
     return fillMediaGrid(el('div', { class: 'pf-grid' }), items, tileFn, emptyNode);
   }
 
+
+  // --- 3.1.1 Universal Creator Experience (U2) ----------------------------
+  // One profile component for every creator entry: Manage Profile detail,
+  // TikShortis profile/person, Social creator, Adshortis creator/person and
+  // Adflix studio/performer. Other entries (directories, players, search,
+  // Media, Library, Review) keep routing into these pages unchanged.
+  //
+  // The component is pure like the rest of this file: it fetches nothing,
+  // stores nothing and decides no audience. The caller passes an already
+  // audience-scoped view-model, capability flags for the universal tabs,
+  // its own media body/panels (tiles, player routing, neighbours and paging
+  // stay caller-owned) and its own actions (follow, classify, edit...).
+  // Entry context is preserved by construction: routes, back links and
+  // filters are the caller's, passed in as nodes/options, never rewritten.
+  //
+  // Capability flags: opts.tabs = { all|photos|videos|accounts|info:
+  //   true | false | { available, reason, label, count } }.
+  // A tab the caller does not declare is not relevant to that entry and is
+  // not shown. A declared-but-unavailable tab is shown disabled with its
+  // honest reason (never a fake empty list). Panels: opts.panels[key] is a
+  // node (or array) shown when that tab is active; opts.body is the panel
+  // for the initially active media tab. Tab switching is internal unless
+  // opts.onTab(key) is given (route-driven entries keep their URLs).
+  const UNIVERSAL_TABS = [
+    ['all', 'All'], ['photos', 'Photos'], ['videos', 'Videos'],
+    ['accounts', 'Accounts'], ['info', 'Info'],
+  ];
+  function universalTabModel(tabs, active) {
+    const declared = tabs || {};
+    const model = [];
+    for (const [key, label] of UNIVERSAL_TABS) {
+      if (!(key in declared)) continue;
+      const spec = declared[key];
+      const available = spec === true || (spec && spec.available !== false && spec !== false);
+      model.push({
+        key,
+        label: (spec && spec.label) || label,
+        available: !!available && spec !== false,
+        reason: (spec && spec.reason) || null,
+        count: spec && Number.isFinite(spec.count) ? spec.count : null,
+      });
+    }
+    const usable = model.filter((t) => t.available);
+    const current = usable.some((t) => t.key === active)
+      ? active
+      : (usable.length ? usable[0].key : null);
+    return { tabs: model, active: current };
+  }
+
+  // Generic Accounts panel from the view-model: linked accounts are the
+  // caller's verified/claimed records exactly as labelled by opts; this
+  // builder invents no link and builds no cross-app navigation from a
+  // matching handle or identityKey.
+  function universalAccountsPanel(vm, opts = {}) {
+    const accounts = (vm && vm.accounts) || [];
+    const parts = [];
+    if (opts.note) parts.push(el('p', { class: 'muted small' }, opts.note));
+    if (accounts.length) {
+      parts.push(el('div', { class: 'u-accounts' }, accounts.map((a) => el('div', { class: 'u-account' },
+        a.url
+          ? el('a', { class: 'chip', href: a.url, target: '_blank', rel: 'noopener noreferrer' }, a.label)
+          : el('span', { class: 'chip' }, a.label),
+        a.source ? el('span', { class: 'muted small' }, a.source) : null))));
+    } else if (!opts.extra) {
+      parts.push(el('p', { class: 'empty' }, opts.emptyText || 'No linked accounts are recorded for this profile.'));
+    }
+    if (opts.extra) parts.push(opts.extra);
+    return el('div', { class: 'u-panel-body' }, parts);
+  }
+
+  // Generic Info panel: description, aliases and labelled counts exactly as
+  // the source reported them. Counts are never summed across sources.
+  function universalInfoPanel(vm, opts = {}) {
+    const num = opts.num || ((n) => String(Number(n) || 0));
+    const parts = [];
+    if (vm && vm.note) parts.push(el('p', { class: 'u-description' }, vm.note));
+    if (vm && vm.aliases && vm.aliases.length) {
+      parts.push(el('div', { class: 'u-info-row' },
+        el('span', { class: 'muted small' }, 'Also known as '), aliasChips(vm)));
+    }
+    if (vm && vm.counts && vm.counts.length) {
+      parts.push(el('ul', { class: 'u-info-counts' }, vm.counts.map((c) => el('li', null,
+        el('b', null, num(c.value)), ' ', c.label,
+        c.title ? el('span', { class: 'muted small' }, ` — ${c.title}`) : null))));
+    }
+    if (opts.note) parts.push(el('p', { class: 'muted small' }, opts.note));
+    if (opts.extra) parts.push(opts.extra);
+    if (!parts.length) parts.push(el('p', { class: 'empty' }, 'No further information is recorded for this profile.'));
+    return el('div', { class: 'u-panel-body' }, parts);
+  }
+
+  function universalProfile(opts = {}) {
+    let current = { ...opts };
+    const rootEl = el('section', {
+      class: `u-profile${opts.className ? ` ${opts.className}` : ''}`,
+      'data-u-profile': (opts.vm && opts.vm.source) || opts.source || '',
+      'data-u-audience': opts.vm ? normaliseAudience(opts.vm.status) : null,
+    });
+    const headSlot = el('div', { class: 'u-head-slot' });
+    const tabSlot = el('div', { class: 'u-tab-slot' });
+    const panelSlot = el('div', { class: 'u-panel-slot' });
+    rootEl.append(headSlot, tabSlot, panelSlot);
+    let activeTab = opts.activeTab || null;
+
+    function panelFor(key) {
+      const panels = current.panels || {};
+      if (key && panels[key]) return panels[key];
+      if (key === 'accounts' && current.vm) return universalAccountsPanel(current.vm, current.accountsOpts || {});
+      if (key === 'info' && current.vm) return universalInfoPanel(current.vm, { num: current.num, ...(current.infoOpts || {}) });
+      return current.body || null;
+    }
+    function paint() {
+      const vm = current.vm;
+      rootEl.setAttribute('data-u-profile', (vm && vm.source) || current.source || '');
+      if (vm) rootEl.setAttribute('data-u-audience', normaliseAudience(vm.status));
+      headSlot.replaceChildren(...[
+        current.back || null,
+        current.cover || null,
+        vm
+          ? creatorHeader(vm, {
+            num: current.num,
+            nameText: current.nameText,
+            subline: current.subline,
+            stats: current.stats,
+            accounts: current.showAccounts,
+            avatarImgSrc: current.avatarImgSrc,
+            onAvatarError: current.onAvatarError,
+            onAvatarLoad: current.onAvatarLoad,
+            extra: current.extra,
+          })
+          : (current.loading || el('p', { class: 'muted' }, 'Loading ...')),
+      ].filter(Boolean));
+      const model = universalTabModel(current.tabs, activeTab);
+      activeTab = model.active;
+      const unavailable = model.tabs.filter((t) => !t.available && t.reason);
+      tabSlot.replaceChildren(...[
+        model.tabs.length
+          ? el('div', { class: 'u-tabs', role: 'tablist', 'aria-label': 'Profile sections' },
+            model.tabs.map((t) => el('button', {
+              class: `u-tab${t.key === activeTab ? ' on' : ''}`,
+              type: 'button', role: 'tab',
+              'aria-selected': String(t.key === activeTab),
+              disabled: !t.available,
+              title: !t.available && t.reason ? t.reason : null,
+              onclick: () => {
+                if (!t.available) return;
+                if (current.onTab) current.onTab(t.key);
+                else { activeTab = t.key; paint(); }
+              },
+            }, t.count !== null && current.num ? `${t.label} (${current.num(t.count)})` : t.label)))
+          : null,
+        unavailable.length
+          ? el('p', { class: 'muted small u-tab-note' },
+            unavailable.map((t) => `${t.label}: ${t.reason}`).join(' '))
+          : null,
+      ].filter(Boolean));
+      const panel = panelFor(activeTab);
+      panelSlot.replaceChildren(...(Array.isArray(panel) ? panel : [panel]).filter(Boolean));
+    }
+    // Async entries create the shell with their media body first and fill
+    // the header when the profile arrives; body/panel nodes are preserved
+    // (moved, never rebuilt) so player/paging state survives the update.
+    rootEl.updateUniversal = (next = {}) => {
+      current = { ...current, ...next };
+      if (next.activeTab) activeTab = next.activeTab;
+      paint();
+      return rootEl;
+    };
+    paint();
+    return rootEl;
+  }
+
   // Merge bar assembly for a manual multi-select merge. The caller owns
   // selection state, the target select, the merge button and the confirm;
   // mixed-audience selections are refused here in text and by the caller
@@ -768,6 +940,11 @@
     creatorCard,
     creatorTileCard,
     creatorHeader,
+    universalProfile,
+    universalTabModel,
+    universalAccountsPanel,
+    universalInfoPanel,
+    UNIVERSAL_TABS,
     mediaGrid,
     fillMediaGrid,
     mergeBarParts,

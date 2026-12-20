@@ -28,7 +28,8 @@
 // v32: Adflix studio/performer view model (public/hub/adflix.js) for 3.1 P9.
 // v33: 3.1 integration R2 fixes (scoped creator rename, P6 skip note).
 // v34: 3.1.1 version labels stamped from version.js (hub shell + lead).
-const CACHE = 'grabbit-v34';
+// v35: 3.1.1 Universal Creator Experience profile component (U2-U6).
+const CACHE = 'grabbit-v35';
 const SHELL = [
   '/',
   '/share',

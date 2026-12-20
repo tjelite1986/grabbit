@@ -3369,10 +3369,13 @@
           title: 'Search Adflix films for this genre',
         }, `${genre.name} (${num(genre.films)})`)))
       : null;
+    const honesty = studio
+      ? 'Counted from the loaded film list; a studio is the folder its films sit under. No follow state exists for Adflix studios.'
+      : 'Counted from the loaded film list; a performer is a name in a film\'s cast list. No follow state exists for Adflix performers.';
     return [
       ...head,
-      CR.creatorHeader(vm, {
-        num,
+      CR.universalProfile({
+        vm, num,
         avatarImgSrc: vm.coverUrl,
         onAvatarError: dropBrokenImg,
         subline: [studio ? 'Studio in Adflix' : 'Performer in Adflix', span].filter(Boolean).join(' - '),
@@ -3381,22 +3384,31 @@
           ...(entry.related.length
             ? [{ value: entry.related.length, label: studio ? 'performers named' : 'studios in Adflix' }] : []),
         ],
-        extra: h('p', { class: 'muted small' }, studio
-          ? 'Counted from the loaded film list; a studio is the folder its films sit under. No follow state exists for Adflix studios.'
-          : 'Counted from the loaded film list; a performer is a name in a film\'s cast list. No follow state exists for Adflix performers.'),
+        extra: h('p', { class: 'muted small' }, honesty),
+        tabs: {
+          videos: { label: 'Films', count: page.totalFilms },
+          accounts: { available: false, reason: studio ? 'a studio is a library folder, not an account.' : 'a performer is a cast-list name, not an account.' },
+          info: true,
+        },
+        activeTab: 'videos',
+        panels: {
+          videos: [
+            h('div', { class: 'toolbar' },
+              h('form', {
+                class: 'adsf-search',
+                onsubmit: (e) => { e.preventDefault(); location.hash = pageHref({ q: search.value.trim(), sort }); },
+              }, search),
+              sortBtn('Newest', ''), sortBtn('Release', 'year'), sortBtn('A-Z', 'title'),
+              q ? h('a', { class: 'chip', href: pageHref({ sort }), title: 'Clear the search' }, `Search: ${q} x`) : null),
+            page.emptyKind
+              ? h('p', { class: 'empty' }, 'No films match this search.')
+              : [h('p', { class: 'muted small' }, `${num(page.films.length)} of ${num(page.totalFilms)} films`), grid, h('p', null, more)],
+          ],
+          info: h('div', { class: 'u-panel-body' }, relatedChips, genreChips,
+            h('p', { class: 'muted small' }, honesty,
+              ' Related names come from the same film metadata; they are navigation, not a verified identity link.')),
+        },
       }),
-      relatedChips,
-      genreChips,
-      h('div', { class: 'toolbar' },
-        h('form', {
-          class: 'adsf-search',
-          onsubmit: (e) => { e.preventDefault(); location.hash = pageHref({ q: search.value.trim(), sort }); },
-        }, search),
-        sortBtn('Newest', ''), sortBtn('Release', 'year'), sortBtn('A-Z', 'title'),
-        q ? h('a', { class: 'chip', href: pageHref({ sort }), title: 'Clear the search' }, `Search: ${q} x`) : null),
-      page.emptyKind
-        ? h('p', { class: 'empty' }, 'No films match this search.')
-        : [h('p', { class: 'muted small' }, `${num(page.films.length)} of ${num(page.totalFilms)} films`), grid, h('p', null, more)],
     ];
   }
 
@@ -4762,16 +4774,12 @@
       } catch (err) { toast(err.message); splitBtn.disabled = false; }
     } }, 'Split off');
 
-    return [
-      profileHeader(p),
-      classifyBar(p),
-      profileGallery(p),
-      h('p', { class: 'lead' },
-        `#${p.id} · ${num(p.files)} downloaded · ${libraryCount(p)} · ${p.sites.length ? p.sites.join(', ') : 'no files yet'}`,
-        p.lastAt ? ` · latest ${ago(p.lastAt)}` : '',
-        p.origin === 'registry' ? ' · created from file names' : p.origin === 'manual' ? ' · created by hand' : p.origin.startsWith('split:') ? ` · split from #${p.origin.slice(6)}` : '',
-        p.mergedFrom.length ? ` · merged from #${p.mergedFrom.join(', #')}` : ''),
-      h('div', { class: 'two' },
+    const lead = h('p', { class: 'lead' },
+      `#${p.id} · ${num(p.files)} downloaded · ${libraryCount(p)} · ${p.sites.length ? p.sites.join(', ') : 'no files yet'}`,
+      p.lastAt ? ` · latest ${ago(p.lastAt)}` : '',
+      p.origin === 'registry' ? ' · created from file names' : p.origin === 'manual' ? ' · created by hand' : p.origin.startsWith('split:') ? ` · split from #${p.origin.slice(6)}` : '',
+      p.mergedFrom.length ? ` · merged from #${p.mergedFrom.join(', #')}` : '');
+    const manage = h('div', { class: 'two' },
         form,
         card('Names in file names', 'profiles', null,
           p.aliases.length
@@ -4779,8 +4787,21 @@
             : h('p', { class: 'empty' }, 'None. Merge a profile in to give this one its files.'),
           accBoxes.length ? h('ul', { class: 'rows', style: 'margin-top:8px' }, accBoxes.map(({ a, box }) => h('li', null, h('label', { class: 'pick' }, box, accountLabel(a)), h('span', { class: 'v' }, a.source)))) : null,
           h('p', { class: 'empty' }, 'Tick names or accounts that belong to someone else and split them into a new profile. At least one must stay here.'),
-          h('div', { class: 'toolbar' }, splitName, splitBtn))),
-    ];
+          h('div', { class: 'toolbar' }, splitName, splitBtn)));
+    return [CR.universalProfile({
+      ...profileHeaderOpts(p),
+      extra: classifyBar(p),
+      tabs: { all: true, accounts: true, info: true },
+      activeTab: 'all',
+      panels: {
+        all: profileGallery(p),
+        accounts: h('div', null,
+          h('p', { class: 'muted small' }, 'Linked accounts are recorded on this profile by you or an importer; matching handle text elsewhere is not merged automatically.'),
+          manage),
+        info: h('div', { class: 'u-panel-body' }, lead,
+          h('p', { class: 'muted small' }, 'Media on this page comes from the library folders matched to this profile\'s names. Folder matching by name is labelled as such and is not a verified identity link to Adshortis or Adflix.')),
+      },
+    })];
   }
 
   // Instagram-style header: avatar (first picture of the profile laid over the
@@ -4801,23 +4822,24 @@
     return `${num(n)}${pm.capped ? '+' : ''} in the library`;
   }
 
-  function profileHeader(p) {
+  function profileHeaderOpts(p) {
     const mine = profileItems(p);
     const count = (k) => mine.filter((it) => it.kind === k).length;
     const first = mine.find((it) => it.kind === 'image' && thumbSrc(it.thumbnail)) || mine.find((it) => thumbSrc(it.thumbnail));
     const src = first ? thumbSrc(first.thumbnail) : null;
-    return CR.creatorHeader(CR.fromHubProfile(p), {
+    return {
+      vm: CR.fromHubProfile(p),
       num,
-      accounts: true,
+      showAccounts: true,
       avatarImgSrc: src,
       onAvatarError: dropBrokenImg,
       stats: [
-        { value: mine.length, label: 'posts' },
+        { value: mine.length, label: 'posts in this view' },
         { value: count('image'), label: 'photos' },
         { value: count('video'), label: 'videos' },
         { value: p.aliases.length, label: 'names' },
       ],
-    });
+    };
   }
 
   // Photos and Videos in separate tabs, as on a creator page. Tiles open the

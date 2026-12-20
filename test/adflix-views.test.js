@@ -159,7 +159,7 @@ test('hub wiring: gated 18+ page, tabs, directories, player untouched', () => {
   assert.match(hub, /CR\.fromAdflixStudio\(entry, \{ coverUrl: filmCoverUrl\(entry\) \}\)/);
   assert.match(hub, /CR\.fromAdflixPerformer\(entry, \{ coverUrl: filmCoverUrl\(entry\) \}\)/);
   assert.match(hub, /CR\.creatorTileCard\(vm, \{/);
-  assert.match(hub, /CR\.creatorHeader\(vm, \{/);
+  assert.match(hub, /CR\.universalProfile\(\{/);
   // Film tiles keep the films-page address so the existing player opens
   // over the same filtered list; the player itself is not reworked.
   assert.match(hub, /tileQuery\.set\('studio', name\)/);
@@ -191,7 +191,7 @@ test('shell: model loads before hub.js, service worker and revalidate carry it',
   const at = html.indexOf('<script src="/hub/adflix.js"></script>');
   assert.ok(at > 0 && at < html.indexOf('<script src="/hub/hub.js"></script>'));
   const sw = read('public/sw.js');
-  assert.match(sw, /const CACHE = 'grabbit-v34';/);
+  assert.match(sw, /const CACHE = 'grabbit-v35';/);
   assert.match(sw, /'\/hub\/adflix\.js',/);
   assert.match(read('server.js'), /'adflix\.js',/, 'the model file is revalidated like its neighbours');
 });

@@ -1769,7 +1769,11 @@
       const handle = String(r.sub[1] || '').toLowerCase();
       const lane = r.params.get('lane') === 'review' ? 'review' : null;
       if (!/^[a-z0-9._~-]{1,100}$/.test(handle)) return [pageHead('Creator'), empty('No such creator.')];
-      const head = h('div', null, h('p', { class: 'muted' }, 'Loading ...'));
+      const shell = CR.universalProfile({
+        source: 'social', num,
+        tabs: { all: true, accounts: true, info: true },
+        activeTab: 'all',
+      });
       // The tabs and the list wait for the profile: which tab opens first
       // depends on its counts, and a profile that does not open lists nothing.
       const body = h('div', { class: 'sg-creator-body' });
@@ -1806,8 +1810,8 @@
           } catch (e) { fail(e); } finally { follow.disabled = false; }
         });
         const vm = CR.fromSocialCreator(c, { lane, avatarUrl: avatarUrl(c.avatar, lane) });
-        fill(head, CR.creatorHeader(vm, {
-          num,
+        shell.updateUniversal({
+          vm,
           avatarImgSrc: vm.avatarUrl,
           onAvatarError: (e) => e.currentTarget.remove(),
           subline: `@${vm.handle}`,
@@ -1818,9 +1822,12 @@
             c.limited ? h('p', { class: 'muted small sg-limited' }, 'Known only from mentions in other posts. Not classified yet.') : null,
             h('div', { class: 'sg-inline' }, follow,
               lane === 'review' && canClassify() ? classifyCreatorButtons([c.handle], () => { location.hash = link('review'); }) : null)),
-        }));
-      }).catch((e) => { if (live(gen)) fill(head, empty(e.status === 404 ? 'This creator is not in Social & Photos.' : e.message)); });
-      return [lane === 'review' ? reviewBanner() : null, head, body];
+          panels: { all: body },
+          accountsOpts: { note: 'No verified cross-app link is recorded for Social & Photos creators, so no media from other apps is combined here. Mentions prove only a mention.' },
+          infoOpts: { note: lane === 'review' ? 'Review lane: unclassified only, labelled as such.' : 'General lane only.' },
+        });
+      }).catch((e) => { if (live(gen)) shell.updateUniversal({ loading: empty(e.status === 404 ? 'This creator is not in Social & Photos.' : e.message) }); });
+      return [lane === 'review' ? reviewBanner() : null, shell];
     }
 
     function viewPost(r) {

@@ -109,7 +109,7 @@ test('P5 directory, creator and person routes are built; held rows uncalled', ()
   assert.match(adsJs, /no server search or paging for this directory yet/);
   assert.match(adsJs, /call\('creators'\)/);
   // Creator page: shared header, follow endpoints, person, aliases, links.
-  assert.match(adsJs, /CR\.creatorHeader\(vm, \{/);
+  assert.match(adsJs, /CR\.universalProfile\(\{/);
   assert.match(adsJs, /call\(`creators\/\$\{finalId\}\/follow`, \{ method: plan\.method \}\)/);
   assert.match(adsJs, /call\(`persons\/\$\{vm\.person\.id\}`\)/);
   assert.match(adsJs, /CR\.aliasChips\(vm\)/);

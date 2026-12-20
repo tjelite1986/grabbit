@@ -54,3 +54,18 @@
   .creator-suggestion-pair { grid-template-columns: 1fr; }
   .creator-suggestion-arrow { transform: rotate(90deg); justify-self: start; padding: 0 0 0 4px; }
 }
+/* 3.1.1 Universal Creator Experience: one profile shell for every entry.
+   Header layout reuses .pf-head; tabs/panels are shared so Manage Profile,
+   TikShortis, Social, Adshortis and Adflix pages read as one component. */
+.u-profile { min-width: 0; }
+.u-tabs { display: flex; gap: 2px; flex-wrap: wrap; border-top: 1px solid var(--line, #2f2950); margin-top: 6px; }
+.u-tab { appearance: none; background: none; border: 0; border-top: 2px solid transparent; margin-top: -1px; padding: 10px 14px; color: var(--muted, #8f86b8); font: inherit; font-weight: 600; cursor: pointer; min-height: 44px; }
+.u-tab.on { color: inherit; border-top-color: currentColor; }
+.u-tab:disabled { opacity: .45; cursor: not-allowed; }
+.u-tab-note { margin: 4px 0 0; }
+.u-panel-slot { min-width: 0; padding-top: 10px; }
+.u-accounts { display: grid; gap: 8px; }
+.u-account { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.u-info-counts { margin: 8px 0; padding-left: 18px; }
+.u-description { overflow-wrap: anywhere; white-space: pre-wrap; }
+@media (max-width: 600px) { .u-tab { padding: 10px 9px; } }

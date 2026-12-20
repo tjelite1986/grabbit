@@ -153,7 +153,7 @@ test('hub Profiles renders through the shared components', () => {
   const hub = fs.readFileSync(path.join(__dirname, '..', 'public/hub/hub.js'), 'utf8');
   assert.match(hub, /const CR = window\.GrabbitShared\.creators;/);
   assert.match(hub, /CR\.creatorRow\(CR\.fromHubProfile\(p\)/);
-  assert.match(hub, /CR\.creatorHeader\(CR\.fromHubProfile\(p\)/);
+  assert.match(hub, /vm: CR\.fromHubProfile\(p\),/);
   assert.match(hub, /CR\.fillMediaGrid\(grid, items\.slice\(0, shown\), \(it\) => tile\(it, query\)/);
   assert.match(hub, /CR\.mergeBarParts\(/);
   // The pre-P1 copies are gone, not duplicated.
@@ -261,11 +261,11 @@ test('P4 surfaces render through the shared components; aliases column is gone',
   // TikShortis directory/profile/person and Social creators/review adopt.
   assert.match(tik, /CR\.fromTikCreator\(c,/);
   assert.match(tik, /CR\.creatorTileCard\(vm,/);
-  assert.match(tik, /CR\.creatorHeader\(vm,/);
+  assert.match(tik, /CR\.universalProfile\(\{/);
   assert.match(tik, /'Linked profiles'/);
   assert.match(social, /CR\.fromSocialCreator\(c,/);
   assert.match(social, /CR\.creatorCard\(vm,/);
-  assert.match(social, /CR\.creatorHeader\(vm,/);
+  assert.match(social, /CR\.universalProfile\(\{/);
   assert.match(social, /lane: 'review'/);
   // The shared file names no module API (isolation).
   assert.doesNotMatch(creators, /\/api\/(tik|egram|ads)\b/);

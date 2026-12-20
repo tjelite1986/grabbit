@@ -1177,14 +1177,30 @@
       const id = intOf(r.sub[1]);
       if (!id) return [pageHead('Profile'), empty('No such profile.')];
       if (r.sub[2] === 'candidates') return viewCandidates(r, id);
-      const head = h('div', null, h('p', { class: 'muted' }, 'Loading ...'));
       const lq = lengthQuery(r);
+      const clips = grid({
+        key: gridKey(r),
+        query: { profile: id, ...lq },
+        tileHref: (s) => link('watch', { profile: id, length: lq.length, focus: s.id }),
+        controls: lengthControls(r),
+        admin: true,
+      });
+      const shell = CR.universalProfile({
+        source: 'tikshortis', num,
+        tabs: {
+          videos: { label: 'Clips' },
+          photos: { available: false, reason: 'TikShortis profiles hold clips only.' },
+          accounts: true, info: true,
+        },
+        activeTab: 'videos',
+        panels: { videos: clips },
+      });
       call(`shorts/profiles/${id}`).then((d) => {
         if (!live(gen)) return;
         const p = d.profile;
         const vm = CR.fromTikCreator(p, { avatarUrl: p.avatar_key ? avatarOf(p.id, p.avatar_checked_at) : null });
-        fill(head, CR.creatorHeader(vm, {
-          num,
+        shell.updateUniversal({
+          vm,
           nameText: `@${p.name}`,
           avatarImgSrc: vm.avatarUrl,
           onAvatarError: (e) => e.currentTarget.remove(),
@@ -1192,22 +1208,19 @@
             { value: p.clip_count, label: 'clips in TikShortis' },
             { value: p.like_count, label: 'likes in TikShortis' },
           ],
-          extra: h('div', null,
-            linksRow(id, d.links || []),
-            h('div', { class: 'tik-row-btns' },
-              h('a', { class: 'btn small ghost', href: link(`person/${enc(p.handle || handleOf(p.name))}`) }, 'All handles of this person'),
-              isAdmin() ? h('a', { class: 'btn small ghost', href: link(`profile/${id}/candidates`) }, 'Source videos') : null)),
-        }));
+          extra: h('div', { class: 'tik-row-btns' },
+            h('a', { class: 'btn small ghost', href: link(`person/${enc(p.handle || handleOf(p.name))}`) }, 'All handles of this person'),
+            isAdmin() ? h('a', { class: 'btn small ghost', href: link(`profile/${id}/candidates`) }, 'Source videos') : null),
+          accountsOpts: {
+            note: 'External links are claims recorded on this TikShortis profile, shown as links only; they do not merge media from other apps.',
+            extra: linksRow(id, d.links || []),
+          },
+          infoOpts: { note: 'General channel only. No follow state is reported for TikShortis profiles here.' },
+        });
       }).catch((e) => {
-        if (live(gen)) fill(head, h('p', { class: 'err' }, e.status === 404 ? 'This profile is not in TikShortis.' : e.message));
+        if (live(gen)) shell.updateUniversal({ loading: h('p', { class: 'err' }, e.status === 404 ? 'This profile is not in TikShortis.' : e.message) });
       });
-      return [head, grid({
-        key: gridKey(r),
-        query: { profile: id, ...lq },
-        tileHref: (s) => link('watch', { profile: id, length: lq.length, focus: s.id }),
-        controls: lengthControls(r),
-        admin: true,
-      })];
+      return [shell];
     }
     function linksRow(pid, links) {
       const box = h('div', { class: 'tik-links' });
@@ -1301,12 +1314,30 @@
           : []));
       }).catch((e) => { if (live(gen)) fill(also, e.status === 404 ? h('p', { class: 'muted' }, 'Nobody uses this handle.') : h('p', { class: 'err' }, `Linked profiles unavailable: ${e.message}`)); });
       const lq = lengthQuery(r);
-      return [pageHead(`@${handle}`), also, grid({
-        key: gridKey(r),
-        query: { channel: 'main', handle, ...lq },
-        tileHref: (s) => link('watch', { handle, length: lq.length, focus: s.id }),
-        controls: lengthControls(r),
-        admin: true,
+      const vm = CR.fromTikCreator({ name: handle }, { href: link(`person/${enc(handle)}`) });
+      return [CR.universalProfile({
+        vm, num,
+        nameText: `@${handle}`,
+        subline: 'Person in TikShortis — linked handles share this clip list',
+        tabs: {
+          videos: { label: 'Clips' },
+          photos: { available: false, reason: 'TikShortis profiles hold clips only.' },
+          accounts: true, info: true,
+        },
+        activeTab: 'videos',
+        panels: {
+          videos: grid({
+            key: gridKey(r),
+            query: { channel: 'main', handle, ...lq },
+            tileHref: (s) => link('watch', { handle, length: lq.length, focus: s.id }),
+            controls: lengthControls(r),
+            admin: true,
+          }),
+          accounts: h('div', null,
+            h('p', { class: 'muted small' }, 'Handles TikShortis itself links under this person. Only these verified members are combined; similar names elsewhere are not.'),
+            also),
+        },
+        infoOpts: { note: 'General channel only. Member counts are not reported per handle here, so none are shown.' },
       })];
     }
 

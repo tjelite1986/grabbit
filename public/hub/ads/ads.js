@@ -1499,11 +1499,21 @@
       let pageNo = 1;
       let clipsError = null;
       let clipsLoading = false;
-      const headEl = h('div', { class: 'ads-creator-head' }, h('p', { class: 'muted' }, 'Loading creator ...'));
       const clipsNote = h('p', { class: 'muted small', role: 'status' });
       const grid = h('div', { class: 'ads-grid ads-creator-clips' });
       const pager = h('div', { class: 'ads-pager' });
       const address = (clip) => link(`creator/${finalId}`, { clip });
+      const shell = CR.universalProfile({
+        source: 'adshortis', className: 'ads-creator-head',
+        loading: h('p', { class: 'muted' }, 'Loading creator ...'),
+        tabs: {
+          videos: { label: 'Clips' },
+          photos: { available: false, reason: 'Adshortis creators hold clips only.' },
+          accounts: true, info: true,
+        },
+        activeTab: 'videos',
+        panels: { videos: [clipsNote, grid, pager] },
+      });
 
       const clipsQuery = (cursor, dir) => {
         const q = new URLSearchParams();
@@ -1611,19 +1621,21 @@
       function paintHead(personDetail, personError) {
         const links = CR.httpsCreatorLinks(detail.links);
         followBtn = h('button', { type: 'button', class: 'btn ads-follow-btn', disabled: followPending, onclick: toggleFollow });
-        const extra = [
-          h('div', { class: 'ads-creator-actions' },
-            followBtn,
-            vm.person ? h('a', { class: 'btn ghost', href: link(`person/${vm.person.id}`) },
-              `Person: ${vm.person.name || 'linked person'}`) : null),
+        const extra = h('div', { class: 'ads-creator-actions' },
+          followBtn,
+          vm.person ? h('a', { class: 'btn ghost', href: link(`person/${vm.person.id}`) },
+            `Person: ${vm.person.name || 'linked person'}`) : null);
+        const infoExtra = [
           vm.aliases.length
             ? h('div', { class: 'ads-creator-aliases' },
               h('span', { class: 'muted small' }, 'Also known as '), CR.aliasChips(vm))
             : null,
           links.length
-            ? h('div', { class: 'ads-creator-links' }, links.map((l) => h('a', {
-              class: 'chip', href: l.url, target: '_blank', rel: 'noopener noreferrer',
-            }, l.label)))
+            ? h('div', { class: 'ads-creator-links' },
+              h('span', { class: 'muted small' }, 'Links recorded upstream (claims, shown as links only): '),
+              links.map((l) => h('a', {
+                class: 'chip', href: l.url, target: '_blank', rel: 'noopener noreferrer',
+              }, l.label)))
             : null,
         ];
         const linked = [];
@@ -1648,17 +1660,28 @@
             onerror: (e) => e.currentTarget.parentElement.remove(),
           }))
           : null;
-        fill(headEl, cover, CR.creatorHeader(vm, {
+        shell.updateUniversal({
+          vm, cover,
           avatarImgSrc: vm.avatarUrl,
           onAvatarLoad: (e) => { if (e.currentTarget.naturalWidth <= 1) e.currentTarget.remove(); },
           onAvatarError: (e) => e.currentTarget.remove(),
+          stats: vm.counts.map((c) => ({ value: c.value, label: c.label.toLowerCase() })),
           extra,
-        }), linked);
+          panels: {
+            videos: [clipsNote, grid, pager],
+            accounts: h('div', null,
+              h('p', { class: 'muted small' }, vm.person
+                ? 'Profiles Adshortis itself links under this person. Only these verified members are combined; similar names elsewhere are not.'
+                : 'No linked person is recorded for this creator in Adshortis.'),
+              linked),
+          },
+          infoOpts: { extra: infoExtra, note: '18+ only. Counts are as Adshortis counts them, not Grabbit downloads.' },
+        });
         paintFollow();
       }
 
       async function load() {
-        fill(headEl, h('p', { class: 'muted' }, 'Loading creator ...'));
+        shell.updateUniversal({ vm: null, cover: null, loading: h('p', { class: 'muted' }, 'Loading creator ...') });
         try {
           const got = await CR.followCreatorRedirects(startId, (id) => call(`creators/${id}`));
           if (!live(gen)) return;
@@ -1678,13 +1701,13 @@
         } catch (e) {
           if (aborted(e) || !live(gen)) return;
           if (e && e.code === 'redirect-loop') {
-            fill(headEl, empty('This creator link loops between merged profiles and cannot be opened.',
-              h('a', { class: 'btn', href: link('profiles') }, 'All creators')));
+            shell.updateUniversal({ vm: null, loading: empty('This creator link loops between merged profiles and cannot be opened.',
+              h('a', { class: 'btn', href: link('profiles') }, 'All creators')) });
           } else if (e && e.status === 404) {
-            fill(headEl, empty('This creator does not exist.',
-              h('a', { class: 'btn', href: link('profiles') }, 'All creators')));
+            shell.updateUniversal({ vm: null, loading: empty('This creator does not exist.',
+              h('a', { class: 'btn', href: link('profiles') }, 'All creators')) });
           } else {
-            fill(headEl, retryBanner(`Creator unavailable: ${errorWords(e, false)}`, load));
+            shell.updateUniversal({ vm: null, loading: retryBanner(`Creator unavailable: ${errorWords(e, false)}`, load) });
           }
           fill(clipsNote);
           fill(grid);
@@ -1819,15 +1842,23 @@
       open.grid = { openClip: (id) => openPlayer(id, 'hash', null) };
 
       load();
-      return [headEl, h('h2', { class: 'ads-creator-sub' }, 'Clips'), clipsNote, grid, pager];
+      return [shell];
     }
 
     function viewPerson(pr) {
       const gen = generation;
       const id = pr.sub[1];
-      const bodyEl = h('div', { class: 'ads-person' }, h('p', { class: 'muted' }, 'Loading person ...'));
+      const shell = CR.universalProfile({
+        source: 'adshortis', className: 'ads-person',
+        loading: h('p', { class: 'muted' }, 'Loading person ...'),
+        tabs: {
+          videos: { label: 'Clips', available: false, reason: 'open a linked profile for its clips.' },
+          accounts: true, info: true,
+        },
+        activeTab: 'accounts',
+      });
       function load() {
-        fill(bodyEl, h('p', { class: 'muted' }, 'Loading person ...'));
+        shell.updateUniversal({ vm: null, loading: h('p', { class: 'muted' }, 'Loading person ...') });
         call(`persons/${id}`)
           .then((d) => {
             if (!live(gen)) return;
@@ -1839,31 +1870,36 @@
                   h('span', { class: 'muted small' }, 'Also known as '), CR.aliasChips(vm))
                 : null,
             ];
-            fill(bodyEl,
-              CR.creatorHeader(vm, {
-                stats: [{ value: profiles.length, label: 'Linked profiles' }],
-                extra,
-              }),
-              profiles.length
-                ? h('div', { class: 'creator-rows' }, profiles.map((p) => {
-                  const pvm = adsVm(p);
-                  if (!pvm.avatarUrl) pvm.avatarUrl = scopedAvatar(pvm.id);
-                  return CR.creatorCard(pvm, { avatarNode: avatarDisc(pvm.name, pvm.avatarUrl, 44) });
-                }))
-                : empty('No linked profiles.'));
+            shell.updateUniversal({
+              vm,
+              subline: 'Person in Adshortis',
+              stats: [{ value: profiles.length, label: 'linked profiles' }],
+              panels: {
+                accounts: h('div', null,
+                  h('p', { class: 'muted small' }, 'Profiles Adshortis itself links under this person. Only these verified members belong together; similar names elsewhere are not merged.'),
+                  profiles.length
+                    ? h('div', { class: 'creator-rows' }, profiles.map((p) => {
+                      const pvm = adsVm(p);
+                      if (!pvm.avatarUrl) pvm.avatarUrl = scopedAvatar(pvm.id);
+                      return CR.creatorCard(pvm, { avatarNode: avatarDisc(pvm.name, pvm.avatarUrl, 44) });
+                    }))
+                    : empty('No linked profiles.')),
+              },
+              infoOpts: { extra, note: '18+ only. No follow state or media list of its own is reported for a person.' },
+            });
           })
           .catch((e) => {
             if (aborted(e) || !live(gen)) return;
             if (e.status === 404) {
-              fill(bodyEl, empty('This person does not exist.',
-                h('a', { class: 'btn', href: link('profiles') }, 'All creators')));
+              shell.updateUniversal({ vm: null, loading: empty('This person does not exist.',
+                h('a', { class: 'btn', href: link('profiles') }, 'All creators')) });
             } else {
-              fill(bodyEl, retryBanner(`Person unavailable: ${errorWords(e, false)}`, load));
+              shell.updateUniversal({ vm: null, loading: retryBanner(`Person unavailable: ${errorWords(e, false)}`, load) });
             }
           });
       }
       load();
-      return [bodyEl];
+      return [shell];
     }
 
     // --- Views ---------------------------------------------------------------
