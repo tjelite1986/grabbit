@@ -21,7 +21,8 @@
 // v22: Dashboard Action Center view model (public/hub/dashboard.js) for 3.1 P2.
 // v23: Unified System page view model (public/hub/system.js) for 3.1 P3a.
 // v24: push notifications land in the Hub (3.1 P3b), not the classic view.
-const CACHE = 'grabbit-v24';
+// v25: advanced download sheet + remaining Classic functions (3.1 P3c).
+const CACHE = 'grabbit-v25';
 const SHELL = [
   '/',
   '/classic/',
@@ -29,6 +30,7 @@ const SHELL = [
   '/hub/hub.css',
   '/hub/dashboard.js',
   '/hub/system.js',
+  '/hub/download.js',
   '/hub/shared/links.js',
   '/hub/shared/icons.js',
   '/hub/shared/sheets.js',

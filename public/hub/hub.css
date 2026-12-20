@@ -608,3 +608,40 @@ body.tik-immersive .flix-viewer { inset: 0; z-index: 40; }
   .sys-field { flex: 1 1 100%; }
   .sys-grid { grid-template-columns: 1fr; }
 }
+
+/* P3c: advanced download sheet, history, site search, full health.
+   Same cards/rows as P3a/P3b; everything wraps at phone width. */
+.adv-sheet { margin-top: 12px; }
+.adv-body { margin-top: 12px; border-top: 1px solid var(--line); padding-top: 6px; }
+.adv-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 0 16px; }
+.adv-field { display: block; margin: 12px 0 0; font-size: 13px; min-width: 0; }
+.adv-field .field { width: 100%; box-sizing: border-box; margin-top: 6px; padding: 9px 12px; }
+.adv-label { color: var(--muted); font-weight: 600; }
+.adv-hint { display: block; color: var(--muted); font-size: 12px; margin-top: 4px; overflow-wrap: anywhere; }
+.adv-check { display: flex; align-items: center; gap: 8px; margin: 12px 0 0; font-size: 13.5px; color: var(--muted); cursor: pointer; }
+.adv-check input { width: 18px; height: 18px; accent-color: var(--accent); flex: none; }
+.adv-check .adv-hint { display: inline; margin: 0; }
+.adv-pair { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-top: 12px; }
+.adv-pair .field { flex: 1 1 200px; min-width: 0; padding: 9px 12px; }
+.adv-field .adv-pair { margin-top: 6px; }
+.adv-block { margin-top: 4px; }
+.adv-desc { margin: 12px 0 0; font-size: 13px; color: var(--muted); }
+.adv-desc pre { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 240px; overflow-y: auto; background: var(--bg); border: 1px solid var(--line); border-radius: 12px; padding: 10px 12px; }
+.adv-genres { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
+.adv-genre { cursor: pointer; }
+.adv-genre.on { border-color: var(--accent); color: var(--text); }
+.adv-rule { margin: 10px 0 0; }
+.site-search { display: flex; flex-wrap: wrap; gap: 10px; margin-bottom: 12px; }
+.site-search .field { flex: 1 1 260px; min-width: 0; padding: 10px 12px; }
+.hist-search { flex: 1 1 180px; min-width: 0; padding: 7px 12px; }
+.job.hist-row { grid-template-columns: 64px 1fr auto; }
+.job.hist-row .s { white-space: normal; overflow-wrap: anywhere; }
+.job.hist-row .acts { flex-wrap: wrap; justify-content: flex-end; }
+.chip.adult.aud { margin-left: 6px; }
+.health-group .rows { margin: 0; }
+button.btn.ghost.small.on { border-color: var(--accent); color: var(--text); font-weight: 700; }
+@media (max-width: 560px) {
+  .adv-grid { grid-template-columns: 1fr; }
+  .job.hist-row { grid-template-columns: 48px 1fr; }
+  .job.hist-row .acts { grid-column: 1 / -1; }
+}

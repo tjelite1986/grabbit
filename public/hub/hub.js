@@ -264,6 +264,39 @@
     }
   }
 
+  // --- Download to this device (P3c) ---------------------------------------
+  // A device-bound job's finished file auto-downloads in the tab that
+  // started it, exactly as Classic does: the delivery key the start
+  // response handed out is kept in session storage, delivered job ids in
+  // local storage (the same keys Classic uses, so the two interfaces never
+  // deliver the same job twice). A reduced (18+ or unclassified) job is
+  // only ever delivered to the tab holding its key.
+  const DELIVERED_KEY = 'grabbit.delivered.v1';
+  const DELIVER_KEYS = 'grabbit.deliverKeys.v1';
+  const deliveredJobs = new Set((() => {
+    try { return JSON.parse(localStorage.getItem(DELIVERED_KEY)) || []; } catch { return []; }
+  })());
+  const deliverKeys = new Map((() => {
+    try { return Object.entries(JSON.parse(sessionStorage.getItem(DELIVER_KEYS)) || {}); } catch { return []; }
+  })());
+  function rememberDeliverKey(d) {
+    if (!d || !d.jobId || typeof d.deliverKey !== 'string') return;
+    deliverKeys.set(d.jobId, d.deliverKey);
+    while (deliverKeys.size > 100) deliverKeys.delete(deliverKeys.keys().next().value);
+    try { sessionStorage.setItem(DELIVER_KEYS, JSON.stringify(Object.fromEntries(deliverKeys))); } catch { /* session-only then */ }
+  }
+  function maybeDeliverJob(j) {
+    if (!j || j.status !== 'done' || !j.device || !j.deliverable || deliveredJobs.has(j.id)) return;
+    const key = deliverKeys.get(j.id);
+    if (!key && j.audienceHidden) return;
+    deliveredJobs.add(j.id);
+    try { localStorage.setItem(DELIVERED_KEY, JSON.stringify([...deliveredJobs].slice(-200))); } catch { /* this tab still delivers */ }
+    const a = h('a', { href: `/api/jobs/${encodeURIComponent(j.id)}/file${key ? `?key=${encodeURIComponent(key)}` : ''}`, download: '' });
+    document.body.append(a);
+    a.click();
+    a.remove();
+  }
+
   // --- Live job stream -----------------------------------------------------
   let stream = null;
   let renderQueued = false;
@@ -300,6 +333,7 @@
       if (d.type !== 'job' || !d.job) return;
       const prev = state.jobs.get(d.job.id);
       state.jobs.set(d.job.id, d.job);
+      maybeDeliverJob(d.job);
       // A finished download changes the counts and the recent list.
       if (d.job.status === 'done' && prev && prev.status !== 'done') load(['summary', 'history', 'media', 'mediaAdult']).then(scheduleRender);
       scheduleRender();
@@ -326,6 +360,8 @@
   function setQueueAdult(on) {
     if (queueAdult === on) return;
     queueAdult = on;
+    // The full (18+ included) history list belongs to this view only.
+    if (!on) historyAdult = null;
     dropHubPictures();
     state.jobs = new Map();
     if (stream) {
@@ -356,6 +392,11 @@
   // before this file): tabs, old-page aliases, source decisions,
   // destinations, storage groups and tools. Pure shaping; loading here.
   const SYS = window.GrabbitSystem;
+  // P3c: advanced download sheet + remaining Classic functions view model
+  // (public/hub/download.js, loaded before this file): sheet fields and
+  // parameters, history rows, playlist rows, site-search rows, the full
+  // Classic health groups and the supported-sites list. Pure shaping.
+  const DL = window.GrabbitDownload;
   // Grouped Library / Manage / System (dashboard.js navSection). Every page
   // keeps its route id, label and href; the System group is the one System
   // page since P3a (Settings/Distribution/Conversion alias to its tabs).
@@ -562,6 +603,400 @@
     grabCache = { key, el: buildGrabForm(opts) };
     return grabCache.el;
   }
+  // --- Advanced download sheet (P3c) ---------------------------------------
+  // Classic's per-download options, in the Add form. The sheet starts
+  // collapsed and untouched: until the owner opens it, a submit sends
+  // exactly the parameters it sent before P3c. Opening it engages it -
+  // the fields start from the P3b download defaults (the same browser
+  // storage Classic reads) with Classic's per-download extras off, and
+  // from then on the sheet's parameters ride along (download.js
+  // sheetParams, Classic's buildQuery rules). The server re-validates
+  // every value; extra yt-dlp arguments go through its existing allowlist
+  // unchanged, and a refusal is shown with the sheet left as typed.
+  function buildAdvancedSheet(getDestValue, getInput) {
+    const sheet = DL.sheetDefaults(readDefaults());
+    let engaged = false;
+    let templates = null;
+    let foldersLoaded = false;
+    let genresLoaded = false;
+    let musicCandidates = [];
+    let prefilledFor = '';
+    let descText = '';
+
+    const fields = {};
+    const field = (key, label, control, hint) => {
+      const el = h('label', { class: 'adv-field' }, h('span', { class: 'adv-label' }, label), control,
+        hint ? h('span', { class: 'adv-hint' }, hint) : null);
+      fields[key] = el;
+      return el;
+    };
+    const text = (key, label, placeholder, hint) => {
+      const input = h('input', { class: 'field', type: 'text', autocomplete: 'off', placeholder: placeholder || null, 'aria-label': label });
+      input.value = sheet[key] || '';
+      input.addEventListener('input', () => { sheet[key] = input.value; });
+      sheet[key + 'Input'] = input;
+      return field(key, label, input, hint);
+    };
+    const select = (key, label, options, hint) => {
+      const sel = h('select', { class: 'field', 'aria-label': label },
+        options.map(([v, l]) => h('option', { value: v, selected: String(sheet[key]) === String(v) }, l)));
+      sel.addEventListener('change', () => { sheet[key] = sel.value; sync(); });
+      sheet[key + 'Input'] = sel;
+      return field(key, label, sel, hint);
+    };
+    const check = (key, label, hint) => {
+      const box = h('input', { type: 'checkbox', checked: !!sheet[key], 'aria-label': label });
+      box.addEventListener('change', () => { sheet[key] = box.checked; sync(); });
+      sheet[key + 'Input'] = box;
+      const el = h('label', { class: 'adv-check' }, box, h('span', null, label,
+        hint ? h('span', { class: 'adv-hint' }, ` - ${hint}`) : null));
+      fields[key] = el;
+      return el;
+    };
+    const setField = (key, value) => {
+      sheet[key] = value;
+      const input = sheet[key + 'Input'];
+      if (!input) return;
+      if (input.type === 'checkbox') input.checked = !!value;
+      else input.value = value == null ? '' : String(value);
+    };
+
+    const qualityOpts = [['', 'Best'], ['2160', '2160p (4K)'], ['1440', '1440p'], ['1080', '1080p'], ['720', '720p'], ['480', '480p'], ['360', '360p']];
+    const afmtOpts = DL.AUDIO_FORMATS.map((f) => [f, f === 'best' ? 'Best (source)' : f]);
+    const aqOpts = [['', 'Best'], ['320', '320k'], ['256', '256k'], ['192', '192k'], ['160', '160k'], ['128', '128k'], ['96', '96k']];
+
+    // Arg templates: list/apply/save/delete on the existing endpoints.
+    // Applying one only fills the extra-args field; saving validates on
+    // the server against the same allowlist as a download.
+    const tplSelect = h('select', { class: 'field', 'aria-label': 'Extra argument templates' },
+      h('option', { value: '' }, 'Templates...'));
+    const paintTemplates = () => {
+      tplSelect.replaceChildren(h('option', { value: '' }, 'Templates...'),
+        ...(templates || []).map((t) => h('option', { value: t.id }, t.name)));
+    };
+    const loadTemplates = () => {
+      if (templates) return;
+      templates = [];
+      api('/api/templates').then((d) => { templates = d.templates || []; paintTemplates(); }).catch(() => { /* picker stays empty */ });
+    };
+    tplSelect.addEventListener('change', () => {
+      const t = (templates || []).find((x) => String(x.id) === tplSelect.value);
+      if (t) setField('xargs', t.args);
+    });
+    const tplSave = h('button', {
+      class: 'btn ghost small', type: 'button',
+      onclick: async () => {
+        const args = String(sheet.xargs || '').trim();
+        if (!args) return toast('Type the arguments first');
+        const name = prompt('Template name:');
+        if (!name || !name.trim()) return;
+        try {
+          const d = await post(`/api/templates/save?name=${encodeURIComponent(name.trim())}&args=${encodeURIComponent(args)}`);
+          templates = d.templates || [];
+          paintTemplates();
+          toast('Template saved');
+        } catch (err) { toast(err.message); }
+      },
+    }, 'Save template');
+    const tplDel = h('button', {
+      class: 'btn ghost small', type: 'button',
+      onclick: async () => {
+        if (!tplSelect.value) return toast('Pick a template to delete');
+        try {
+          const d = await post(`/api/templates/delete?id=${encodeURIComponent(tplSelect.value)}`);
+          templates = d.templates || [];
+          paintTemplates();
+          toast('Template deleted');
+        } catch (err) { toast(err.message); }
+      },
+    }, 'Delete template');
+
+    // Music metadata lookup (iTunes + Deezer + SoundCloud), Classic's
+    // picker: a candidate that matched both artist and title fills the
+    // empty fields; picking one overwrites.
+    const musicPick = h('select', { class: 'field', 'aria-label': 'Metadata lookup matches' },
+      h('option', { value: '' }, '...'));
+    const applyCandidate = (c, force) => {
+      const set = (key, v) => { if (v && (force || !String(sheet[key] || '').trim())) setField(key, v); };
+      set('musicTitle', c.title);
+      set('musicArtists', (c.artists || []).join(', '));
+      set('musicAlbum', c.album);
+      set('musicDate', c.date || '');
+      set('musicGenres', (c.genres || []).join(', '));
+    };
+    musicPick.addEventListener('change', () => {
+      const c = musicCandidates[Number(musicPick.value)];
+      if (c) applyCandidate(c, true);
+    });
+    const musicLookup = async () => {
+      const p = new URLSearchParams();
+      if (String(sheet.musicArtists || '').trim()) p.set('artist', sheet.musicArtists.trim());
+      if (String(sheet.musicTitle || '').trim()) p.set('title', sheet.musicTitle.trim());
+      if (![...p.keys()].length) return toast('Type a song title or artist first');
+      musicPick.replaceChildren(h('option', { value: '' }, 'Searching...'));
+      try {
+        const d = await api(`/api/music-meta?${p}`);
+        musicCandidates = d.candidates || [];
+        musicPick.replaceChildren(
+          h('option', { value: '' }, musicCandidates.length ? 'Pick a match...' : 'No matches'),
+          ...musicCandidates.map((c, i) => {
+            const mark = c.match === 'full' ? '✓ ' : c.match === 'close' ? '≈ ' : c.match === 'partial' ? '~ ' : '? ';
+            const year = c.date ? ` (${String(c.date).slice(0, 4)})` : '';
+            return h('option', { value: String(i) },
+              `${mark}${(c.artists || []).join(', ')} - ${c.title || ''}${c.album ? ` · ${c.album}` : ''}${year} [${c.source || ''}]`);
+          }));
+        if (d.best) applyCandidate(d.best, false);
+        if (!d.best && Array.isArray(d.tagGenres) && d.tagGenres.length && !String(sheet.musicGenres || '').trim()) {
+          setField('musicGenres', d.tagGenres.join(', '));
+        }
+      } catch (err) {
+        musicPick.replaceChildren(h('option', { value: '' }, 'Lookup failed'));
+        toast(err.message);
+      }
+    };
+
+    // Genre picker from the library vocabulary, Classic's chips.
+    const genreBox = h('div', { class: 'adv-genres', hidden: true });
+    let genreOpen = false;
+    const paintGenres = (vocab) => {
+      const chosen = String(sheet.musicGenres || '').toLowerCase();
+      genreBox.replaceChildren(...(vocab.length
+        ? vocab.map((g) => h('button', {
+          class: `chip adv-genre${chosen.includes(g.name.toLowerCase()) ? ' on' : ''}`, type: 'button',
+          onclick: () => {
+            const list = String(sheet.musicGenres || '').split(/[,;]/).map((x) => x.trim()).filter(Boolean);
+            const at = list.findIndex((x) => x.toLowerCase() === g.name.toLowerCase());
+            if (at >= 0) list.splice(at, 1); else list.push(g.name);
+            setField('musicGenres', list.join(', '));
+            paintGenres(vocab);
+          },
+        }, g.name, g.count ? h('span', { class: 'adv-hint' }, ` ${g.count}`) : null))
+        : [h('span', { class: 'adv-hint' }, 'No genres yet - the ones you type here show up in this list.')]));
+    };
+    const genreBtn = h('button', {
+      class: 'btn ghost small', type: 'button',
+      onclick: async () => {
+        genreOpen = !genreOpen;
+        genreBox.hidden = !genreOpen;
+        genreBtn.textContent = genreOpen ? 'Hide genre list' : 'Pick genres from list';
+        if (!genreOpen || genresLoaded) return;
+        genresLoaded = true;
+        genreBox.replaceChildren(h('span', { class: 'adv-hint' }, 'Loading...'));
+        try {
+          const d = await api('/api/genres');
+          paintGenres(d.genres || []);
+        } catch { paintGenres([]); }
+      },
+    }, 'Pick genres from list');
+
+    const descBox = h('details', { class: 'adv-desc', hidden: true },
+      h('summary', null, 'Source description (real title often hides here)'),
+      h('pre', null, ''));
+    const ruleNote = h('p', { class: 'adv-hint adv-rule', hidden: true });
+
+    const folderSelect = h('select', { class: 'field', 'aria-label': 'Library folder' },
+      h('option', { value: sheet.folder, selected: true }, sheet.folder),
+      h('option', { value: '__new__' }, 'New folder...'));
+    folderSelect.addEventListener('change', () => { sheet.folder = folderSelect.value; sync(); });
+    sheet.folderInput = folderSelect;
+    const loadFolders = () => {
+      if (foldersLoaded) return;
+      foldersLoaded = true;
+      api('/api/folders').then((d) => {
+        const folders = Array.isArray(d.folders) && d.folders.length ? d.folders : [sheet.folder];
+        if (!folders.includes(sheet.folder) && sheet.folder !== '__new__') folders.unshift(sheet.folder);
+        folderSelect.replaceChildren(
+          ...folders.map((f) => h('option', { value: f, selected: f === sheet.folder }, f)),
+          h('option', { value: '__new__', selected: sheet.folder === '__new__' }, 'New folder...'));
+      }).catch(() => { /* the default folder stays selectable */ });
+    };
+
+    const atInput = h('input', { class: 'field', type: 'datetime-local', 'aria-label': 'Schedule start' });
+    atInput.addEventListener('change', () => { sheet.at = atInput.value; });
+    sheet.atInput = atInput;
+
+    const body = h('div', { class: 'adv-body', hidden: true },
+      ruleNote,
+      h('div', { class: 'adv-grid' },
+        text('title', 'Title', null, 'Renames the saved file'),
+        text('creator', 'Save under profile name'),
+        text('tags', 'Hashtags (space or comma separated)', '#tag1 #tag2')),
+      check('audioOnly', 'Extract audio only', 'Save the audio track instead of the video'),
+      h('div', { class: 'adv-grid' },
+        select('quality', 'Quality', qualityOpts, 'Resolution cap (yt-dlp sites)'),
+        select('container', 'Container', DL.CONTAINERS.map((c) => [c, c])),
+        select('afmt', 'Audio format', afmtOpts),
+        select('aq', 'Audio bitrate', aqOpts)),
+      check('thumb', 'Embed thumbnail', 'Cover art inside the file'),
+      check('subs', 'Embed subtitles', 'When the source has them'),
+      select('sponsor', 'SponsorBlock', [['', 'Off'], ['remove', 'Remove segments'], ['mark', 'Keep, mark as chapters']]),
+      field('folder', 'Library folder', folderSelect),
+      text('newFolder', 'New folder name', 'my-folder'),
+      select('navLib', 'Music library', [['main', 'My music'], ['kids', 'Kids']]),
+      descBox,
+      h('div', { class: 'adv-block', 'data-adv': 'music' },
+        field('musicPick', 'Metadata lookup (iTunes + Deezer + SoundCloud)',
+          h('span', { class: 'adv-pair' }, musicPick,
+            h('button', { class: 'btn ghost small', type: 'button', onclick: musicLookup }, 'Search again'))),
+        h('div', { class: 'adv-grid' },
+          text('musicTitle', 'Song title'),
+          text('musicArtists', 'Artists / group (comma-separated)', 'Artist 1, Artist 2'),
+          select('musicRelease', 'Release type', [['album', 'Album'], ['single', 'Single'], ['ep', 'EP']],
+            'A single has no album - it is filed under its own name'),
+          text('musicAlbum', 'Album'),
+          text('musicDate', 'Release date', 'YYYY or YYYY-MM-DD'),
+          text('musicGenres', 'Genres (commas, spaces or #hashtags)', '#neurofunk #dnb')),
+        genreBtn, genreBox),
+      h('div', { class: 'adv-block', 'data-adv': 'book' },
+        h('div', { class: 'adv-grid' },
+          text('bookAuthor', 'Author / narrator', 'J.R.R. Tolkien'),
+          text('bookTitle', 'Book / story title (its own folder)'),
+          text('bookPart', 'Part title', null, 'A one-file story can keep the book title'),
+          text('bookDate', 'Year', 'YYYY or YYYY-MM-DD'),
+          text('bookGenres', 'Genres (commas, spaces or #hashtags)', 'Audiobook, Fantasy'))),
+      h('div', { class: 'adv-grid' },
+        text('cuts', 'Cut sections (start-end, comma-separated)', '0:30-1:45, 3:10-4:00'),
+        field('at', 'Schedule start (optional)', atInput)),
+      check('split', 'Split by chapters', 'One file per chapter'),
+      text('xargs', 'Extra yt-dlp arguments', '--write-subs --sub-langs en',
+        'Only a safe subset of long yt-dlp flags is accepted; the server validates them'),
+      h('div', { class: 'adv-pair' }, tplSelect, tplSave, tplDel),
+      check('device', 'Download to this device', 'Also save the finished file to your device'));
+
+    function sync() {
+      const dest = getDestValue();
+      const vis = DL.visibleFields(dest, sheet, false);
+      const show = (key, on) => { if (fields[key]) fields[key].hidden = !on; };
+      show('title', vis.title);
+      show('creator', vis.creator);
+      show('tags', vis.tags);
+      show('audioOnly', vis.audioOnly);
+      show('quality', vis.quality);
+      show('container', vis.container);
+      show('afmt', vis.audioFormat);
+      show('aq', vis.audioFormat);
+      show('thumb', vis.thumb);
+      show('subs', vis.subs);
+      show('sponsor', vis.sponsor);
+      show('folder', vis.folder);
+      show('newFolder', vis.folder && sheet.folder === '__new__');
+      show('navLib', vis.navLib);
+      show('cuts', vis.cuts);
+      show('at', vis.at);
+      show('split', vis.split);
+      show('xargs', vis.xargs);
+      show('device', vis.device);
+      const musicBlock = body.querySelector('[data-adv="music"]');
+      const bookBlock = body.querySelector('[data-adv="book"]');
+      if (musicBlock) musicBlock.hidden = !vis.music;
+      if (bookBlock) bookBlock.hidden = !vis.book;
+      descBox.hidden = !descText || !(vis.music || vis.book);
+      show('musicAlbum', vis.music && sheet.musicRelease !== 'single');
+      show('bookPart', vis.book && !sheet.split);
+      if (engaged && vis.folder) loadFolders();
+    }
+
+    // One link in the box: read its metadata once, like Classic's sheet
+    // opening after a resolve - title, profile, hashtags and the music /
+    // book fields prefill from the source, empty fields only, and a
+    // matching download rule overlays its settings (Classic's
+    // applyRuleToSheet). Nothing here queues anything.
+    async function prefill() {
+      const urls = extractUrls(getInput());
+      if (urls.length !== 1 || prefilledFor === urls[0]) return;
+      prefilledFor = urls[0];
+      let d;
+      try {
+        d = await api(`/api/resolve?url=${encodeURIComponent(urls[0])}`);
+      } catch { return; }
+      if (!d || prefilledFor !== urls[0]) return;
+      const setEmpty = (key, v) => { if (v && !String(sheet[key] || '').trim()) setField(key, v); };
+      setEmpty('title', d.title);
+      setEmpty('creator', d.creator);
+      if (Array.isArray(d.tags) && d.tags.length) setEmpty('tags', d.tags.join(' '));
+      const m = d.music || {};
+      setEmpty('musicTitle', m.track || d.title);
+      setEmpty('musicArtists', m.artist);
+      setEmpty('musicAlbum', m.album);
+      setEmpty('musicDate', m.year ? String(m.year) : '');
+      setEmpty('musicGenres', m.genre);
+      setEmpty('bookAuthor', m.artist || d.creator);
+      setEmpty('bookTitle', m.album || d.title);
+      setEmpty('bookPart', m.track || d.title);
+      setEmpty('bookDate', m.year ? String(m.year) : '');
+      setEmpty('bookGenres', m.genre);
+      descText = String(d.description || '').trim();
+      if (descText) descBox.querySelector('pre').textContent = descText;
+      if (d.rule && d.rule.apply) {
+        const a = d.rule.apply;
+        ruleNote.hidden = false;
+        ruleNote.textContent = `Rule "${d.rule.name}" applied to these options.`;
+        if ('quality' in a) setField('quality', a.quality === 'best' ? '' : a.quality);
+        if ('afmt' in a) setField('afmt', a.afmt);
+        if ('aq' in a) setField('aq', a.aq === 'best' ? '' : a.aq);
+        if ('container' in a) setField('container', a.container);
+        if ('sponsor' in a) setField('sponsor', a.sponsor);
+        if ('device' in a) setField('device', a.device === '1');
+        if ('lib' in a) setField('navLib', a.lib);
+        if (a.folder) {
+          loadFolders();
+          setField('folder', a.folder);
+          if (![...folderSelect.options].some((o) => o.value === a.folder)) {
+            setField('folder', '__new__');
+            setField('newFolder', a.folder);
+          }
+        }
+        if (a.creatorOverride) setField('creator', a.creatorOverride);
+        if (a.audio && getDestValue() === 'server') setField('audioOnly', true);
+        if (a.web && grabCtl) grabCtl.webBox.checked = true;
+        // A rule destination is the owner's standing instruction; it moves
+        // the destination choice, and an 18+ rule destination still needs
+        // the 18+ confirmation under the form before anything queues.
+        if ('dest' in a && grabCtl) {
+          const value = a.dest === '' ? (a.channel === '18plus' ? '18plus' : 'main') : a.dest;
+          if ([...grabCtl.select.options].some((o) => o.value === value)) {
+            grabCtl.select.value = value;
+            grabCtl.select.dispatchEvent(new Event('change'));
+          }
+        }
+      }
+      sync();
+    }
+
+    const toggle = h('button', {
+      class: 'btn ghost small adv-toggle', type: 'button', 'aria-expanded': 'false',
+      onclick: () => {
+        const open = body.hidden;
+        body.hidden = !open;
+        toggle.setAttribute('aria-expanded', String(open));
+        toggle.textContent = open ? 'Hide advanced options' : 'Advanced options';
+        if (open && !engaged) {
+          engaged = true;
+          // The saved web-copy default joins once the sheet is engaged;
+          // an untouched form keeps its previous behaviour exactly.
+          if (grabCtl && sheet.web) grabCtl.webBox.checked = true;
+          loadTemplates();
+          sync();
+          prefill();
+        }
+      },
+    }, 'Advanced options');
+
+    sync();
+    return {
+      el: h('div', { class: 'adv-sheet' }, toggle, body),
+      sheet,
+      engaged: () => engaged,
+      sync,
+      // Sheet parameters for a destination, or { error }. Untouched sheet:
+      // no parameters at all, the pre-P3c submit unchanged.
+      paramsFor(dest, batch) {
+        if (!engaged) return { params: {} };
+        return DL.sheetParams(dest, sheet, { batch });
+      },
+    };
+  }
+
   function buildGrabForm({ big }) {
     const dests = destinations();
     // An 18+ destination is never restored as the default: it is chosen on
@@ -582,6 +1017,7 @@
     classify.addEventListener('change', () => localStorage.setItem(CLASSIFY_KEY, classify.value));
     const adultBox = h('input', { type: 'checkbox' });
     const adultLabel = h('label', { class: 'adult-confirm' }, adultBox, ' This link is 18+ content for Adshortis');
+    let advSheet = null;
     const syncDest = () => {
       const d = dests.find((x) => x.value === select.value);
       webLabel.hidden = !(d && d.shorts);
@@ -589,6 +1025,7 @@
       adultBox.checked = false;
       // Audio libraries and the 18+ app have no General/18+ choice to make.
       classify.hidden = !d || !!d.adult || AUDIO_DESTS.includes(d.value);
+      if (advSheet) advSheet.sync();
     };
     select.addEventListener('change', () => {
       const d = dests.find((x) => x.value === select.value);
@@ -601,13 +1038,12 @@
     // join pasted lines into one string.
     const input = h('textarea', { class: 'grab-input', rows: 1, placeholder: 'Paste one or more links, a profile or a playlist (YouTube, TikTok, Instagram, SoundCloud ...)', 'aria-label': 'Links' });
     const button = h('button', { class: 'btn', type: 'submit' }, icon('download'), 'Add');
-    const advanced = h('a', { href: '/classic/' }, 'Advanced options in the classic view');
+    // P3c: the advanced sheet replaces the old "advanced options in the
+    // classic view" link; Classic stays reachable from the sidebar and
+    // System, and plain-words search lives on the Download page.
+    advSheet = buildAdvancedSheet(() => select.value, () => input.value);
     const grow = () => { input.style.height = 'auto'; input.style.height = `${Math.min(input.scrollHeight, 200)}px`; };
-    input.addEventListener('input', () => {
-      const first = extractUrls(input.value)[0];
-      advanced.href = first ? '/share?url=' + encodeURIComponent(first) : '/classic/';
-      grow();
-    });
+    input.addEventListener('input', grow);
     // Enter adds, Shift+Enter starts a new line.
     input.addEventListener('keydown', (e) => {
       if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); form.requestSubmit(); }
@@ -645,13 +1081,23 @@
           const q = new URLSearchParams({ url, device: '0', ...d.q });
           if (d.shorts && webBox.checked) q.set('web', '1');
           if (!classify.hidden && classify.value) q.set('classify', classify.value);
-          await api('/api/jobs/start?' + q.toString());
+          // Advanced sheet parameters (none until the sheet is opened).
+          // Smart routing plus a cut/split is refused here with the sheet
+          // left as typed; everything else the server validates.
+          const adv = advSheet.paramsFor(d.value, false);
+          if (adv.error) return toast(adv.error);
+          for (const [k, v] of Object.entries(adv.params)) q.set(k, v);
+          if (adv.params.sections || adv.params.split) q.delete('route');
+          const started = await api('/api/jobs/start?' + q.toString());
+          rememberDeliverKey(started);
           connectStream();
           input.value = '';
           grow();
           adultBox.checked = false;
           const cl = !classify.hidden && CLASSIFY_CHOICES.find((c) => c.value && c.value === classify.value);
-          toast(`Queued for ${d.label}${cl ? ` (${cl.value === 'adult' ? '18+' : 'General'})` : ''}`);
+          toast(started.scheduled
+            ? `Scheduled for ${d.label}`
+            : `Queued for ${d.label}${cl ? ` (${cl.value === 'adult' ? '18+' : 'General'})` : ''}`);
         } catch (err) {
           toast(err.message);
         } finally {
@@ -662,16 +1108,16 @@
     }, h('span', { class: 'field-wrap', style: 'display:contents' }, input), select, classify, button);
     // The batch list reads the destination, classification, web copy and 18+
     // confirmation from this form when its download buttons are pressed.
-    grabCtl = { dests, select, classify, webBox, adultBox };
+    grabCtl = { dests, select, classify, webBox, adultBox, sheet: advSheet };
     const sites = ((state.summary && state.summary.sites) || []).slice(0, 8);
     return h('section', { class: 'card grab' },
       big ? h('h2', null, icon('link'), 'Add a link') : null,
       form,
+      advSheet.el,
       h('div', { class: 'grab-foot' },
         adultLabel,
         webLabel,
-        sites.length ? h('span', { class: 'sites' }, 'Most used:', sites.map((s) => h('span', { class: 'chip' }, s.site))) : null,
-        advanced));
+        sites.length ? h('span', { class: 'sites' }, 'Most used:', sites.map((s) => h('span', { class: 'chip' }, s.site))) : null));
   }
 
   // --- Batch list: several links, or a profile / channel / playlist --------
@@ -790,6 +1236,16 @@
   const watchPlaylist = (p, on) =>
     playlistAction('/api/playlists/watch?' + new URLSearchParams({ id: p.id, on: on ? '1' : '0' }),
       on ? `Watching - new tracks go to the music library ${watchEvery()}` : 'Stopped watching');
+  const playlistLib = (p, lib) =>
+    playlistAction('/api/playlists/lib?' + new URLSearchParams({ id: p.id, lib }),
+      lib === 'kids' ? 'New tracks go to the kids library' : 'New tracks go to your library');
+  async function clearPlaylistFailures(p) {
+    try {
+      const d = await post(`/api/playlists/failures/clear?id=${encodeURIComponent(p.id)}`);
+      setPlaylists(d);
+      toast(`${num(d.cleared || 0)} skipped track(s) will be tried again`);
+    } catch (err) { toast(err.message); }
+  }
   function deletePlaylist(p) {
     if (!confirm(`Remove the saved playlist "${p.name}"? Tracks already downloaded stay in the library.`)) return;
     playlistAction('/api/playlists/delete?id=' + encodeURIComponent(p.id), 'Playlist removed');
@@ -867,12 +1323,34 @@
           it.state === 'nometa' ? 'no metadata - the download may still work' : null,
           it.downloaded ? 'downloaded before' : it.inLibrary && !it.inLibrary.weak ? 'in the music library' : null,
         ].filter(Boolean).join(' - ');
+      // Mark/unmark downloaded (Classic's playlist toggle): the registry
+      // is the dedup source of truth, so marking hides the item from
+      // "download new" and unmarking makes it eligible again.
+      const markBtn = h('button', {
+        class: 'btn ghost small', type: 'button',
+        title: it.downloaded ? 'Remove the downloaded mark' : 'Mark as downloaded (already have it)',
+        onclick: async (e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          markBtn.disabled = true;
+          try {
+            await post(`/api/downloaded/${it.downloaded ? 'unmark' : 'mark'}?url=${encodeURIComponent(it.sourceUrl || it.url)}`);
+            it.downloaded = !it.downloaded;
+            if (it.downloaded) b.picked.delete(i);
+            toast(it.downloaded ? 'Marked as downloaded' : 'Mark removed');
+            paintRow(i);
+          } catch (err) {
+            toast(err.message);
+            markBtn.disabled = false;
+          }
+        },
+      }, it.downloaded ? 'Unmark' : 'Mark downloaded');
       const row = h('label', { class: `job batch-row${haveIt(it) ? ' done' : ''}`, hidden: hideDone && haveIt(it) && !b.picked.has(i) },
         src ? h('img', { class: 'thumb', src, alt: '', loading: 'lazy', 'data-media-bg': '1', onerror: (e) => e.currentTarget.replaceWith(h('div', { class: 'thumb' })) }) : h('div', { class: 'thumb' }),
         h('div', { style: 'min-width:0' },
           h('div', { class: 't' }, it.title || it.filename || it.url),
           h('div', { class: `s${it.state === 'failed' ? ' err' : ''}` }, status)),
-        h('div', { class: 'acts' }, box));
+        h('div', { class: 'acts' }, markBtn, box));
       if (rows[i]) rows[i].replaceWith(row);
       rows[i] = row;
       sync();
@@ -905,6 +1383,8 @@
       const skipped = picked.length - idx.length;
       if (!idx.length) return toast(skipped ? 'Images cannot be saved as audio' : 'Nothing selected');
       if (idx.length > 25 && !confirm(`Queue ${idx.length} downloads to ${d.label}?`)) return;
+      const adv = ctl.sheet ? ctl.sheet.paramsFor(d.value, true) : { params: {} };
+      if (adv.error) return toast(adv.error);
       b.busy = true;
       sync();
       let ok = 0, failed = 0, lastErr = '';
@@ -912,11 +1392,12 @@
         if (batch !== b) break;
         const it = b.items[i];
         const q = new URLSearchParams({ url: it.url, device: '0', ...d.q });
+        for (const [k, v] of Object.entries(adv.params)) q.set(k, v);
         if (mode === 'music') q.set('afmt', fmt.value);
         if (d.shorts && ctl.webBox.checked) q.set('web', '1');
         if (!audio && !ctl.classify.hidden && ctl.classify.value) q.set('classify', ctl.classify.value);
         try {
-          await api('/api/jobs/start?' + q.toString());
+          rememberDeliverKey(await api('/api/jobs/start?' + q.toString()));
           it.state = 'queued';
           b.picked.delete(i);
           ok++;
@@ -1140,6 +1621,231 @@
   // active queue and recently downloaded, one health line. The shaping is
   // dashboard.js; the Add form, job rows and tiles (with their player
   // routing) are the same builders as before.
+  // --- Download history (P3c) ----------------------------------------------
+  // Classic's Downloads tab in the Queue page: delete one, clear all,
+  // download again, sort, type/failed filters, mark downloaded. The list
+  // is the general-view history the hub already loads (the server filters
+  // it by audience); the full list, 18+ entries included and labelled,
+  // belongs to the Queue's 18+ view and is dropped when that view closes
+  // (setQueueAdult). The card element is cached like the Add form and the
+  // batch list, so live job repaints keep the filter and search text.
+  let historyAdult = null;
+  let historyCardCache = null;
+  function historyCard() {
+    if (historyCardCache) {
+      historyCardCache.paint();
+      return historyCardCache.el;
+    }
+    const ui = { filter: 'all', sort: 'new', q: '' };
+    const list = h('div', { class: 'jobs' });
+    const count = h('span', { class: 'batch-count' });
+    const search = h('input', {
+      class: 'field hist-search', type: 'search', placeholder: 'Search history',
+      'aria-label': 'Search history', autocomplete: 'off',
+    });
+    search.addEventListener('input', () => { ui.q = search.value; paint(); });
+    const filterBtns = DL.HISTORY_FILTERS.map((f) => h('button', {
+      class: 'btn ghost small', type: 'button', 'data-filter': f.id,
+      onclick: () => { ui.filter = f.id; paint(); },
+    }, f.label));
+    const sortBtn = h('button', {
+      class: 'btn ghost small', type: 'button',
+      onclick: () => { ui.sort = ui.sort === 'new' ? 'old' : 'new'; paint(); },
+    }, 'Newest first');
+    const clearBtn = h('button', {
+      class: 'btn ghost small', type: 'button',
+      onclick: async () => {
+        if (!confirm('Clear the entire download list?')) return;
+        try {
+          await post('/api/history/delete');
+          state.history = [];
+          historyAdult = queueAdult ? [] : null;
+          load(['media', 'summary']);
+          paint();
+          toast('Download list cleared');
+        } catch (err) { toast(err.message); }
+      },
+    }, 'Clear all');
+    const refreshBtn = h('button', {
+      class: 'btn ghost small', type: 'button',
+      onclick: async () => {
+        await load(['history']);
+        if (queueAdult) await loadHistoryAdult();
+        paint();
+      },
+    }, 'Refresh');
+
+    async function loadHistoryAdult() {
+      try {
+        const d = await api(adultParam('/api/history'));
+        historyAdult = d.items || [];
+      } catch { historyAdult = []; }
+    }
+
+    function paint() {
+      for (const b of filterBtns) b.classList.toggle('on', b.dataset.filter === ui.filter);
+      sortBtn.textContent = ui.sort === 'new' ? 'Newest first' : 'Oldest first';
+      const items = queueAdult ? historyAdult : state.history;
+      if (queueAdult && historyAdult === null) {
+        list.replaceChildren(h('p', { class: 'empty' }, 'Loading ...'));
+        loadHistoryAdult().then(() => { if (queueAdult) paint(); });
+        return;
+      }
+      const rows = DL.historyRows(items || [], ui);
+      count.textContent = items
+        ? `${num(rows.length)} of ${num(items.length)}${queueAdult ? ' (18+ view: full list)' : ''}`
+        : 'Loading ...';
+      if (!rows.length) {
+        list.replaceChildren(h('p', { class: 'empty' }, items && items.length ? 'Nothing matches.' : 'No downloads yet.'));
+        return;
+      }
+      list.replaceChildren(...rows.map((r) => {
+        const src = thumbSrc(r.thumbnail);
+        const acts = h('div', { class: 'acts' });
+        if (r.sourceUrl) {
+          acts.append(h('button', {
+            class: 'btn ghost small', type: 'button', title: 'Download again',
+            onclick: () => {
+              // Back through the Add form, so destination, classification
+              // and the advanced sheet are the owner's choice again.
+              location.hash = '#/download';
+              requestAnimationFrame(() => {
+                const input = document.querySelector('.grab-input');
+                if (input) {
+                  input.value = r.sourceUrl;
+                  input.dispatchEvent(new Event('input'));
+                  input.focus();
+                }
+              });
+            },
+          }, 'Download again'));
+          acts.append(h('button', {
+            class: 'btn ghost small', type: 'button', title: 'Mark as downloaded (already have it)',
+            onclick: async (e) => {
+              e.currentTarget.disabled = true;
+              try {
+                await post(`/api/downloaded/mark?url=${encodeURIComponent(r.sourceUrl)}`);
+                toast('Marked as downloaded');
+              } catch (err) { toast(err.message); e.currentTarget.disabled = false; }
+            },
+          }, 'Mark downloaded'));
+        }
+        acts.append(h('button', {
+          class: 'btn ghost small', type: 'button', 'aria-label': `Remove ${r.title} from the list`,
+          onclick: async (e) => {
+            e.currentTarget.disabled = true;
+            try {
+              await post(`/api/history/delete?id=${encodeURIComponent(r.id)}`);
+              if (state.history) state.history = state.history.filter((it) => String(it.id) !== r.id);
+              if (historyAdult) historyAdult = historyAdult.filter((it) => String(it.id) !== r.id);
+              paint();
+            } catch (err) { toast(err.message); e.currentTarget.disabled = false; }
+          },
+        }, icon('close')));
+        return h('div', { class: 'job hist-row' },
+          src ? h('img', { class: 'thumb', src, alt: '', loading: 'lazy', 'data-media-bg': '1', onerror: (e) => e.currentTarget.replaceWith(h('div', { class: 'thumb' })) }) : h('div', { class: 'thumb' }),
+          h('div', { style: 'min-width:0' },
+            h('div', { class: 't' }, r.title),
+            h('div', { class: 's' },
+              [r.channel || null, r.creator, r.where, r.time ? ago(r.time) : null].filter(Boolean).join(' · '),
+              r.adult ? h('span', { class: 'chip adult aud' }, '18+') : null),
+            r.error ? h('div', { class: 's err' }, r.error) : null),
+          acts);
+      }));
+    }
+
+    const el = card('Download history', 'queue', null,
+      h('p', { class: 'batch-sub' }, 'The latest downloads, newest first. Removing an entry only removes it from this list - the file and the downloaded mark stay.'),
+      h('div', { class: 'toolbar batch-tools' }, filterBtns, sortBtn, search, count),
+      h('div', { class: 'toolbar batch-tools' }, refreshBtn, clearBtn),
+      list);
+    historyCardCache = { el, paint };
+    paint();
+    return el;
+  }
+
+  // --- Site search (P3c) -----------------------------------------------------
+  // Classic's plain-words search: yt-dlp's ytsearch over the supported
+  // sites (/api/search). A result queues through the same Add-form
+  // destination, classification and advanced sheet as a pasted link; the
+  // 18+ destination still needs its confirmation under the form.
+  let searchCardCache = null;
+  function siteSearchCard() {
+    if (searchCardCache) return searchCardCache;
+    const input = h('input', {
+      class: 'field', type: 'search', placeholder: 'Search videos by words (YouTube via yt-dlp)',
+      'aria-label': 'Search videos', autocomplete: 'off',
+    });
+    const results = h('div', { class: 'jobs' });
+    const button = h('button', { class: 'btn small', type: 'submit' }, 'Search');
+    const form = h('form', {
+      class: 'site-search',
+      onsubmit: async (e) => {
+        e.preventDefault();
+        const q = input.value.trim();
+        if (!q) return toast('Type what to search for first');
+        button.disabled = true;
+        results.replaceChildren(h('p', { class: 'empty' }, 'Searching ...'));
+        try {
+          const d = await api(`/api/search?q=${encodeURIComponent(q)}`);
+          const rows = DL.searchRows(d.results);
+          if (!rows.length) {
+            results.replaceChildren(h('p', { class: 'empty' }, `No results for "${q}".`));
+            return;
+          }
+          results.replaceChildren(...rows.map((r) => {
+            const src = thumbSrc(r.thumbnail);
+            const meta = [
+              r.duration ? clock(r.duration) : null,
+              r.channel,
+              r.views !== null ? `${num(r.views)} views` : null,
+            ].filter(Boolean).join(' · ');
+            return h('div', { class: 'job' },
+              src ? h('img', { class: 'thumb', src, alt: '', loading: 'lazy', 'data-media-bg': '1', onerror: (ev) => ev.currentTarget.replaceWith(h('div', { class: 'thumb' })) }) : h('div', { class: 'thumb' }),
+              h('div', { style: 'min-width:0' },
+                h('div', { class: 't' }, r.title),
+                h('div', { class: 's' }, meta)),
+              h('div', { class: 'acts' },
+                h('button', {
+                  class: 'btn small', type: 'button',
+                  onclick: async (ev) => {
+                    const ctl = grabCtl;
+                    if (!ctl) return toast('The Add form is not ready yet');
+                    const dest = ctl.dests.find((x) => x.value === ctl.select.value) || ctl.dests[0];
+                    if (dest.adult && !ctl.adultBox.checked) return toast('Confirm that this link is 18+ content first');
+                    const adv = ctl.sheet ? ctl.sheet.paramsFor(dest.value, false) : { params: {} };
+                    if (adv.error) return toast(adv.error);
+                    const query = new URLSearchParams({ url: r.url, device: '0', ...dest.q });
+                    if (dest.shorts && ctl.webBox.checked) query.set('web', '1');
+                    if (!ctl.classify.hidden && ctl.classify.value) query.set('classify', ctl.classify.value);
+                    for (const [k, v] of Object.entries(adv.params)) query.set(k, v);
+                    if (adv.params.sections || adv.params.split) query.delete('route');
+                    ev.currentTarget.disabled = true;
+                    try {
+                      const started = await api(`/api/jobs/start?${query}`);
+                      rememberDeliverKey(started);
+                      connectStream();
+                      toast(started.scheduled ? `Scheduled for ${dest.label}` : `Queued for ${dest.label}`);
+                    } catch (err) {
+                      toast(err.message);
+                      ev.currentTarget.disabled = false;
+                    }
+                  },
+                }, icon('download'), 'Download')));
+          }));
+        } catch (err) {
+          results.replaceChildren(h('p', { class: 'err' }, err.message));
+        } finally {
+          button.disabled = false;
+        }
+      },
+    }, input, button);
+    searchCardCache = card('Search sites', 'sites', null,
+      h('p', { class: 'batch-sub' }, 'Plain words search the supported sites, like the classic view. Results download to the destination chosen above.'),
+      form, results);
+    return searchCardCache;
+  }
+
   function viewDashboard() {
     const active = activeJobs();
     const recent = (state.media || []).slice(0, 6);
@@ -1187,9 +1893,11 @@
   function viewDownload() {
     return [
       h('h1', null, 'Download'),
-      h('p', { class: 'lead' }, 'Paste one link, many links at once, or a profile, channel or playlist, and choose where it goes. A profile or playlist opens as a list to pick from, and music can be saved as tagged audio. Formats and scheduling are in the classic view for now.'),
+      h('p', { class: 'lead' }, 'Paste one link, many links at once, or a profile, channel or playlist, and choose where it goes. A profile or playlist opens as a list to pick from, and music can be saved as tagged audio. Advanced options (formats, SponsorBlock, cuts, scheduling, extra yt-dlp arguments) are under the form.'),
       grabForm({ big: true }),
       batch ? [h('div', { style: 'height:18px' }), batch.el] : null,
+      h('div', { style: 'height:18px' }),
+      siteSearchCard(),
       state.playlists && state.playlists.length ? [h('div', { style: 'height:18px' }), savedPlaylistsCard()] : null,
       h('div', { style: 'height:18px' }),
       card('Supported sources in use', 'sites', null,
@@ -1203,6 +1911,7 @@
   function savedPlaylistsCard() {
     const music = hasMusicLibrary();
     const rows = state.playlists.map((p) => {
+      const row = DL.playlistRow(p);
       const watch = h('input', { type: 'checkbox', checked: !!p.watch, 'aria-label': `Watch ${p.name} for new tracks` });
       watch.addEventListener('change', async () => {
         watch.disabled = true;
@@ -1211,10 +1920,11 @@
       });
       const bits = [
         p.watch ? 'watching' : 'not watched',
-        p.lastChecked ? `checked ${ago(p.lastChecked)}` : null,
-        p.lastQueued ? `${num(p.lastQueued)} queued last time` : null,
-        p.exhausted ? `${num(p.exhausted)} skipped after repeated failures` : null,
-        p.lastError ? `last check failed: ${p.lastError}` : null,
+        `to ${row.libLabel.toLowerCase()}`,
+        row.lastChecked ? `checked ${ago(row.lastChecked)}` : null,
+        row.lastQueued ? `${num(row.lastQueued)} queued last time` : null,
+        row.exhausted ? `${num(row.exhausted)} skipped after repeated failures` : null,
+        row.lastError ? `last check failed: ${row.lastError}` : null,
       ].filter(Boolean).join(' - ');
       return h('div', { class: 'job pl-row' },
         h('div', { style: 'min-width:0' },
@@ -1222,6 +1932,16 @@
           h('div', { class: `s${p.lastError ? ' err' : ''}` }, bits)),
         h('div', { class: 'acts' },
           h('button', { class: 'btn ghost small', type: 'button', onclick: (e) => openSavedPlaylist(p, e.currentTarget) }, 'Open'),
+          music ? h('button', {
+            class: 'btn ghost small', type: 'button',
+            title: 'Target music library - tap to switch',
+            onclick: () => playlistLib(p, row.nextLib),
+          }, row.libLabel) : null,
+          row.exhausted ? h('button', {
+            class: 'btn ghost small', type: 'button',
+            title: `${row.exhausted} track(s) skipped after repeated failures - tap to try them again`,
+            onclick: () => clearPlaylistFailures(p),
+          }, `${num(row.exhausted)} skipped - retry`) : null,
           music ? h('label', { class: 'batch-watch' }, watch, h('span', null, 'Watch')) : null,
           h('button', { class: 'btn ghost small', type: 'button', 'aria-label': `Remove ${p.name}`, onclick: () => deletePlaylist(p) }, icon('close'))));
     });
@@ -1247,6 +1967,8 @@
           } }, 'Show 18+'),
         h('button', { class: 'btn ghost', disabled: !finished.length, onclick: () => post('/api/jobs/clear').then(() => load(['jobs'])).then(() => render(false)).catch((e) => toast(e.message)) }, 'Clear finished')),
       jobs.length ? h('div', { class: 'jobs' }, jobs.map((j) => jobRow(j, true))) : h('p', { class: 'empty' }, 'No jobs since the server started.'),
+      h('div', { style: 'height:18px' }),
+      historyCard(),
     ];
   }
 
@@ -4330,7 +5052,7 @@
   function classicNote() {
     return h('section', { class: 'card' },
       h('h2', null, icon('settings'), 'Still in the classic view'),
-      h('p', { class: 'muted sys-sub' }, 'Advanced per-download options, playlists and music management are still in the classic view. Cookies, rules, download defaults, notifications and the retry queue now live in the tabs above.'),
+      h('p', { class: 'muted sys-sub' }, 'Music library management is still in the classic view. Advanced per-download options, history, playlists, site search, health and supported sites now live in the Hub, with cookies, rules, download defaults, notifications and the retry queue in the tabs above.'),
       h('p', null, h('a', { class: 'btn ghost', href: '/classic/' }, 'Open the classic view')));
   }
   function systemOverview() {
@@ -4405,6 +5127,68 @@
       storageCard(true),
     ];
   }
+  // Full Classic health (P3c): every group Classic's More tab showed -
+  // destinations with filesystem and free space, tools, state files with
+  // backups, cookies, service - from the same /api/health payload, plus a
+  // refresh that re-probes. The shaping is download.js healthGroups.
+  function fullHealthCard() {
+    const box = h('div', null);
+    const paint = () => {
+      const groups = DL.healthGroups(state.health);
+      if (!groups) {
+        box.replaceChildren(h('p', { class: 'empty' }, 'Loading ...'));
+        return;
+      }
+      box.replaceChildren(...groups.map((g) => h('div', { class: 'health-group' },
+        h('h3', { class: 'sys-h' }, g.title),
+        h('ul', { class: 'rows' }, g.rows.map((r) => {
+          const bits = [r.value];
+          if (r.free !== null && r.free !== undefined && r.state === '') bits.push(`${bytes(r.free)} free`);
+          if (r.bytes !== null && r.bytes !== undefined) bits.splice(1, 0, bytes(r.bytes));
+          if (r.expiresAt) {
+            const days = Math.round((r.expiresAt - Date.now()) / 86400000);
+            bits.push(days < 0 ? 'expired' : days < 1 ? 'expires today' : `expires in ${days} d`);
+          } else if (g.title === 'Cookies' && r.label !== 'no cookie files') bits.push('session cookies only');
+          if (r.startedAt) bits.unshift(ago(r.startedAt).replace(' ago', ''));
+          if (r.lastScan !== undefined && !r.value) bits.push(r.lastScan ? ago(r.lastScan) : 'never');
+          return h('li', null,
+            h('span', { class: `dot ${r.state === 'bad' ? 'bad' : r.state === 'warn' ? 'warn' : 'ok'}` }),
+            r.label,
+            h('span', { class: `v ${r.state === 'bad' ? 'bad-t' : r.state === 'warn' ? 'warn-t' : ''}` },
+              bits.filter(Boolean).join(' · ')));
+        })))));
+    };
+    paint();
+    return card('Health', 'pulse', null,
+      h('p', { class: 'muted sys-sub' }, 'The libraries live on ubu-desk and are mounted over NFS. A mount that is not there does not fail a download - it writes into an empty folder nothing imports, which is what this panel is for.'),
+      box,
+      h('div', { class: 'sys-actions' },
+        h('button', {
+          class: 'btn ghost small', type: 'button',
+          onclick: async (e) => {
+            e.currentTarget.disabled = true;
+            await load(['health']);
+            paint();
+            e.currentTarget.disabled = false;
+          },
+        }, 'Refresh')));
+  }
+  // Supported sites (P3c): Classic's list from /api/sites - the built-in
+  // extractors with their profile notes, plus the yt-dlp count.
+  function supportedSitesCard() {
+    return card('Supported sites', 'sites', null,
+      sysBox(() => api('/api/sites'), (d) => {
+        const { rows, ytdlp } = DL.siteRows(d);
+        return h('div', { class: 'sites' },
+          rows.map((r) => h('span', { class: 'chip' },
+            h('span', { class: `dot ${r.limited ? 'warn' : 'ok'}` }), ` ${r.domain} `,
+            h('small', { class: 'muted' }, r.note))),
+          h('span', { class: 'chip' },
+            h('span', { class: 'dot ok' }), ' + yt-dlp ',
+            h('small', { class: 'muted' }, ytdlp ? `~${num(ytdlp)} more · single + playlists` : 'many sites')));
+      }));
+  }
+
   function systemTools() {
     const t = SYS.tools(state.health);
     return [
@@ -4420,6 +5204,8 @@
           : null),
       h('p', { class: 'note' }, 'Today: tick "Web copy" when adding a shorts link. Planned: a conversion queue for files already in the library.'),
       card('System status', 'pulse', null, h('ul', { class: 'rows' }, healthRows())),
+      fullHealthCard(),
+      supportedSitesCard(),
       classicNote(),
     ];
   }
@@ -4536,7 +5322,7 @@
         dest.row, channel.row, navLib.row, folder.row, quality.row, container.row,
         afmt.row, aq.row, device.row, web.row, smart.row,
         h('p', { class: 'muted sys-sub' },
-          'An 18+ channel default is never restored as the Add form\'s choice; it is picked on purpose there. Per-download options (formats, SponsorBlock, scheduling) are still in the classic view for now.')),
+          'An 18+ channel default is never restored as the Add form\'s choice; it is picked on purpose there. These defaults start the advanced options sheet on the Download page.')),
       h('p', null,
         h('a', { class: 'sys-link', href: SYS.href('rules') }, 'Download rules →'), '  ',
         h('a', { class: 'sys-link', href: SYS.href('retry') }, 'Retry queue →')),

@@ -1995,6 +1995,7 @@ const REVALIDATE = new Set([
   'hub.css',
   'dashboard.js',
   'system.js',
+  'download.js',
   // Helpers shared by the native modules (public/hub/shared/).
   'links.js',
   'icons.js',

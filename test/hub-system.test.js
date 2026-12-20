@@ -181,7 +181,7 @@ test('hub.js wires one System page, the aliases and the same source-rule write',
   for (const text of [
     'Downloads by source', '18+ destination (Adshortis)', 'Kept apart from every general app',
     'grouped by the disk it sits on', 'Web copy', 'System status',
-    'Advanced per-download options, playlists and music management are still in the classic view.',
+    'Music library management is still in the classic view.',
     "href: '/classic/'", 'routing.jsonl',
   ]) {
     assert.ok(hubJs.includes(text), text);
