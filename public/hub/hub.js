@@ -6084,10 +6084,8 @@
     }
 
     // Bulk creator rename: pick a creator as shown, give the new name, confirm
-    // the count. Profile merges stay on the Profiles page. The picker is
-    // scoped to the picked audience; the rename itself still moves every
-    // item shown under that name (the existing endpoint has no audience
-    // scope), which the note below states.
+    // the count. Profile merges stay on the Profiles page. Picker and rename
+    // share the picked audience: only that audience's items are renamed.
     function renameCard() {
       const from = h('input', { class: 'field', type: 'search', placeholder: 'Find a creator', 'aria-label': 'Creator to rename' });
       const to = h('input', { class: 'field', placeholder: 'New creator name', 'aria-label': 'New creator name' });
@@ -6104,9 +6102,9 @@
       async function go() {
         if (!chosen) return toast('Pick a creator first');
         if (!to.value.trim()) return toast('Give the new name');
-        if (!confirm(`Show all ${num(chosen.items)} items of "${chosen.creator}" under "${to.value.trim()}"? The source names are kept and this can be undone the same way. It does not change who may see the items.`)) return;
+        if (!confirm(`Show all ${num(chosen.items)} ${audienceLabel()} items of "${chosen.creator}" under "${to.value.trim()}"? The source names are kept and this can be undone the same way. It does not change who may see the items.`)) return;
         try {
-          const r = await jsonPost('/api/hub/meta/creator-rename', { from: chosen.creator, to: to.value.trim(), expected: chosen.items });
+          const r = await jsonPost('/api/hub/meta/creator-rename', { from: chosen.creator, to: to.value.trim(), expected: chosen.items, audience: META.audienceScope(aud.value) });
           toast(`${num(r.changed)} item(s) renamed.`);
           chosen = null;
           from.value = '';
@@ -6119,7 +6117,7 @@
       return card('Rename a creator', 'profiles', { href: '#/profiles', label: 'Profiles' },
         h('div', { class: 'toolbar' }, from, to, h('button', { class: 'btn small', type: 'button', onclick: go }, 'Rename')),
         box,
-        h('p', { class: 'note' }, 'Changes the creator shown on every item of that name, in Grabbit only. The picker above is scoped to the picked audience, but the rename itself is not: a creator name shared across audiences moves in both. To join or split creator profiles (and their audience), use the Profiles page.'));
+        h('p', { class: 'note' }, 'Changes the creator shown on the items of that name in the picked audience, in Grabbit only. Items of the same name in another audience keep their name. To join or split creator profiles (and their audience), use the Profiles page.'));
     }
 
     for (const el of [q, tag]) el.addEventListener('input', () => { clearTimeout(timer); timer = setTimeout(() => { page = 0; fill(); }, 250); });

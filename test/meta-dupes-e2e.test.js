@@ -196,17 +196,48 @@ test('caption hashtags arrive with an inbox item; owner edits and tags never mov
   assert.deepEqual(after.tags.user, ['mine']);
   assert.equal(after.audience, 'unknown');
   assert.deepEqual(after.edits.map((x) => x.field).sort(), ['creator', 'tag_add', 'title']);
-  // Bulk rename needs the count the owner saw.
-  const bad = await s.post('/api/hub/meta/creator-rename', { from: 'meta.creator', to: 'Meta', expected: 99 });
+  // Bulk rename needs the audience and the count the owner saw in it.
+  const noAud = await s.post('/api/hub/meta/creator-rename', { from: 'meta.creator', to: 'Meta', expected: 1 });
+  assert.equal(noAud.status, 400);
+  const bad = await s.post('/api/hub/meta/creator-rename', { from: 'meta.creator', to: 'Meta', expected: 99, audience: 'unknown' });
   assert.equal(bad.status, 409);
-  const n = (await s.get('/api/hub/meta/creators?q=meta.creator')).creators.find((x) => x.creator === 'meta.creator').items;
-  const ok = await s.post('/api/hub/meta/creator-rename', { from: 'meta.creator', to: 'Meta', expected: n });
+  const n = (await s.get('/api/hub/meta/creators?q=meta.creator&audience=unknown')).creators.find((x) => x.creator === 'meta.creator').items;
+  const ok = await s.post('/api/hub/meta/creator-rename', { from: 'meta.creator', to: 'Meta', expected: n, audience: 'unknown' });
   assert.equal(ok.status, 200, JSON.stringify(ok.body));
   assert.equal(ok.body.changed, n);
   // A source tag cannot be removed through the API.
   const rm = await s.post('/api/hub/meta/tags', { ids: [item.id], remove: [capTag] });
   assert.deepEqual(rm.body.removed.changed, []);
   assert.deepEqual((await s.get(`/api/hub/meta/${item.id}`)).item.tags.caption, [capTag]);
+});
+
+test('a creator rename moves only the picked audience and its 409 names no other audience', async (t) => {
+  // 3.1 P7 fix: the picker counts one audience, so the rename and its stale
+  // check must use that audience too, never a cross-audience or 18+ total.
+  const s = await boot(t);
+  for (let i = 0; i < 3; i++) drop(s.dirs.drop, 'shared.one');
+  await s.run();
+  const items = (await s.get('/api/hub/meta?q=shared.one&audience=unknown')).items;
+  assert.equal(items.length, 3, JSON.stringify(items.map((x) => x.key)));
+  const [g, a1, a2] = items.map((x) => x.id);
+  assert.deepEqual((await s.post('/api/hub/review/items', { audience: 'general', ids: [g] })).body.changed, [g]);
+  assert.deepEqual((await s.post('/api/hub/review/items', { audience: 'adult', ids: [a1, a2] })).body.changed.sort(), [a1, a2].sort());
+  const seen = (await s.get('/api/hub/meta/creators?q=shared.one&audience=general')).creators;
+  assert.deepEqual(seen.map((c) => [c.creator, c.items]), [['shared.one', 1]]);
+  // A stale count is refused with the general count only, not the 3 overall.
+  const stale = await s.post('/api/hub/meta/creator-rename', { from: 'shared.one', to: 'Shared', expected: 3, audience: 'general' });
+  assert.equal(stale.status, 409);
+  assert.match(stale.body.error, /^The list changed: 1 items in this audience/);
+  assert.doesNotMatch(stale.body.error, /\b[23] items/);
+  const ok = await s.post('/api/hub/meta/creator-rename', { from: 'shared.one', to: 'Shared', expected: 1, audience: 'general' });
+  assert.equal(ok.status, 200, JSON.stringify(ok.body));
+  assert.equal(ok.body.changed, 1);
+  assert.equal((await s.get(`/api/hub/meta/${g}`)).item.creator, 'Shared');
+  for (const id of [a1, a2]) {
+    const it = (await s.get(`/api/hub/meta/${id}`)).item;
+    assert.equal(it.creator, 'shared.one');
+    assert.deepEqual(it.edits, []);
+  }
 });
 
 // --- duplicate preview: GET /api/hub/dupes/file/:id -----------------------------

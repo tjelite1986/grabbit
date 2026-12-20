@@ -68,6 +68,8 @@ function attach(db) {
     edits: db.prepare('SELECT * FROM item_edits WHERE item_id = ? ORDER BY id DESC LIMIT 100'),
     byEffectiveCreator: db.prepare(`
       SELECT * FROM items WHERE COALESCE(creator_edit, creator) = ? ORDER BY id LIMIT ${BULK_MAX + 1}`),
+    byEffectiveCreatorIn: db.prepare(`
+      SELECT * FROM items WHERE COALESCE(creator_edit, creator) = ? AND audience = ? ORDER BY id LIMIT ${BULK_MAX + 1}`),
     syncOf: db.prepare('SELECT target, synced_rev, synced_at, detail FROM meta_sync WHERE item_id = ?'),
     // --- duplicates
     fileGet: db.prepare('SELECT * FROM file_hashes WHERE root = ? AND rel = ?'),
@@ -285,13 +287,17 @@ function attach(db) {
     },
 
     // Every item whose shown creator is exactly `from` gets `to`. Items whose
-    // source creator already is `to` lose their edit instead.
-    renameCreator(from, to, by = null, now = Date.now()) {
+    // source creator already is `to` lose their edit instead. With an
+    // audience, only that audience's items move (3.1 P7: the owner approves a
+    // rename from an audience-scoped picker, so the rename has that scope too).
+    renameCreator(from, to, by = null, now = Date.now(), audience = '') {
       const src = editText(from, CREATOR_MAX);
       const dst = editText(to, CREATOR_MAX);
       if (!src || !dst) throw new MetaError('give both the current and the new creator');
       if (src === dst) throw new MetaError('the new creator is the same');
-      const rows = st.byEffectiveCreator.all(src);
+      const rows = ['general', 'adult', 'unknown'].includes(audience)
+        ? st.byEffectiveCreatorIn.all(src, audience)
+        : st.byEffectiveCreator.all(src);
       if (rows.length > BULK_MAX) throw new MetaError(`more than ${BULK_MAX} items; narrow it down first`);
       const batch = newBatch(now);
       db.transaction(() => {

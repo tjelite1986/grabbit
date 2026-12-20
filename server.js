@@ -6074,21 +6074,28 @@ app.post('/api/hub/meta/tags', (req, res) => {
   }
 });
 
-// POST /api/hub/meta/creator-rename { from, to, expected } -> every item shown
-// under `from` is shown under `to`. `expected` must match the count the owner
-// saw, so a list that changed in between is not renamed blind.
+// POST /api/hub/meta/creator-rename { from, to, expected, audience } -> every
+// item of that audience shown under `from` is shown under `to`. The picker is
+// audience-scoped, so the rename is too: the audience is required, and items
+// of the same name in another audience are left alone. `expected` must match
+// the count the owner saw in that scope, so a list that changed in between is
+// not renamed blind.
 app.post('/api/hub/meta/creator-rename', (req, res) => {
   const store = metaStore(res);
   if (!store) return;
   const b = req.body || {};
+  const audience = typeof b.audience === 'string' ? b.audience : '';
+  if (!['general', 'adult', 'unknown'].includes(audience)) {
+    return res.status(400).json({ ok: false, error: 'Give the audience the rename is for' });
+  }
   try {
-    const now = store.creatorCounts({ q: b.from, limit: 500 }).find((c) => c.creator === b.from);
+    const now = store.creatorCounts({ q: b.from, limit: 500, audience }).find((c) => c.creator === b.from);
     const n = now ? now.items : 0;
     if (b.expected == null || Number(b.expected) !== n) {
-      return res.status(409).json({ ok: false, error: `The list changed: ${n} items are shown under that creator now, not ${b.expected}. Reload and check again.` });
+      return res.status(409).json({ ok: false, error: `The list changed: ${n} items in this audience are shown under that creator now, not ${b.expected}. Reload and check again.` });
     }
-    const r = store.renameCreator(b.from, b.to, actorOf(req));
-    console.log(`meta: ${r.changed} item(s) moved from creator "${b.from}" to "${b.to}" (batch ${r.batch})`);
+    const r = store.renameCreator(b.from, b.to, actorOf(req), Date.now(), audience);
+    console.log(`meta: ${r.changed} ${audience} item(s) moved from creator "${b.from}" to "${b.to}" (batch ${r.batch})`);
     res.json({ ok: true, ...r });
   } catch (e) {
     metaError(res, e, 'Renaming the creator');

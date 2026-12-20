@@ -171,6 +171,22 @@ test('renameCreator moves every item shown under a creator, and back', (t) => {
   assert.throws(() => s.renameCreator('', 'x'), /both/);
 });
 
+test('renameCreator with an audience moves only that audience', (t) => {
+  // 3.1 P7: the picker is audience-scoped, so a creator name shared by a
+  // general and an 18+ item must only move in the audience the owner picked.
+  const s = store(t);
+  const g = s.upsert({ key: 'g', creator: 'shared', audience: 'general' });
+  const a = s.upsert({ key: 'a', creator: 'shared', audience: 'adult' });
+  assert.equal(s.creatorCounts({ q: 'shared', audience: 'general' })[0].items, 1);
+  assert.equal(s.renameCreator('shared', 'renamed', 'owner', Date.now(), 'general').changed, 1);
+  assert.equal(s.getMeta(g.id).creator, 'renamed');
+  assert.equal(s.getMeta(a.id).creator, 'shared');
+  assert.equal(s.getById(a.id).creator_edit, null);
+  assert.equal(s.getMeta(a.id).edits.length, 0);
+  // An unknown audience value falls back to the unscoped store call.
+  assert.equal(s.renameCreator('shared', 'x', null, Date.now(), 'bogus').changed, 1);
+});
+
 test('listMeta searches captions and filters on tags by origin', (t) => {
   const s = store(t);
   const a = s.upsert({ key: 'a', creator: 'ann', title: 'alpha' }, 1);
