@@ -60,6 +60,7 @@ const {
 } = require('./download-params');
 const { foldName, plainName, titleClose } = require('./name-match');
 const { splitArtists, splitList, splitGenres, addEntity, joinEntityRuns } = require('./name-lists');
+const { saveBookMetadata } = require('./book-metadata');
 const { musicNorm, artistParts, titleCandidates, namedIn } = require('./music-match');
 const { cleanRuleStr, rulePatternError, ruleTextMatch } = require('./rule-patterns');
 const { isTransientDownloadError, countsAsWatchFailure, retryDelayMs, isRetryableError } = require('./retry-errors');
@@ -9836,6 +9837,7 @@ async function produceAudio(job, meta, params, onProgress) {
         return name;
       });
       await saveBookCover(meta, libDir);
+      if (!bl.episodes) saveBookMetadata(book, libDir);
       const libPath = path.join(libDir, finalName);
       recordJobHistory(meta, params, `${bl.shelf}/${book.author}`, finalName, false);
       finishJob(job, {
@@ -10046,6 +10048,7 @@ async function produceCut(job, meta, params, onProgress) {
         return names;
       });
       await saveBookCover(meta, dir);
+      if (!bl.episodes) saveBookMetadata(book, dir);
     } else {
       fs.mkdirSync(dir, { recursive: true });
       savedNames = [];
