@@ -1516,12 +1516,12 @@
         source: 'adshortis', className: 'ads-creator-head',
         loading: h('p', { class: 'muted' }, 'Loading creator ...'),
         tabs: {
-          videos: { label: 'Clips' },
+          all: true, videos: true,
           photos: { available: false, reason: 'Adshortis creators hold clips only.' },
           accounts: true, info: true,
         },
-        activeTab: 'videos',
-        panels: { videos: [mediaControls, clipsNote, grid, pager] },
+        activeTab: 'all',
+        panels: { all: [mediaControls, clipsNote, grid, pager], videos: [mediaControls, clipsNote, grid, pager] },
       });
 
       const clipsQuery = (cursor, dir) => {
@@ -1681,17 +1681,22 @@
           followNode: followBtn,
           extra,
           tabs: {
-            videos: { label: 'Clips', count: vm.counts.length ? vm.counts[0].value : null },
+            all: { count: vm.counts.length ? vm.counts[0].value : null },
+            videos: { count: vm.counts.length ? vm.counts[0].value : null },
             photos: { available: false, reason: 'Adshortis creators hold clips only.' },
             accounts: true, info: true,
           },
           panels: {
+            all: [mediaControls, clipsNote, grid, pager],
             videos: [mediaControls, clipsNote, grid, pager],
             accounts: h('div', null,
               h('p', { class: 'muted small' }, vm.person
                 ? 'Profiles Adshortis itself links under this person. Only these verified members are combined; similar names elsewhere are not.'
                 : 'No linked person is recorded for this creator in Adshortis.'),
-              linked),
+              linked,
+              CR.externalLinkPanel(
+                { app: 'adshortis', kind: 'creator', refId: String(finalId), name: vm.name, audience: 'adult' },
+                { onChanged: () => hub.rerender() })),
           },
           infoOpts: { extra: infoExtra, note: '18+ only. Counts are as Adshortis counts them, not Grabbit downloads.' },
         });
@@ -1870,11 +1875,11 @@
         source: 'adshortis', className: 'ads-person',
         loading: h('p', { class: 'muted' }, 'Loading person ...'),
         tabs: {
-          videos: { label: 'Clips' },
+          all: true, videos: true,
           photos: { available: false, reason: 'Adshortis creators hold clips only.' },
           accounts: true, info: true,
         },
-        activeTab: 'videos',
+        activeTab: 'all',
       });
       function load() {
         shell.updateUniversal({ vm: null, loading: h('p', { class: 'muted' }, 'Loading person ...') });
@@ -1941,6 +1946,7 @@
               subline: 'Person in Adshortis',
               stats: [{ value: profiles.length, label: 'linked profiles' }],
               panels: {
+                all: combined,
                 videos: combined,
                 accounts: h('div', null,
                   h('p', { class: 'muted small' }, 'Profiles Adshortis itself links under this person. Only these verified members belong together; similar names elsewhere are not merged.'),
@@ -1950,7 +1956,10 @@
                       if (!pvm.avatarUrl) pvm.avatarUrl = scopedAvatar(pvm.id);
                       return CR.creatorCard(pvm, { avatarNode: avatarDisc(pvm.name, pvm.avatarUrl, 44) });
                     }))
-                    : empty('No linked profiles.')),
+                    : empty('No linked profiles.'),
+                  CR.externalLinkPanel(
+                    { app: 'adshortis', kind: 'person', refId: String(id), name: d.name || 'Person', audience: 'adult' },
+                    { onChanged: () => hub.rerender() })),
               },
               infoOpts: { extra, note: '18+ only. No follow state of its own is reported for a person; combined clips come from its verified linked profiles.' },
             });

@@ -153,7 +153,7 @@
     const job = api(adultParam(`/api/hub/profiles/${encodeURIComponent(pid)}/media`))
       .then((d) => {
         if (gen !== audienceGen) return;
-        state.profileMedia = { pid, adult, items: d.items || [], hidden: d.hidden || 0, files: d.files || 0, capped: Boolean(d.capped) };
+        state.profileMedia = { pid, adult, items: d.items || [], hidden: d.hidden || 0, files: d.files || 0, capped: Boolean(d.capped), verifiedApps: d.verifiedApps || [] };
       })
       .catch((e) => {
         if (gen === audienceGen) state.profileMedia = { pid, adult, items: [], hidden: 0, files: 0, error: e.message };
@@ -3428,12 +3428,16 @@
         ],
         extra: h('p', { class: 'muted small' }, honesty),
         tabs: {
-          videos: { label: 'Films', count: page.totalFilms },
-          accounts: { available: false, reason: studio ? 'a studio is a library folder, not an account.' : 'a performer is a cast-list name, not an account.' },
+          videos: { count: page.totalFilms },
+          photos: { available: false, reason: 'Adflix holds films only.' },
+          accounts: true,
           info: true,
         },
         activeTab: 'videos',
         panels: {
+          accounts: CR.externalLinkPanel(
+            { app: 'adflix', kind: studio ? 'studio' : 'performer', refId: name, name, audience: 'adult' },
+            { onChanged: () => render(false) }),
           videos: [
             h('div', { class: 'toolbar' },
               h('form', {
@@ -4922,6 +4926,76 @@
     return [h('p', null, h('a', { class: 'back', href: '#/profiles' }, '← All profiles')), box];
   }
 
+
+  // 3.1.2 Accounts-tab verified links for a hub profile: current links,
+  // exact-match suggestions from the other apps' directories, and search.
+  // Audience-scoped by construction: an 18+ profile only ever searches
+  // Adshortis, a general/unclassified one only TikShortis and Social.
+  function hubLinkPanel(p) {
+    const box = h('div', { class: 'u-link-wrap' }, h('p', { class: 'muted small' }, 'Loading verified links ...'));
+    let links = p.links || [];
+    let suggestions = [];
+    const adult = p.status === 'adult';
+    const exact = (v) => String(v || '').toLowerCase().replace(/^@+/, '').replace(/[^\p{L}\p{N}]+/gu, '');
+    const wanted = new Set([p.name, ...p.aliases.map((a) => a.name), ...p.accounts.map((a) => a.handle)].map(exact).filter(Boolean));
+    async function candidates(term) {
+      const out = [];
+      const jobs = [];
+      if (!adult) {
+        jobs.push(api('/api/tik/shorts/creators').then((d) => {
+          for (const c of d.creators || []) {
+            const handle = String(c.name || '').toLowerCase().replace(/[^a-z0-9._]/g, '');
+            if (!handle) continue;
+            out.push({ app: 'tikshortis', kind: 'person', refId: handle, handle, name: c.name, audience: 'general',
+              label: `TikShortis person @${handle}`, detail: `${num(c.clip_count || 0)} clips in TikShortis` });
+          }
+        }).catch(() => {}));
+        jobs.push(api(`/api/egram/api/creators?q=${encodeURIComponent(term)}`).then((d) => {
+          for (const c of d.items || []) {
+            if (!c.handle) continue;
+            out.push({ app: 'social', kind: 'creator', refId: c.handle, handle: c.handle, name: c.display_name || c.handle, audience: 'general',
+              label: `Social & Photos @${c.handle}`, detail: `${num(c.post_count || 0)} posts in Social & Photos` });
+          }
+        }).catch(() => {}));
+      } else {
+        jobs.push(api('/api/ads/creators').then((d) => {
+          for (const c of d.items || []) {
+            if (!c.id) continue;
+            out.push({ app: 'adshortis', kind: 'creator', refId: String(c.id), handle: null, name: c.name, audience: 'adult',
+              label: `Adshortis creator ${c.name}`, detail: `${num(c.count || 0)} clips in Adshortis` });
+          }
+        }).catch(() => {}));
+      }
+      await Promise.all(jobs);
+      const linkedRefs = new Set(links.map((l) => `${l.app}:${l.kind}:${String(l.refId).toLowerCase()}`));
+      return out.filter((c) => !linkedRefs.has(`${c.app}:${c.kind}:${String(c.refId).toLowerCase()}`));
+    }
+    const asCandidate = (c) => ({
+      label: c.label, detail: c.detail,
+      onLink: async () => {
+        await CR.linkApi(`/api/hub/profiles/${p.id}/links`, { app: c.app, kind: c.kind, refId: c.refId, handle: c.handle, name: c.name, audience: c.audience, confirm: true });
+        render(false);
+      },
+    });
+    const paint = () => box.replaceChildren(CR.profileLinkPanel({
+      links,
+      suggestions: suggestions.map(asCandidate),
+      emptyText: 'No verified link to another app yet. Confirm a suggestion or search below; nothing links itself.',
+      searchLabel: adult ? 'Search Adshortis creators to link' : 'Search TikShortis / Social & Photos to link',
+      onSearch: async (term) => {
+        const t = exact(term);
+        return (await candidates(term)).filter((c) => exact(c.handle).includes(t) || exact(c.name).includes(t)).slice(0, 20).map(asCandidate);
+      },
+      onUnlink: async (l) => { await CR.linkApi(`/api/hub/profile-links/${l.id}/unlink`, { confirm: true }); render(false); },
+    }));
+    paint();
+    candidates(p.name).then((all) => {
+      suggestions = all.filter((c) => wanted.has(exact(c.handle)) || wanted.has(exact(c.name))).slice(0, 10);
+      if (suggestions.length) paint();
+    }).catch(() => {});
+    return box;
+  }
+
   function profileDetail(p, platforms) {
     const datalist = h('datalist', { id: 'platformList' }, platforms.map((x) => h('option', { value: x })));
     const name = h('input', { class: 'field', value: p.name, maxlength: 100, 'aria-label': 'Name' });
@@ -5007,7 +5081,8 @@
         photos: profileGallery(p, 'image'),
         videos: profileGallery(p, 'video'),
         accounts: h('div', null,
-          h('p', { class: 'muted small' }, 'Linked accounts are the verified records on this profile (recorded by you or an importer). Matching handle text elsewhere is not merged automatically, and name-matched library folders are labelled as such in the media tabs — they are not a verified link to Adshortis or Adflix.'),
+          h('p', { class: 'muted small' }, 'Linked accounts are the verified records on this profile (recorded by you or an importer). Matching handle text elsewhere is not merged automatically. A verified profile link below is your confirmed record that this is the same creator in another app; folder sources of a linked app are then labelled verified.'),
+          hubLinkPanel(p),
           manage),
         info: h('div', { class: 'u-panel-body' }, lead,
           h('p', { class: 'muted small' }, 'Media on this page comes from the library folders matched to this profile\'s names. Folder matching by name is labelled as such and is not a verified identity link to Adshortis or Adflix.')),
@@ -5020,7 +5095,24 @@
   // The profile's files in the view on screen, as loaded with its page.
   function profileItems(p) {
     const pm = state.profileMedia;
-    return pm && pm.pid === p.id && pm.adult === inAdultView() ? pm.items : [];
+    if (!pm || pm.pid !== p.id || pm.adult !== inAdultView()) return [];
+    // 3.1.2 display dedupe: the same clip in the Tikshortis library and a
+    // tiktok/facebook folder is one post with both source badges; counts
+    // on this page are the deduped counts. Exact keys only (creators.js).
+    if (!pm.dedupedItems) {
+      const seenIds = new Set();
+      const unique = pm.items.filter((it) => {
+        const key = String(it.id || '');
+        if (!key || seenIds.has(key)) return !key;
+        seenIds.add(key);
+        return true;
+      });
+      pm.dedupedItems = CR.dedupeMediaItems(unique.map((it) => ({
+        ...it,
+        sourceLabel: it.site || it.place || it.channel || null,
+      }))).items;
+    }
+    return pm.dedupedItems;
   }
 
   // `p.files` counts every download the registry remembers, including files
@@ -5029,8 +5121,8 @@
     const pm = state.profileMedia;
     if (!pm || pm.pid !== p.id || pm.adult !== inAdultView()) return '… in the library';
     if (pm.error) return 'library unavailable';
-    const n = pm.items.length + (pm.hidden || 0);
-    return `${num(n)}${pm.capped ? '+' : ''} in the library`;
+    const n = profileItems(p).length + (pm.hidden || 0);
+    return `${num(n)}${pm.capped ? '+' : ''} in the library (duplicates shown once)`;
   }
 
   function profileHeaderOpts(p) {
@@ -5066,13 +5158,7 @@
   function profileGallery(p, kindFilter = 'all') {
     // Display dedupe: the same library object matched via two names or
     // folders is shown once (U5). Nothing on disk changes.
-    const seenIds = new Set();
-    const mine = profileItems(p).filter((it) => {
-      const key = String(it.id || '');
-      if (!key || seenIds.has(key)) return !key;
-      seenIds.add(key);
-      return true;
-    });
+    const mine = profileItems(p);
     const pm = state.profileMedia || {};
     const adult = inAdultView();
     let shown = PF_PAGE;
@@ -5083,6 +5169,7 @@
       source: it.site || it.channel || it.place || null,
       sourceLabel: it.site || it.place || it.channel || null,
     })]));
+    for (const [it, m] of models) if (it.sources) m.sources = it.sources;
     const grid = CR.applyMediaLayout(h('div', { class: 'pf-grid' }), layout);
     const more = h('div', { class: 'toolbar' });
     const draw = () => {
@@ -5112,7 +5199,7 @@
       sorts: [['source', 'Newest first'], ['old', 'Oldest first'], ['title', 'Title A-Z']],
       sort,
       onSort: (v) => { sort = v; shown = PF_PAGE; draw(); },
-      note: 'Folder sources are name-matched library files, not verified links.',
+      note: CR.folderSourceNote(pm.verifiedApps || (p.links || []).filter((l) => l.audienceOk).map((l) => l.app)),
     });
     draw();
     const notes = [];

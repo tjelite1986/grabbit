@@ -1852,8 +1852,14 @@
             c.limited ? h('p', { class: 'muted small sg-limited' }, 'Known only from mentions in other posts. Not classified yet.') : null,
             lane === 'review' && canClassify() ? classifyCreatorButtons([c.handle], () => { location.hash = link('review'); }) : null),
           tabs: { all: { count: c.limited ? null : posts }, photos: true, videos: true, accounts: true, info: true },
-          panels: { all: body, photos: body, videos: body },
-          accountsOpts: { note: 'No verified cross-app link is recorded for Social & Photos creators, so no media from other apps is combined here. Mentions prove only a mention.' },
+          panels: {
+            all: body, photos: body, videos: body,
+            accounts: h('div', null,
+              h('p', { class: 'muted small' }, 'Mentions prove only a mention. A verified link below is your confirmed record that this is the same creator in Manage Profiles.'),
+              CR.externalLinkPanel(
+                { app: 'social', kind: 'creator', refId: handle, handle, name: c.display_name || handle, audience: vm.audience },
+                { onChanged: () => hub.rerender() })),
+          },
           infoOpts: { note: lane === 'review' ? 'Review lane: unclassified only, labelled as such.' : 'General lane only.' },
         });
       }).catch((e) => { if (live(gen)) shell.updateUniversal({ loading: empty(e.status === 404 ? 'This creator is not in Social & Photos.' : e.message) }); });

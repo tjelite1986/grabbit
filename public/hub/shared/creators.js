@@ -744,7 +744,15 @@
       width, height,
       aspect: width && height ? width / height : null,
       audience: normaliseAudience(it.audience || defaults.audience),
-      title: String(it.title || it.filename || defaults.title || ''),
+      title: displayTitle({ caption: it.caption, title: it.title || defaults.title, filename: it.filename }),
+      filename: it.filename || null,
+      caption: it.caption || null,
+      sourceUrl: it.sourceUrl || null,
+      itemKey: it.itemKey || null,
+      sourceId: it.sourceId ?? null,
+      sha256: it.sha256 || null,
+      thumbnail: it.thumbnail || null,
+      sources: Array.isArray(it.sources) ? it.sources.slice() : null,
       time: Number.isFinite(it.time) ? it.time : Number.isFinite(it.mtime) ? it.mtime : null,
     };
   }
@@ -783,8 +791,10 @@
   // tile itself (link, click, player routing) is untouched inside.
   function universalMediaCard(tileNode, model) {
     const m = model || {};
+    const sourceBadges = (m.sources && m.sources.length ? m.sources : [m.sourceLabel].filter(Boolean))
+      .map((label) => el('span', { class: 'u-media-badge u-media-source', title: `Source: ${label}` }, label));
     const badges = [
-      m.sourceLabel ? el('span', { class: 'u-media-badge u-media-source', title: `Source: ${m.sourceLabel}` }, m.sourceLabel) : null,
+      ...sourceBadges,
       m.seen === true ? el('span', { class: 'u-media-badge u-media-seen' }, 'Seen') : null,
       m.seen === false ? el('span', { class: 'u-media-badge u-media-unseen' }, 'Unseen') : null,
       m.duration !== null && m.duration !== undefined
@@ -1166,6 +1176,220 @@
     method: following ? 'DELETE' : 'POST',
   });
 
+  // --- 3.1.2: verified cross-app links + exact media dedupe -----------------
+  // Pure models/panels like the rest of this file: callers fetch and confirm;
+  // nothing here links, unlinks or classifies by itself. A suggestion is an
+  // exact name/handle match shown for the owner's confirm, never applied.
+  const LINK_APP_LABELS = { tikshortis: 'TikShortis', social: 'Social & Photos', adshortis: 'Adshortis', adflix: 'Adflix' };
+  const linkLabel = (l) => `${LINK_APP_LABELS[l.app] || l.app} ${l.kind} ${l.handle ? '@' + l.handle : (l.name || l.refId)}`;
+  // Audience rule mirrored for display only (server enforces on write):
+  // 18+ only to 18+; general and unclassified may link, never to 18+.
+  const linkAudienceOk = (a, b) => (normaliseAudience(a) === 'adult') === (normaliseAudience(b) === 'adult');
+
+  // A title that is only a raw id (digits / hex / a long token) is not a
+  // caption; a real caption from a linked source wins over it.
+  const isRawIdTitle = (t) => {
+    const v = String(t || '').trim();
+    return !v || /^[\d][\d._-]*$/.test(v) || /^[0-9a-f]{16,}$/i.test(v) || /^\S{24,}$/.test(v);
+  };
+  const displayTitle = (item) => {
+    const it = item || {};
+    const cands = [it.caption, it.title, it.filename].filter((x) => typeof x === 'string' && x.trim());
+    return cands.find((x) => !isRawIdTitle(x)) || cands[0] || '';
+  };
+  // Exact dedupe key, or null when nothing stable identifies the clip.
+  // Sources, strongest first: sha256, an explicit source id / registry
+  // itemKey (id:<site>:<id>), a long numeric id in the source URL, then a
+  // long numeric id embedded in filename/title (TikTok/Facebook ids ride
+  // in file names). Title text alone never makes a key: two distinct
+  // clips that merely share a caption stay two clips.
+  function mediaDedupeKey(item) {
+    const it = item || {};
+    if (typeof it.sha256 === 'string' && /^[0-9a-f]{32,}$/i.test(it.sha256)) return `sha:${it.sha256.toLowerCase()}`;
+    if (typeof it.itemKey === 'string' && /^id:[^:]+:.+/.test(it.itemKey)) return `item:${it.itemKey.toLowerCase()}`;
+    if (it.sourceId != null && String(it.sourceId).trim()) {
+      return `src:${String(it.site || it.source || '').toLowerCase()}:${String(it.sourceId).trim().toLowerCase()}`;
+    }
+    const url = String(it.sourceUrl || '');
+    const um = /(?:video|reel|watch|p|status)[=/](\d{8,})/i.exec(url) || /[?&]v=(\d{8,})/.exec(url);
+    if (um) return `urlid:${um[1]}`;
+    for (const text of [it.filename, it.title]) {
+      const m = /(?:^|[^\d])(\d{10,})(?:[^\d]|$)/.exec(String(text || ''));
+      if (m) return `fileid:${m[1]}`;
+    }
+    return null;
+  }
+  // Display dedupe of a combined list: the same clip from two sources is
+  // shown once, carrying every source badge, the best (caption) title and
+  // a thumbnail when any copy has one. Exact keys only (above); items
+  // without a key are never merged. Input untouched.
+  function dedupeMediaItems(items) {
+    const out = [];
+    const byKey = new Map();
+    let deduped = 0;
+    for (const raw of items || []) {
+      const it = { ...raw };
+      it.sources = [...new Set([...(it.sources || []), it.sourceLabel || it.source].filter(Boolean))];
+      it.title = displayTitle(it);
+      const key = mediaDedupeKey(it);
+      it.dedupeKey = key;
+      if (key && byKey.has(key)) {
+        deduped++;
+        const kept = byKey.get(key);
+        kept.sources = [...new Set([...kept.sources, ...it.sources])];
+        kept.sourceLabel = kept.sources.join(' + ');
+        if (isRawIdTitle(kept.title) && !isRawIdTitle(it.title)) kept.title = it.title;
+        if (!kept.thumbnail && it.thumbnail) kept.thumbnail = it.thumbnail;
+        if (kept.duration == null && it.duration != null) kept.duration = it.duration;
+        kept.copies = (kept.copies || 1) + 1;
+        continue;
+      }
+      if (key) byKey.set(key, it);
+      out.push(it);
+    }
+    return { items: out, deduped };
+  }
+  // Folder-source honesty label: verified only when a verified link to
+  // that app exists; otherwise the name-matched wording stays.
+  function folderSourceNote(verifiedApps) {
+    const apps = (verifiedApps || []).map((a) => LINK_APP_LABELS[a] || a);
+    return apps.length
+      ? `Folder sources from ${apps.join(', ')} are verified-linked to this profile; other folder sources are name-matched, not verified. Duplicates across sources are shown once.`
+      : 'Folder sources are name-matched library files, not verified links. Link this profile in Accounts to verify a source. Duplicates across sources are shown once.';
+  }
+
+  // Accounts-tab link panel. opts: links (current, with audienceOk),
+  // suggestions [{label, detail, onLink}], onUnlink(link), onSearch(q)
+  // -> Promise<[{label, detail, onLink}]>, searchLabel, emptyText,
+  // confirmFn(text)->bool. Link/unlink always ask first; a suggestion
+  // button does nothing until the owner confirms.
+  function profileLinkPanel(opts = {}) {
+    const confirmFn = opts.confirmFn || ((t) => typeof confirm === 'function' && confirm(t));
+    const box = el('div', { class: 'u-link-panel' });
+    const status = el('p', { class: 'muted small', role: 'status' });
+    const resultBox = el('div', { class: 'u-link-results' });
+    const candidateRow = (c, verb) => el('div', { class: 'u-link-row' },
+      el('span', null, el('b', null, c.label), c.detail ? el('span', { class: 'muted small' }, ` — ${c.detail}`) : null),
+      el('button', {
+        type: 'button', class: 'btn small',
+        onclick: async (e) => {
+          if (!confirmFn(`${verb} ${c.label}? This records a verified link; no media is moved or merged.`)) return;
+          e.currentTarget.disabled = true;
+          try { await c.onLink(); } catch (err) { status.textContent = err.message; e.currentTarget.disabled = false; }
+        },
+      }, verb));
+    const parts = [el('h3', { class: 'u-link-title' }, 'Verified profile links')];
+    const links = opts.links || [];
+    if (links.length) {
+      parts.push(el('div', { class: 'u-link-list' }, links.map((l) => el('div', { class: 'u-link-row' },
+        el('span', null,
+          el('span', { class: 'chip' }, linkLabel(l)),
+          ' ', audienceBadge(l.audience),
+          l.audienceOk === false
+            ? el('span', { class: 'bad-t small' }, ' audience changed since linking — not combined; unlink or re-check')
+            : el('span', { class: 'muted small' }, ' verified')),
+        el('button', {
+          type: 'button', class: 'btn small ghost danger',
+          onclick: async (e) => {
+            if (!confirmFn(`Unlink ${linkLabel(l)}? The profiles and their media stay; only the verified link goes.`)) return;
+            e.currentTarget.disabled = true;
+            try { await opts.onUnlink(l); } catch (err) { status.textContent = err.message; e.currentTarget.disabled = false; }
+          },
+        }, 'Unlink')))));
+    } else {
+      parts.push(el('p', { class: 'muted small' }, opts.emptyText || 'No verified link yet. A matching name or handle elsewhere is only a suggestion until you confirm it.'));
+    }
+    if ((opts.suggestions || []).length) {
+      parts.push(el('h4', { class: 'u-link-sub' }, 'Suggestions (exact name or handle — confirm to link)'));
+      parts.push(el('div', { class: 'u-link-list' }, opts.suggestions.map((c) => candidateRow(c, 'Link'))));
+    }
+    if (opts.onSearch) {
+      const input = el('input', { type: 'search', class: 'field', placeholder: opts.searchLabel || 'Search to link', 'aria-label': opts.searchLabel || 'Search to link' });
+      const run = async () => {
+        const q = input.value.trim();
+        if (!q) return;
+        status.textContent = 'Searching ...';
+        try {
+          const hits = await opts.onSearch(q);
+          status.textContent = hits.length ? '' : 'No match. Try the exact handle or name.';
+          resultBox.replaceChildren(...hits.map((c) => candidateRow(c, 'Link')));
+        } catch (err) { status.textContent = err.message; }
+      };
+      input.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); run(); } });
+      parts.push(el('div', { class: 'u-link-search' }, input,
+        el('button', { type: 'button', class: 'btn small ghost', onclick: run }, 'Search')));
+    }
+    parts.push(status, resultBox);
+    box.replaceChildren(...parts);
+    return box;
+  }
+
+  // Thin client for the hub link endpoints (the one fetching helper in
+  // this file; everything above stays pure). Same-origin, admin session.
+  async function linkApi(path, body) {
+    const r = await fetch(path, {
+      credentials: 'same-origin',
+      headers: { accept: 'application/json', ...(body ? { 'content-type': 'application/json' } : {}) },
+      method: body ? 'POST' : 'GET',
+      body: body ? JSON.stringify(body) : undefined,
+    });
+    const d = await r.json().catch(() => null);
+    if (!r.ok || !d || d.ok === false) throw new Error((d && d.error) || `HTTP ${r.status}`);
+    return d;
+  }
+  // Accounts-tab panel for an external entry (TikShortis/Social/Adshortis/
+  // Adflix): current verified link to a hub profile, exact-match
+  // suggestions, search hub profiles and link, unlink. identity:
+  // { app, kind, refId, handle, name, audience }. opts.onChanged(links)
+  // fires after a link/unlink so the entry can repaint its header/media.
+  function externalLinkPanel(identity, opts = {}) {
+    const box = el('div', { class: 'u-link-wrap' }, el('p', { class: 'muted small' }, 'Loading verified links ...'));
+    const q = new URLSearchParams(Object.entries(identity).filter(([, v]) => v != null && v !== ''));
+    let links = [];
+    let suggestions = [];
+    const paint = () => {
+      box.replaceChildren(profileLinkPanel({
+        links,
+        suggestions: suggestions.map((sg) => ({
+          label: `Manage Profiles: ${sg.name}`,
+          detail: `${sg.reason} (${audienceLabel(sg.status)})`,
+          onLink: () => doLink(sg.profileId),
+        })),
+        emptyText: 'No verified link to a Manage Profiles profile yet. A matching name or handle is only a suggestion until you confirm it.',
+        searchLabel: 'Search Manage Profiles to link',
+        onSearch: async (term) => {
+          const d = await linkApi(`/api/hub/profiles?q=${encodeURIComponent(term)}&limit=20`);
+          return (d.items || [])
+            .filter((pr) => linkAudienceOk(pr.status, identity.audience))
+            .filter((pr) => !links.some((l) => l.profileId === pr.id))
+            .map((pr) => ({
+              label: `Manage Profiles: ${pr.name}`,
+              detail: `${audienceLabel(pr.status)} · ${pr.files} downloaded`,
+              onLink: () => doLink(pr.id),
+            }));
+        },
+        onUnlink: async (l) => {
+          await linkApi(`/api/hub/profile-links/${l.id}/unlink`, { confirm: true });
+          await load();
+          if (opts.onChanged) opts.onChanged(links);
+        },
+      }));
+    };
+    const doLink = async (profileId) => {
+      await linkApi(`/api/hub/profiles/${profileId}/links`, { ...identity, confirm: true });
+      await load();
+      if (opts.onChanged) opts.onChanged(links);
+    };
+    const load = async () => {
+      const d = await linkApi(`/api/hub/profile-links?${q}`);
+      links = d.links || [];
+      suggestions = d.suggestions || [];
+      paint();
+    };
+    load().catch((e) => box.replaceChildren(el('p', { class: 'muted small' }, `Verified links unavailable: ${e.message}`)));
+    return box;
+  }
+
   const creators = {
     fromHubProfile,
     fromAdsCreator,
@@ -1219,6 +1443,8 @@
     httpsCreatorLinks,
     cursorValue,
     followTogglePlan,
+    LINK_APP_LABELS, linkLabel, linkAudienceOk, isRawIdTitle, displayTitle,
+    mediaDedupeKey, dedupeMediaItems, folderSourceNote, profileLinkPanel, linkApi, externalLinkPanel,
   };
   shared.creators = creators;
   if (typeof module !== 'undefined' && module.exports) module.exports = creators;

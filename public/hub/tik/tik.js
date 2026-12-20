@@ -1195,12 +1195,12 @@
       const shell = CR.universalProfile({
         source: 'tikshortis', num,
         tabs: {
-          videos: { label: 'Clips' },
+          all: true, videos: true,
           photos: { available: false, reason: 'TikShortis profiles hold clips only.' },
           accounts: true, info: true,
         },
-        activeTab: 'videos',
-        panels: { videos: clips },
+        activeTab: 'all',
+        panels: { all: clips, videos: clips },
       });
       call(`shorts/profiles/${id}`).then((d) => {
         if (!live(gen)) return;
@@ -1219,9 +1219,19 @@
             h('a', { class: 'btn small ghost', href: link(`person/${enc(p.handle || handleOf(p.name))}`) }, 'All handles of this person'),
             isAdmin() ? h('a', { class: 'btn small ghost', href: link(`profile/${id}/candidates`) }, 'Source videos') : null),
           tabs: {
-            videos: { label: 'Clips', count: Number.isFinite(p.clip_count) ? p.clip_count : null },
+            all: { count: Number.isFinite(p.clip_count) ? p.clip_count : null },
+            videos: { count: Number.isFinite(p.clip_count) ? p.clip_count : null },
             photos: { available: false, reason: 'TikShortis profiles hold clips only.' },
             accounts: true, info: true,
+          },
+          panels: {
+            all: clips, videos: clips,
+            accounts: h('div', null,
+              h('p', { class: 'muted small' }, 'External links are claims recorded on this TikShortis profile, shown as links only; they do not merge media from other apps.'),
+              linksRow(id, d.links || []),
+              CR.externalLinkPanel(
+                { app: 'tikshortis', kind: 'profile', refId: String(id), handle: p.handle || handleOf(p.name), name: p.name, audience: 'general' },
+                { onChanged: () => hub.rerender() })),
           },
           accountsOpts: {
             note: 'External links are claims recorded on this TikShortis profile, shown as links only; they do not merge media from other apps.',
@@ -1309,17 +1319,11 @@
       const gen = generation;
       const handle = handleOf(r.sub[1]);
       if (!handle) return [pageHead('Person'), empty('No such person.')];
-      // Linked profiles as shared creator rows (3.1 P4). Members arrive as
-      // handles only, so the rows carry no invented counts; each still opens
-      // that handle's person page, and identityKey stays display-only (no
-      // cross-app navigation is built from it).
       const also = h('div', null);
       const switchSlot = h('div', null);
       const gridSlot = h('div', null);
+      const combinedSlot = h('div', null, h('p', { class: 'muted' }, 'Loading combined media ...'));
       const lq = lengthQuery(r);
-      // U5: combined clips come from TikShortis' own person link only.
-      // All linked = the person feed; a single source = that member
-      // handle's feed. The grid dedupes clip ids while paging.
       const paintGrid = (sourceHandle) => {
         const scoped = sourceHandle || handle;
         fill(gridSlot, grid({
@@ -1331,53 +1335,167 @@
           universal: true,
         }));
       };
-      // The chosen source survives a filter change and Back from the player
-      // (both rebuild this page): kept per person for this module instance.
       const kept = S.personSource && S.personSource.person === handle ? S.personSource.source : '';
       const pickSource = (source) => {
         S.personSource = { person: handle, source: source || '' };
         paintGrid(source);
       };
       paintGrid(kept);
-      call(`shorts/people/${enc(handle)}`).then((d) => {
-        if (!live(gen)) return;
-        const m = (d.person && d.person.members) || [];
-        const members = [...new Set(m.map((x) => handleOf(x)).filter(Boolean))];
-        // A kept source that is no longer a linked member falls back to all.
-        const active = kept && members.length > 1 && members.includes(kept) ? kept : '';
-        if (kept && !active) pickSource('');
-        if (members.length > 1) {
-          fill(switchSlot,
-            CR.universalSourceSwitch(members.map((x) => ({ id: x, label: `@${x}` })), active, pickSource),
-            h('p', { class: 'muted small' }, 'Combined from the handles TikShortis links under this person only.'));
-        }
-        fill(also, ...(m.length
-          ? [h('h2', { class: 'section' }, 'Linked profiles'),
-            h('div', { class: 'creator-rows' }, m.map((x) => {
-              const vm = CR.fromTikCreator({ name: x }, { href: link(`person/${enc(x)}`) });
-              return CR.creatorCard(vm, { num, subline: vm.accounts[0] ? vm.accounts[0].identityKey : null, hideCounts: true });
-            }))]
-          : []));
-      }).catch((e) => { if (live(gen)) fill(also, e.status === 404 ? h('p', { class: 'muted' }, 'Nobody uses this handle.') : h('p', { class: 'err' }, `Linked profiles unavailable: ${e.message}`)); });
       const vm = CR.fromTikCreator({ name: handle }, { href: link(`person/${enc(handle)}`) });
-      return [CR.universalProfile({
+      const shell = CR.universalProfile({
         vm, num,
         nameText: `@${handle}`,
         subline: 'Person in TikShortis — linked handles share this clip list',
         tabs: {
-          videos: { label: 'Clips' },
+          all: true, videos: true,
           photos: { available: false, reason: 'TikShortis profiles hold clips only.' },
           accounts: true, info: true,
         },
-        activeTab: 'videos',
+        activeTab: 'all',
         panels: {
+          all: combinedSlot,
           videos: h('div', null, switchSlot, gridSlot),
           accounts: h('div', null,
             h('p', { class: 'muted small' }, 'Handles TikShortis itself links under this person. Only these verified members are combined; similar names elsewhere are not.'),
-            also),
+            also,
+            CR.externalLinkPanel(
+              { app: 'tikshortis', kind: 'person', refId: handle, handle, name: handle, audience: 'general' },
+              { onChanged: () => hub.rerender() })),
         },
-        infoOpts: { note: 'General channel only. Member counts are not reported per handle here, so none are shown.' },
-      })];
+        infoOpts: { note: 'General channel only. Counts are labelled by source and never summed.' },
+      });
+      // 3.1.2 one profile everywhere: when this person is verified-linked
+      // to a hub profile, the header is that profile (name, real avatar
+      // from the TikShortis profile, labelled counts from each source)
+      // and All combines TikShortis clips with the hub profile's media,
+      // exact-deduped with both source badges. Unlinked, All is the
+      // TikShortis person feed exactly as before.
+      (async () => {
+        const [people, cat, linkData] = await Promise.allSettled([
+          call(`shorts/people/${enc(handle)}`),
+          catalogue(),
+          CR.linkApi(`/api/hub/profile-links?app=tikshortis&kind=person&refId=${enc(handle)}&handle=${enc(handle)}&audience=general`),
+        ]);
+        if (!live(gen)) return;
+        let members = [];
+        if (people.status === 'fulfilled') {
+          const m = (people.value.person && people.value.person.members) || [];
+          members = [...new Set(m.map((x) => handleOf(x)).filter(Boolean))];
+          const active = kept && members.length > 1 && members.includes(kept) ? kept : '';
+          if (kept && !active) pickSource('');
+          if (members.length > 1) {
+            fill(switchSlot,
+              CR.universalSourceSwitch(members.map((x) => ({ id: x, label: `@${x}` })), active, pickSource),
+              h('p', { class: 'muted small' }, 'Combined from the handles TikShortis links under this person only.'));
+          }
+          fill(also, ...(m.length
+            ? [h('h2', { class: 'section' }, 'Linked profiles'),
+              h('div', { class: 'creator-rows' }, m.map((x) => {
+                const mvm = CR.fromTikCreator({ name: x }, { href: link(`person/${enc(x)}`) });
+                return CR.creatorCard(mvm, { num, subline: mvm.accounts[0] ? mvm.accounts[0].identityKey : null, hideCounts: true });
+              }))]
+            : []));
+        } else {
+          fill(also, people.reason && people.reason.status === 404
+            ? h('p', { class: 'muted' }, 'Nobody uses this handle.')
+            : h('p', { class: 'err' }, `Linked profiles unavailable: ${people.reason ? people.reason.message : ''}`));
+        }
+        const creators = cat.status === 'fulfilled' ? (cat.value.creators || []) : [];
+        const mine = creators.find((c) => handleOf(c.name) === handle)
+          || creators.find((c) => members.includes(handleOf(c.name)));
+        const links = linkData.status === 'fulfilled' ? (linkData.value.links || []).filter((l) => l.audienceOk) : [];
+        const hubLink = links[0] || null;
+        let hubItems = [];
+        let hubProfile = null;
+        if (hubLink) {
+          const [media, prof] = await Promise.allSettled([
+            CR.linkApi(`/api/hub/profiles/${hubLink.profileId}/media`),
+            CR.linkApi(`/api/hub/profiles/${hubLink.profileId}`),
+          ]);
+          if (!live(gen)) return;
+          if (media.status === 'fulfilled') hubItems = media.value.items || [];
+          if (prof.status === 'fulfilled') hubProfile = prof.value.profile;
+        }
+        const hubDeduped = CR.dedupeMediaItems(hubItems.map((it) => ({
+          ...it, sourceLabel: it.site || it.place || it.channel || 'Library',
+        }))).items;
+        const stats = [];
+        if (mine && Number.isFinite(mine.clip_count)) stats.push({ value: mine.clip_count, label: 'clips in TikShortis' });
+        if (mine && Number.isFinite(mine.like_count)) stats.push({ value: mine.like_count, label: 'likes in TikShortis' });
+        if (hubLink) stats.push({ value: hubDeduped.length, label: 'posts in library (duplicates shown once)' });
+        if (hubProfile && hubProfile.accounts && hubProfile.accounts.length) {
+          vm.accounts = hubProfile.accounts.map((a) => ({ platform: a.platform, handle: a.handle, label: `${a.platform} @${a.handle}`, url: a.url || null }));
+        }
+        shell.updateUniversal({
+          vm,
+          nameText: hubLink ? (hubLink.profileName || `@${handle}`) : `@${handle}`,
+          subline: `@${handle} · Person in TikShortis${hubLink ? ' · verified-linked to Manage Profiles' : ''}`,
+          avatarImgSrc: mine ? avatarOf(mine.id, mine.avatar_checked_at) : null,
+          onAvatarError: (e) => e.currentTarget.remove(),
+          stats,
+          showAccounts: !!hubLink,
+          tabs: {
+            all: { count: hubLink ? null : (mine && Number.isFinite(mine.clip_count) ? mine.clip_count : null) },
+            videos: { count: mine && Number.isFinite(mine.clip_count) ? mine.clip_count : null },
+            photos: { available: false, reason: 'TikShortis profiles hold clips only.' },
+            accounts: true, info: true,
+          },
+        });
+        // Combined All: TikShortis feed page + hub media, deduped exact.
+        try {
+          const feed = await call(`shorts/feed?channel=main&handle=${enc(handle)}&limit=60`);
+          if (!live(gen)) return;
+          const tikItems = (feed.items || []).map((s) => {
+            const parts = splitCaption(s.caption);
+            return {
+              id: `tik-${s.id}`, kind: 'video', title: parts.title || `@${handle}`,
+              caption: parts.title, sourceUrl: parts.source, sourceLabel: 'TikShortis',
+              thumbnail: posterOf(s), duration: s.duration, seen: !!s.viewer_seen,
+              time: s.created_at ? Date.parse(String(s.created_at).replace(' ', 'T') + 'Z') : null,
+              href: link('watch', { handle, focus: s.id }), audience: 'general',
+            };
+          });
+          const hubMapped = hubDeduped.map((it) => ({
+            ...it, href: `#/profiles?id=${hubLink.profileId}`,
+          }));
+          const combined = CR.dedupeMediaItems([...tikItems, ...hubMapped]);
+          let sourceFilter = '';
+          const gridEl = CR.applyMediaLayout(h('div', { class: 'pf-grid' }), 'portrait');
+          const note = h('p', { class: 'muted small', role: 'status' });
+          const draw = () => {
+            const shownItems = combined.items.filter((it) => !sourceFilter
+              || (it.sources || [it.sourceLabel]).includes(sourceFilter));
+            note.textContent = `${num(shownItems.length)} posts shown`
+              + `${combined.deduped ? ` (${num(combined.deduped)} duplicate${combined.deduped === 1 ? '' : 's'} across sources shown once)` : ''}`
+              + `${hubLink ? ' · verified-linked sources combined' : ' · TikShortis only — link in Accounts to combine other sources'}`
+              + ' · first TikShortis page; Videos has the full list.';
+            CR.fillMediaGrid(gridEl, shownItems.map((it) => {
+              const model = CR.mediaItemModel(it, { audience: 'general' });
+              model.sources = it.sources || [it.sourceLabel].filter(Boolean);
+              const tile = h('a', { class: 'tile', href: it.href },
+                it.thumbnail ? h('img', { src: it.thumbnail, alt: '', loading: 'lazy', 'data-media-bg': '1', onerror: (e) => e.currentTarget.remove() }) : null,
+                h('span', { class: 'tik-tile-cap' }, h('span', { class: 'tik-tile-t' }, model.title)));
+              return CR.universalMediaCard(tile, model);
+            }), h('p', { class: 'empty' }, 'No clips yet.'));
+          };
+          const sources = CR.mediaSources(combined.items.map((it) => ({
+            source: (it.sources || [])[0], sourceLabel: (it.sources || [])[0],
+          })));
+          fill(combinedSlot,
+            CR.universalMediaControls({
+              layout: 'portrait',
+              onLayout: (v) => CR.applyMediaLayout(gridEl, v),
+              sources: sources.length > 1 ? sources : null,
+              source: sourceFilter,
+              onSource: (v) => { sourceFilter = v; draw(); },
+            }),
+            note, gridEl);
+          draw();
+        } catch (e) {
+          if (live(gen)) fill(combinedSlot, h('p', { class: 'err' }, `Combined media unavailable: ${e.message}`));
+        }
+      })();
+      return [shell];
     }
 
     function viewPlaylists() {
