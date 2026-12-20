@@ -4152,7 +4152,7 @@ try {
   const c = ITEM_STORE.counts();
   console.log(
     `items.db: ${c.items} items (${c.general} general, ${c.adult} 18+, ${c.unknown} unclassified), ` +
-    `${c.deliveries} deliveries; registry has ${r.registryItems} items, ${r.added} added, ${r.tightened} tightened`
+    `${c.deliveries} deliveries; registry has ${r.registryItems} items, ${r.added} added, ${r.tightened} tightened, ${r.filled} filled`
   );
 } catch (e) {
   ITEM_STORE = null;
