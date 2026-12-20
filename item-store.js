@@ -432,23 +432,38 @@ function canonicalItemKey(key) {
 // key is the same item, and `yt:<id>` beside `id:youtube:<id>` is one item.
 function registryItems(registry) {
   const byEntry = new Map();
-  const seen = new Set();
+  const byKey = new Map();
   const items = [];
   const ident = (e) => `${e.filename || ''}\u0000${Number(e.at) || 0}`;
   const keys = Object.keys(registry || {});
   const isId = (k) => k.startsWith('id:') || k.startsWith('yt:');
+  // A key folded into an item already kept still carries its signals: an 18+
+  // channel makes the kept item 18+, and a known audio library fills a gap.
+  // The entry is copied, never changed in the registry.
+  const absorb = (item, e) => {
+    const adult = audienceOfRegistryChannel(e.channel) === 'adult' && audienceOfRegistryChannel(item.entry.channel) !== 'adult';
+    const lib = !item.entry.lib && e.lib;
+    if (adult || lib) item.entry = { ...item.entry, ...(adult ? { channel: e.channel } : {}), ...(lib ? { lib: e.lib } : {}) };
+  };
   // `id:` keys before `yt:` keys, so the site-id entry is the one kept.
   const idKeys = keys.filter((k) => k.startsWith('id:')).concat(keys.filter((k) => k.startsWith('yt:')));
   for (const k of idKeys.concat(keys.filter((k) => !isId(k)))) {
     const e = registry[k];
     if (!e || typeof e !== 'object') continue;
     const key = canonicalItemKey(k);
-    if (seen.has(key)) continue;
+    if (byKey.has(key)) {
+      absorb(byKey.get(key), e);
+      continue;
+    }
     const id = ident(e);
-    if (!isId(k) && e.filename && byEntry.has(id)) continue;
+    if (!isId(k) && e.filename && byEntry.has(id)) {
+      absorb(byKey.get(byEntry.get(id)), e);
+      continue;
+    }
     if (e.filename) byEntry.set(id, key);
-    seen.add(key);
-    items.push({ key, entry: e });
+    const item = { key, entry: e };
+    byKey.set(key, item);
+    items.push(item);
   }
   return items;
 }
@@ -671,7 +686,7 @@ function wrap(db, migrationBackup) {
         byKey.set(r.key, r);
         if (r.filename) byFilename.set(r.filename, r);
       }
-      return { get: (key) => byKey.get(String(key)) || null, getByFilename: (name) => byFilename.get(String(name)) || null };
+      return { get: (key) => byKey.get(canonicalItemKey(key)) || null, getByFilename: (name) => byFilename.get(String(name)) || null };
     },
     // Every item that has a file: name, source and audience, for the review
     // queue's source-rule check (one read per request).

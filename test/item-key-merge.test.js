@@ -139,3 +139,30 @@ test('the repair is a no-op on the next open and never lowers an 18+ audience', 
   assert.equal(s2.keyMerge, null);
   assert.equal(fs.readdirSync(dir).filter((f) => f.includes('pre-keymerge')).length, 1);
 });
+
+test('a folded key keeps its 18+ channel and audio library on the kept item', (t) => {
+  const s = itemStore.open(path.join(tmpDir(t), 'items.db'));
+  t.after(() => s.close());
+  const registry = {
+    'id:youtube:mix': { filename: 'Mix.mp4', at: 1, channel: null },
+    'yt:mix': { filename: 'Mix.mp4', at: 2, channel: '18plus', lib: 'music' },
+    'id:youtube:url': { filename: 'U.mp4', at: 3, channel: null },
+    'example.com/watch/url': { filename: 'U.mp4', at: 3, channel: '18plus' },
+  };
+  const before = JSON.stringify(registry);
+  const list = itemStore.registryItems(registry);
+  assert.equal(list.length, 2);
+  assert.equal(JSON.stringify(registry), before, 'the registry itself is not changed');
+  s.importRegistry(registry);
+  assert.equal(s.get('yt:mix').audience, 'adult');
+  assert.equal(s.get('id:youtube:url').audience, 'adult');
+});
+
+test('the audience index finds an item by either YouTube key', (t) => {
+  const s = itemStore.open(path.join(tmpDir(t), 'items.db'));
+  t.after(() => s.close());
+  s.importRegistry({ 'id:youtube:a18': { filename: 'Stored name.mp4', at: 1, channel: '18plus' } });
+  const idx = s.audienceIndex();
+  assert.equal(idx.get('yt:a18').audience, 'adult');
+  assert.equal(idx.get('id:youtube:a18').audience, 'adult');
+});
