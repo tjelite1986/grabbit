@@ -466,7 +466,7 @@
         e.preventDefault();
         openPosts(ctx.src, ctx.src.els.indexOf(e.currentTarget), lane);
       } : null;
-      return h('a', { class: 'sg-tile', href: link(`post/${id}`, { ...(query || {}), lane: lane === 'review' ? 'review' : null }), 'aria-label': `Post by ${t.author_handle || 'unknown'}`, onclick: open },
+      return h('a', { class: 'sg-tile', 'data-u-kind': t.has_video ? 'video' : 'image', href: link(`post/${id}`, { ...(query || {}), lane: lane === 'review' ? 'review' : null }), 'aria-label': `Post by ${t.author_handle || 'unknown'}`, onclick: open },
         h('img', { alt: '', src: gridSrc(mid, lane), 'data-sg-mid': mid, 'data-sg-lane': lane || null, loading: 'lazy', decoding: 'async', 'data-media-bg': '1', onerror: (e) => e.currentTarget.classList.add('sg-broken') }),
         t.has_video ? h('span', { class: 'sg-badge' }, ic('play', 16)) : t.count > 1 ? h('span', { class: 'sg-badge' }, ic('stack', 16)) : null);
     }
@@ -1769,10 +1769,20 @@
       const handle = String(r.sub[1] || '').toLowerCase();
       const lane = r.params.get('lane') === 'review' ? 'review' : null;
       if (!/^[a-z0-9._~-]{1,100}$/.test(handle)) return [pageHead('Creator'), empty('No such creator.')];
+      let kindFilter = 'all';
       const shell = CR.universalProfile({
         source: 'social', num,
-        tabs: { all: true, accounts: true, info: true },
+        tabs: { all: true, photos: true, videos: true, accounts: true, info: true },
         activeTab: 'all',
+        onTab: (key) => {
+          if (key === 'all' || key === 'photos' || key === 'videos') {
+            kindFilter = key;
+            body.dataset.uKind = key;
+            shell.updateUniversal({ activeTab: key, panels: { all: body, photos: body, videos: body } });
+          } else {
+            shell.updateUniversal({ activeTab: key });
+          }
+        },
       });
       // The tabs and the list wait for the profile: which tab opens first
       // depends on its counts, and a profile that does not open lists nothing.
@@ -1795,7 +1805,14 @@
           : null;
         const load = tab === 'all' ? creatorAllPages(handle, lane)
           : (cur) => call(`creators/${enc(handle)}/${tab}${cur ? `?cursor=${enc(cur)}` : ''}`, { lane });
-        fill(body, tabs, pager(tileGrid(), load, (t, c) => tile(t, lane, null, c),
+        const gridEl = CR.applyMediaLayout(tileGrid(), 'square');
+        const layoutControls = CR.universalMediaControls({
+          layout: 'square',
+          onLayout: (v) => CR.applyMediaLayout(gridEl, v),
+          note: 'Photos/Videos filter the loaded posts; more load as you scroll.',
+        });
+        body.dataset.uKind = kindFilter;
+        fill(body, tabs, layoutControls, pager(gridEl, load, (t, c) => tile(t, lane, null, c),
           { emptyText: tab === 'mentioned' ? 'No posts mention this creator.' : 'No posts here.' }));
         // A limited profile (a creator only known from @mentions, not classified)
         // is read-only: Elitogram refuses follow on it, so the button is not offered.
@@ -1822,8 +1839,8 @@
           extra: h('div', null,
             c.limited ? h('p', { class: 'muted small sg-limited' }, 'Known only from mentions in other posts. Not classified yet.') : null,
             lane === 'review' && canClassify() ? classifyCreatorButtons([c.handle], () => { location.hash = link('review'); }) : null),
-          tabs: { all: { count: c.limited ? null : posts }, accounts: true, info: true },
-          panels: { all: body },
+          tabs: { all: { count: c.limited ? null : posts }, photos: true, videos: true, accounts: true, info: true },
+          panels: { all: body, photos: body, videos: body },
           accountsOpts: { note: 'No verified cross-app link is recorded for Social & Photos creators, so no media from other apps is combined here. Mentions prove only a mention.' },
           infoOpts: { note: lane === 'review' ? 'Review lane: unclassified only, labelled as such.' : 'General lane only.' },
         });

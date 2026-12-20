@@ -391,3 +391,6 @@ html.sg-snap .sg-feed .sg-carousel { max-height: calc(100vh - var(--sg-snap-top,
   .sg-reel-rail { flex-direction: row; flex-wrap: wrap-reverse; justify-content: flex-end; right: 6px; left: auto; max-width: 60%; gap: 2px; }
   .sg-reel-info { right: 0; padding-bottom: calc(64px + env(safe-area-inset-bottom)); }
 }
+/* U4: universal Photos/Videos tabs filter loaded creator tiles. */
+.sg-creator-body[data-u-kind="photos"] .sg-tile[data-u-kind="video"],
+.sg-creator-body[data-u-kind="videos"] .sg-tile[data-u-kind="image"] { display: none; }

@@ -957,13 +957,14 @@
     // =======================================================================
     // A grid of clips from the feed API (30 a page), with infinite scroll and
     // a five-minute memory of what was loaded, so Back lands where it was.
-    function grid({ key, query, tileHref, controls, emptyText, admin }) {
+    function grid({ key, query, tileHref, controls, emptyText, admin, universal }) {
       const gen = generation;
       const cache = S.gridCache.get(key);
       const fresh = cache && Date.now() - cache.at < 5 * 60000;
       const G = fresh ? { items: cache.items.slice(), cursor: cache.cursor, hasMore: cache.hasMore } : { items: [], cursor: null, hasMore: true };
       G.loading = false;
       const tiles = h('div', { class: 'tik-grid' });
+      if (universal) CR.applyMediaLayout(tiles, 'portrait');
       const status = h('div', { class: 'tik-grid-status' });
       const sentinel = h('div', { class: 'tf-sentinel', 'aria-hidden': 'true' });
       const remember = () => S.gridCache.set(key, { items: G.items.slice(0, 800), cursor: G.cursor, hasMore: G.hasMore, scrollY: window.scrollY, at: Date.now() });
@@ -1023,7 +1024,12 @@
         // Back to the same spot once the tiles are laid out.
         requestAnimationFrame(() => window.scrollTo(0, cache.scrollY || 0));
       }
-      return h('div', { class: 'tik-grid-box' }, controls || null, tiles, status, sentinel);
+      const layoutControls = universal ? CR.universalMediaControls({
+        layout: 'portrait',
+        onLayout: (v) => CR.applyMediaLayout(tiles, v),
+        note: 'Seen and duration badges come from TikShortis; length and unseen filters above run on the server list.',
+      }) : null;
+      return h('div', { class: 'tik-grid-box' }, controls || null, layoutControls, tiles, status, sentinel);
     }
     // Admin: move a clip to another profile (or a new manual one).
     async function moveToProfile(s, done) {
@@ -1184,6 +1190,7 @@
         tileHref: (s) => link('watch', { profile: id, length: lq.length, focus: s.id }),
         controls: lengthControls(r),
         admin: true,
+        universal: true,
       });
       const shell = CR.universalProfile({
         source: 'tikshortis', num,
@@ -1337,6 +1344,7 @@
             tileHref: (s) => link('watch', { handle, length: lq.length, focus: s.id }),
             controls: lengthControls(r),
             admin: true,
+            universal: true,
           }),
           accounts: h('div', null,
             h('p', { class: 'muted small' }, 'Handles TikShortis itself links under this person. Only these verified members are combined; similar names elsewhere are not.'),

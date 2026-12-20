@@ -100,3 +100,51 @@ test('U3: follow controls only where the source supports them', () => {
   assert.doesNotMatch(read('public/hub/tik/tik.js'), /followNode/);
   assert.doesNotMatch(read('public/hub/hub.js'), /followNode/);
 });
+
+test('U4: media item model carries only reported kind/source/duration/seen', () => {
+  const img = CR.mediaItemModel({ id: 1, kind: 'image', site: 'example', time: 2, width: 800, height: 600 });
+  assert.equal(img.kind, 'image');
+  assert.equal(img.sourceLabel, 'example');
+  assert.equal(img.duration, null);
+  assert.equal(img.seen, null); // unknown, never guessed
+  assert.equal(img.aspect, 800 / 600);
+  const clip = CR.mediaItemModel({ id: 2, kind: 'video', duration: 65, viewer_seen: true });
+  assert.equal(clip.seen, true);
+  assert.equal(CR.clockText(65), '1:05');
+  assert.equal(CR.clockText(3661), '1:01:01');
+  assert.equal(CR.clockText(NaN), null);
+  assert.equal(CR.normaliseLayout('portrait'), 'portrait');
+  assert.equal(CR.normaliseLayout('wide'), 'original');
+});
+
+test('U4: source/type/seen/sort filters over loaded items, stable, no widening', () => {
+  const items = [
+    CR.mediaItemModel({ id: 1, kind: 'image', site: 'a', time: 2, title: 'Beta' }),
+    CR.mediaItemModel({ id: 2, kind: 'video', site: 'b', duration: 65, seen: true, time: 3, title: 'Alpha' }),
+    CR.mediaItemModel({ id: 3, kind: 'video', site: 'a', duration: 5, seen: false, time: 1, title: 'Gamma' }),
+  ];
+  assert.deepEqual(CR.filterMediaItems(items, { kind: 'video' }).map((x) => x.key), ['2', '3']);
+  assert.deepEqual(CR.filterMediaItems(items, { source: 'a' }).map((x) => x.key), ['1', '3']);
+  assert.deepEqual(CR.filterMediaItems(items, { seen: 'unseen' }).map((x) => x.key), ['3']);
+  assert.deepEqual(CR.filterMediaItems(items, { seen: 'seen' }).map((x) => x.key), ['2']);
+  assert.deepEqual(CR.filterMediaItems(items, { sort: 'duration' }).map((x) => x.key), ['2', '3', '1']);
+  assert.deepEqual(CR.filterMediaItems(items, { sort: 'title' }).map((x) => x.key), ['2', '1', '3']);
+  assert.deepEqual(CR.filterMediaItems(items, { sort: 'old' }).map((x) => x.key), ['3', '1', '2']);
+  assert.deepEqual(items.map((x) => x.key), ['1', '2', '3']); // input untouched
+  assert.deepEqual(CR.mediaSources(items), [{ value: 'a', label: 'a' }, { value: 'b', label: 'b' }]);
+});
+
+test('U4: every entry grid uses the unified layout controls', () => {
+  for (const f of ['public/hub/hub.js', 'public/hub/tik/tik.js', 'public/hub/social/social.js', 'public/hub/ads/ads.js']) {
+    assert.match(read(f), /CR\.universalMediaControls\(/, f);
+    assert.match(read(f), /CR\.applyMediaLayout\(/, f);
+  }
+  const css = read('public/hub/shared/creators.css');
+  assert.match(css, /data-u-layout="portrait"/);
+  assert.match(css, /data-u-layout="square"/);
+  assert.match(css, /data-u-layout="original"/);
+  // Honest filter scope labels.
+  assert.match(read('public/hub/ads/ads.js'), /Sort runs over this loaded page only/);
+  assert.match(read('public/hub/social/social.js'), /Photos\/Videos filter the loaded posts/);
+  assert.match(read('public/hub/hub.js'), /name-matched library files, not verified links/);
+});

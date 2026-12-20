@@ -1500,7 +1500,16 @@
       let clipsError = null;
       let clipsLoading = false;
       const clipsNote = h('p', { class: 'muted small', role: 'status' });
-      const grid = h('div', { class: 'ads-grid ads-creator-clips' });
+      const grid = CR.applyMediaLayout(h('div', { class: 'ads-grid ads-creator-clips' }), 'portrait');
+      let clipSort = 'source';
+      const mediaControls = CR.universalMediaControls({
+        layout: 'portrait',
+        onLayout: (v) => CR.applyMediaLayout(grid, v),
+        sorts: [['source', 'Adshortis order'], ['duration', 'Longest on this page'], ['title', 'Title A-Z on this page']],
+        sort: clipSort,
+        onSort: (v) => { clipSort = v; paintClips(); },
+        note: 'Sort runs over this loaded page only; paging order is Adshortis\' own. No seen state is reported.',
+      });
       const pager = h('div', { class: 'ads-pager' });
       const address = (clip) => link(`creator/${finalId}`, { clip });
       const shell = CR.universalProfile({
@@ -1512,7 +1521,7 @@
           accounts: true, info: true,
         },
         activeTab: 'videos',
-        panels: { videos: [clipsNote, grid, pager] },
+        panels: { videos: [mediaControls, clipsNote, grid, pager] },
       });
 
       const clipsQuery = (cursor, dir) => {
@@ -1554,7 +1563,12 @@
           ? `${page.total} clip${page.total === 1 ? '' : 's'} in Adshortis, page ${pageNo}. Order is Adshortis' own.`
           : `${page.items.length} clip${page.items.length === 1 ? '' : 's'} on this page, page ${pageNo}. Order is Adshortis' own.`);
         if (!page.items.length) fill(grid, empty('No clips here yet.'));
-        else fill(grid, page.items.map((c) => clipTile(c, address(c.id), (cid, el) => openPlayer(cid, 'tap', el))));
+        else {
+          const pairs = page.items.map((c) => [CR.mediaItemModel(c, { kind: 'video', sourceLabel: 'Adshortis', audience: 'adult' }), c]);
+          const byModel = new Map(pairs);
+          const ordered = CR.filterMediaItems(pairs.map(([m]) => m), { sort: clipSort }).map((m) => byModel.get(m));
+          fill(grid, ordered.map((c) => clipTile(c, address(c.id), (cid, el) => openPlayer(cid, 'tap', el))));
+        }
         const prevBtn = h('button', {
           type: 'button', class: 'btn ghost', disabled: page.prev === null || clipsLoading,
           onclick: () => showPage(page.prev, 'prev', Math.max(1, pageNo - 1)),
@@ -1672,7 +1686,7 @@
             accounts: true, info: true,
           },
           panels: {
-            videos: [clipsNote, grid, pager],
+            videos: [mediaControls, clipsNote, grid, pager],
             accounts: h('div', null,
               h('p', { class: 'muted small' }, vm.person
                 ? 'Profiles Adshortis itself links under this person. Only these verified members are combined; similar names elsewhere are not.'

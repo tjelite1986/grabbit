@@ -154,7 +154,7 @@ test('hub Profiles renders through the shared components', () => {
   assert.match(hub, /const CR = window\.GrabbitShared\.creators;/);
   assert.match(hub, /CR\.creatorRow\(CR\.fromHubProfile\(p\)/);
   assert.match(hub, /vm: CR\.fromHubProfile\(p\),/);
-  assert.match(hub, /CR\.fillMediaGrid\(grid, items\.slice\(0, shown\), \(it\) => tile\(it, query\)/);
+  assert.match(hub, /CR\.fillMediaGrid\(grid, ordered\.slice\(0, shown\),/);
   assert.match(hub, /CR\.mergeBarParts\(/);
   // The pre-P1 copies are gone, not duplicated.
   assert.doesNotMatch(hub, /function avatar\(p, big\)/);

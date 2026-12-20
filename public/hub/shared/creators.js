@@ -698,6 +698,145 @@
     return rootEl;
   }
 
+
+  // --- 3.1.1 U4: unified media grid ---------------------------------------
+  // Uniform cards + Original/Portrait/Square presentation over caller
+  // tiles, plus pure source/type/seen/sort filtering over already-loaded,
+  // already audience-scoped items. The caller keeps tiles, viewers,
+  // players, neighbours and paging; filtering here never widens a list
+  // and never mixes audiences (items arrive scoped, audience is carried
+  // for labelling only). Seen/duration/source badges render only where
+  // the source reported the data.
+  const MEDIA_LAYOUTS = [['original', 'Original'], ['portrait', 'Portrait'], ['square', 'Square']];
+  const normaliseLayout = (v) => (MEDIA_LAYOUTS.some(([k]) => k === v) ? v : 'original');
+  const clockText = (sec) => {
+    if (!Number.isFinite(sec) || sec < 0) return null;
+    const s = Math.round(sec);
+    const hPart = Math.floor(s / 3600);
+    const mPart = Math.floor((s % 3600) / 60);
+    const sPart = String(s % 60).padStart(2, '0');
+    return hPart ? `${hPart}:${String(mPart).padStart(2, '0')}:${sPart}` : `${mPart}:${sPart}`;
+  };
+  // One media item -> the uniform card model. kind: image|video|audio|
+  // other; seen: true/false only when reported, else null; duration in
+  // seconds only when reported; aspect from reported dimensions only
+  // (true Original needs dimensions — without them Original keeps the
+  // tile's own product shape, never an invented crop).
+  function mediaItemModel(raw, defaults = {}) {
+    const it = raw || {};
+    const kindRaw = it.kind || defaults.kind || '';
+    const kind = kindRaw === 'image' || kindRaw === 'photo' ? 'image'
+      : kindRaw === 'video' || kindRaw === 'clip' || kindRaw === 'film' ? 'video'
+        : kindRaw === 'audio' ? 'audio' : 'other';
+    const width = Number(it.width) || null;
+    const height = Number(it.height) || null;
+    return {
+      key: String(it.key ?? it.id ?? defaults.key ?? ''),
+      kind,
+      source: it.source || it.site || it.channel || it.place || defaults.source || null,
+      sourceLabel: it.sourceLabel || defaults.sourceLabel || it.site || it.channel || it.place || defaults.source || null,
+      duration: Number.isFinite(it.duration) && it.duration >= 0 ? it.duration : null,
+      seen: typeof it.seen === 'boolean' ? it.seen
+        : typeof it.viewer_seen === 'boolean' ? it.viewer_seen
+          : typeof defaults.seen === 'boolean' ? defaults.seen : null,
+      width, height,
+      aspect: width && height ? width / height : null,
+      audience: normaliseAudience(it.audience || defaults.audience),
+      title: String(it.title || it.filename || defaults.title || ''),
+      time: Number.isFinite(it.time) ? it.time : Number.isFinite(it.mtime) ? it.mtime : null,
+    };
+  }
+  // Filter + sort loaded items. kind: all|image|video|audio; source: exact
+  // source value or ''; seen: all|seen|unseen (unknown seen matches only
+  // 'all' — never guessed); sort: source (caller order)|new|old|duration|
+  // title. Stable; returns a new array, input untouched.
+  function filterMediaItems(items, opts = {}) {
+    const kind = opts.kind || 'all';
+    const source = opts.source || '';
+    const seen = opts.seen || 'all';
+    const sort = opts.sort || 'source';
+    let out = (items || []).map((it, i) => [it, i]).filter(([it]) => {
+      if (kind !== 'all' && it.kind !== kind) return false;
+      if (source && it.source !== source) return false;
+      if (seen === 'seen' && it.seen !== true) return false;
+      if (seen === 'unseen' && it.seen !== false) return false;
+      return true;
+    });
+    if (sort === 'new') out.sort((a, b) => (b[0].time || 0) - (a[0].time || 0) || a[1] - b[1]);
+    else if (sort === 'old') out.sort((a, b) => (a[0].time || 0) - (b[0].time || 0) || a[1] - b[1]);
+    else if (sort === 'duration') out.sort((a, b) => (b[0].duration || -1) - (a[0].duration || -1) || a[1] - b[1]);
+    else if (sort === 'title') out.sort((a, b) => foldText(a[0].title).localeCompare(foldText(b[0].title)) || a[1] - b[1]);
+    return out.map(([it]) => it);
+  }
+  // Distinct sources among loaded items, for a source filter select.
+  function mediaSources(items) {
+    const seen = new Map();
+    for (const it of items || []) {
+      if (it && it.source && !seen.has(it.source)) seen.set(it.source, it.sourceLabel || it.source);
+    }
+    return [...seen.entries()].map(([value, label]) => ({ value, label })).sort((a, b) => foldText(a.label).localeCompare(foldText(b.label)));
+  }
+  // Wrap a caller tile in the uniform card: source symbol, duration and
+  // Seen/Unseen badges over the tile, kind/audience data attributes. The
+  // tile itself (link, click, player routing) is untouched inside.
+  function universalMediaCard(tileNode, model) {
+    const m = model || {};
+    const badges = [
+      m.sourceLabel ? el('span', { class: 'u-media-badge u-media-source', title: `Source: ${m.sourceLabel}` }, m.sourceLabel) : null,
+      m.seen === true ? el('span', { class: 'u-media-badge u-media-seen' }, 'Seen') : null,
+      m.seen === false ? el('span', { class: 'u-media-badge u-media-unseen' }, 'Unseen') : null,
+      m.duration !== null && m.duration !== undefined
+        ? el('span', { class: 'u-media-badge u-media-duration' }, clockText(m.duration)) : null,
+    ].filter(Boolean);
+    return el('div', {
+      class: 'u-media-card',
+      'data-u-kind': m.kind || 'other',
+      'data-u-source': m.source || null,
+      'data-u-audience': m.audience || null,
+      style: m.aspect ? `--u-aspect:${m.aspect}` : null,
+    }, tileNode, badges.length ? el('span', { class: 'u-media-badges' }, badges) : null);
+  }
+  // Layout + filter controls. opts: layout, onLayout, sources, source,
+  // onSource, sorts ([[value,label]]), sort, onSort, seen, onSeen,
+  // note. Only controls the caller can honour are rendered.
+  function universalMediaControls(opts = {}) {
+    let layout = normaliseLayout(opts.layout);
+    const layoutBtns = MEDIA_LAYOUTS.map(([value, label]) => el('button', {
+      type: 'button', class: 'u-layout-btn', 'data-u-layout': value,
+      'aria-pressed': String(value === layout),
+      onclick: () => {
+        layout = value;
+        for (const b of layoutBtns) b.setAttribute('aria-pressed', String(b.dataset.uLayout === value));
+        if (opts.onLayout) opts.onLayout(value);
+      },
+    }, label));
+    const select = (label, options, value, onChange) => el('label', { class: 'u-media-select' },
+      el('span', { class: 'muted small' }, label),
+      el('select', {
+        class: 'field small', 'aria-label': label,
+        onchange: (e) => onChange && onChange(e.target.value),
+      }, options.map(([v, l]) => el('option', { value: v, selected: v === value ? true : null }, l))));
+    return el('div', { class: 'u-media-controls' },
+      el('div', { class: 'u-layout-picker', role: 'group', 'aria-label': 'Grid layout' }, layoutBtns),
+      opts.sources && opts.sources.length > 1
+        ? select('Source', [['', 'All sources'], ...opts.sources.map((x) => [x.value, x.label])], opts.source || '', opts.onSource)
+        : null,
+      opts.sorts && opts.sorts.length > 1
+        ? select('Sort', opts.sorts, opts.sort || opts.sorts[0][0], opts.onSort)
+        : null,
+      opts.onSeen
+        ? select('Seen', [['all', 'Seen + unseen'], ['seen', 'Seen'], ['unseen', 'Unseen']], opts.seen || 'all', opts.onSeen)
+        : null,
+      opts.note ? el('span', { class: 'muted small' }, opts.note) : null);
+  }
+  // Stamp the unified grid presentation on a caller grid element.
+  function applyMediaLayout(gridEl, layout) {
+    if (!gridEl) return gridEl;
+    gridEl.classList.add('u-media-grid');
+    gridEl.setAttribute('data-u-layout', normaliseLayout(layout));
+    return gridEl;
+  }
+
   // Merge bar assembly for a manual multi-select merge. The caller owns
   // selection state, the target select, the merge button and the confirm;
   // mixed-audience selections are refused here in text and by the caller
@@ -997,6 +1136,15 @@
     universalInfoPanel,
     universalHeaderModel,
     SOURCE_LABELS,
+    MEDIA_LAYOUTS,
+    normaliseLayout,
+    clockText,
+    mediaItemModel,
+    filterMediaItems,
+    mediaSources,
+    universalMediaCard,
+    universalMediaControls,
+    applyMediaLayout,
     UNIVERSAL_TABS,
     mediaGrid,
     fillMediaGrid,

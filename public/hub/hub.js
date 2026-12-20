@@ -3344,15 +3344,40 @@
     if (studio) tileQuery.set('studio', name); else tileQuery.set('actor', name);
     if (q) tileQuery.set('q', q);
     if (sort) tileQuery.set('sort', sort);
-    const grid = h('div', { class: 'media-grid film-grid' });
+    const grid = CR.applyMediaLayout(h('div', { class: 'media-grid film-grid' }), 'original');
     let shown = 0;
+    let watched = 'all';
+    const progress = filmProgress();
+    const filmModel = (it) => CR.mediaItemModel(it, {
+      kind: 'video',
+      source: studio ? it.studio : (it.actors || [])[0] || null,
+      sourceLabel: it.studio || 'Adflix',
+      duration: it.runtime ? it.runtime * 60 : null,
+      seen: Boolean(progress[it.id]),
+      audience: 'adult',
+    });
+    const visibleFilms = () => {
+      const pairs = page.films.map((it) => [filmModel(it), it]);
+      const byModel = new Map(pairs);
+      return CR.filterMediaItems(pairs.map(([m]) => m), { seen: watched }).map((m) => byModel.get(m));
+    };
     const more = h('button', { class: 'btn ghost', type: 'button', onclick: () => showMore() }, 'Show more');
     function showMore() {
-      grid.append(...page.films.slice(shown, shown + FILM_PAGE).map((it) => filmTile(it, tileQuery)));
-      shown = Math.min(page.films.length, shown + FILM_PAGE);
-      more.hidden = shown >= page.films.length;
+      const films = visibleFilms();
+      grid.append(...films.slice(shown, shown + FILM_PAGE)
+        .map((it) => CR.universalMediaCard(filmTile(it, tileQuery, progress[it.id]), filmModel(it))));
+      shown = Math.min(films.length, shown + FILM_PAGE);
+      more.hidden = shown >= films.length;
     }
+    const redrawFilms = () => { shown = 0; grid.replaceChildren(); showMore(); };
     if (page.films.length) showMore();
+    const mediaControls = CR.universalMediaControls({
+      layout: 'original',
+      onLayout: (v) => CR.applyMediaLayout(grid, v),
+      seen: watched,
+      onSeen: (v) => { watched = v; redrawFilms(); },
+      note: 'Watched state is this browser\'s resume progress.',
+    });
     const relatedChips = entry.related.length
       ? h('div', { class: 'adflix-chips' },
         h('span', { class: 'muted small' }, studio ? 'Performers named:' : 'Studios:'),
@@ -3402,7 +3427,7 @@
               q ? h('a', { class: 'chip', href: pageHref({ sort }), title: 'Clear the search' }, `Search: ${q} x`) : null),
             page.emptyKind
               ? h('p', { class: 'empty' }, 'No films match this search.')
-              : [h('p', { class: 'muted small' }, `${num(page.films.length)} of ${num(page.totalFilms)} films`), grid, h('p', null, more)],
+              : [mediaControls, h('p', { class: 'muted small' }, `${num(page.films.length)} of ${num(page.totalFilms)} films`), grid, h('p', null, more)],
           ],
           info: h('div', { class: 'u-panel-body' }, relatedChips, genreChips,
             h('p', { class: 'muted small' }, honesty,
@@ -4791,10 +4816,17 @@
     return [CR.universalProfile({
       ...profileHeaderOpts(p),
       extra: classifyBar(p),
-      tabs: { all: true, accounts: true, info: true },
+      tabs: {
+        all: { count: profileItems(p).length },
+        photos: { count: profileItems(p).filter((it) => it.kind === 'image').length },
+        videos: { count: profileItems(p).filter((it) => it.kind === 'video').length },
+        accounts: true, info: true,
+      },
       activeTab: 'all',
       panels: {
-        all: profileGallery(p),
+        all: profileGallery(p, 'all'),
+        photos: profileGallery(p, 'image'),
+        videos: profileGallery(p, 'video'),
         accounts: h('div', null,
           h('p', { class: 'muted small' }, 'Linked accounts are recorded on this profile by you or an importer; matching handle text elsewhere is not merged automatically.'),
           manage),
@@ -4846,46 +4878,68 @@
   // Photos and Videos in separate tabs, as on a creator page. Tiles open the
   // media viewer, which then steps through the same tab.
   const PF_PAGE = 60;
-  function profileGallery(p) {
+  // Universal media panel for one kind (all/image/video). Tiles keep the
+  // existing viewer routing; the viewer neighbour list is the same
+  // profile/kind/audience list as before (All omits kind). Source and
+  // sort filters run over the loaded, audience-scoped items only. Folder
+  // sources (Adshortis/Adflix/unsorted) are name-matched library files,
+  // labelled as such — not a verified identity link (U5).
+  function profileGallery(p, kindFilter = 'all') {
     const mine = profileItems(p);
     const pm = state.profileMedia || {};
     const adult = inAdultView();
     let shown = PF_PAGE;
-    const tabs = [['image', 'Photos'], ['video', 'Videos']];
-    const other = mine.filter((it) => it.kind !== 'image' && it.kind !== 'video');
-    if (other.length) tabs.push(['audio', 'Audio']);
-    // The tab with the most posts opens first; Photos on a tie.
-    const count = (k) => mine.filter((it) => it.kind === k).length;
-    let kind = count('video') > count('image') ? 'video' : 'image';
-    const grid = h('div', { class: 'pf-grid' });
-    const bar = h('div', { class: 'pf-tabs', role: 'tablist' });
+    let layout = 'square';
+    let source = '';
+    let sort = 'source';
+    const models = new Map(mine.map((it) => [it, CR.mediaItemModel(it, {
+      source: it.site || it.channel || it.place || null,
+      sourceLabel: it.site || it.place || it.channel || null,
+    })]));
+    const grid = CR.applyMediaLayout(h('div', { class: 'pf-grid' }), layout);
     const more = h('div', { class: 'toolbar' });
     const draw = () => {
-      const items = mine.filter((it) => it.kind === kind);
-      const query = new URLSearchParams({ profile: String(p.id), kind });
+      const scoped = mine.filter((it) => kindFilter === 'all' || it.kind === kindFilter);
+      const byModel = new Map(scoped.map((it) => [models.get(it), it]));
+      const ordered = CR.filterMediaItems(scoped.map((it) => models.get(it)), { source, sort })
+        .map((m) => byModel.get(m));
+      const query = new URLSearchParams({ profile: String(p.id) });
+      if (kindFilter !== 'all') query.set('kind', kindFilter);
       // The viewer opens in the Media page's 18+ view when this page is in one.
       if (adult) query.set('aud', 'adult');
-      CR.fillMediaGrid(grid, items.slice(0, shown), (it) => tile(it, query),
-        h('p', { class: 'empty' }, pm.error || (mine.length ? `No ${kind === 'image' ? 'photos' : kind === 'video' ? 'videos' : 'audio'} for this profile yet.` : 'No media for this profile in the library folders.')));
-      more.replaceChildren(...(items.length > shown
-        ? [h('button', { class: 'btn small ghost', type: 'button', onclick: () => { shown += PF_PAGE; draw(); } }, `Show more (${num(items.length - shown)} left)`)]
+      CR.fillMediaGrid(grid, ordered.slice(0, shown),
+        (it) => CR.universalMediaCard(tile(it, query), models.get(it)),
+        h('p', { class: 'empty' }, pm.error || (mine.length
+          ? `No ${kindFilter === 'image' ? 'photos' : kindFilter === 'video' ? 'videos' : 'media'} for this profile${source ? ' from this source' : ''} yet.`
+          : 'No media for this profile in the library folders.')));
+      more.replaceChildren(...(ordered.length > shown
+        ? [h('button', { class: 'btn small ghost', type: 'button', onclick: () => { shown += PF_PAGE; draw(); } }, `Show more (${num(ordered.length - shown)} left)`)]
         : []));
-      bar.replaceChildren(...tabs.map(([k, label]) => h('button', {
-        class: `pf-tab${k === kind ? ' on' : ''}`, type: 'button', role: 'tab', 'aria-selected': String(k === kind),
-        onclick: () => { kind = k; shown = PF_PAGE; draw(); },
-      }, `${label} (${num(mine.filter((it) => it.kind === k).length)})`)));
     };
+    const controls = CR.universalMediaControls({
+      layout,
+      onLayout: (v) => { layout = v; CR.applyMediaLayout(grid, v); },
+      sources: CR.mediaSources([...models.values()]),
+      source,
+      onSource: (v) => { source = v; shown = PF_PAGE; draw(); },
+      sorts: [['source', 'Newest first'], ['old', 'Oldest first'], ['title', 'Title A-Z']],
+      sort,
+      onSort: (v) => { sort = v; shown = PF_PAGE; draw(); },
+      note: 'Folder sources are name-matched library files, not verified links.',
+    });
     draw();
     const notes = [];
     if (adult) notes.push('Showing 18+ and unclassified files until you leave this profile.');
     if (pm.hidden) notes.push(`${num(pm.hidden)} ${pm.hidden === 1 ? 'file is' : 'files are'} 18+ or not classified and not shown here.`);
     if (pm.capped) notes.push('Only the newest files are listed.');
+    const audio = mine.filter((it) => it.kind !== 'image' && it.kind !== 'video').length;
+    if (kindFilter === 'all' && audio) notes.push(`${num(audio)} audio file${audio === 1 ? '' : 's'} included in All.`);
     const toggle = adult
       ? h('button', { class: 'btn small danger', type: 'button', onclick: () => { setProfileAdult(0); render(false); } }, 'Hide 18+')
       : h('button', { class: 'btn small ghost', type: 'button', title: 'Show this profile\'s 18+ and unclassified files', onclick: () => {
         if (confirm('Show this profile\'s 18+ and unclassified files? They are hidden again when you leave this profile.')) { setProfileAdult(p.id); render(false); }
       } }, 'Show 18+');
-    return h('div', { class: 'pf-gallery' }, h('div', { class: 'toolbar' }, toggle), bar, grid, more,
+    return h('div', { class: 'pf-gallery' }, h('div', { class: 'toolbar' }, toggle), controls, grid, more,
       notes.length ? h('p', { class: 'muted' }, notes.join(' ')) : null);
   }
 
