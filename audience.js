@@ -203,7 +203,10 @@ function classify(input, store, { keyOf = norm, index = null } = {}) {
 
   if (i.requested === 'adult') reasons.push('the job saves it as 18+');
   if (i.prior === 'adult') reasons.push('this item was recorded as 18+ before');
-  if (isAdultSite(i.site, i.extractor, i.sourceUrl)) reasons.push('the source site is an 18+ site');
+  // resolvedUrl is where a redirecting link landed (yt-dlp's webpage_url); a
+  // short link can hand an 18+ page to the generic extractor. It only ever
+  // adds an 18+ reason: nothing about the landing page makes an item general.
+  if (isAdultSite(i.site, i.extractor, i.sourceUrl, i.resolvedUrl)) reasons.push('the source site is an 18+ site');
   if (i.sourceRule === 'adult') reasons.push('your source rule classifies this source 18+');
   const matches = matchProfiles(store, { creatorKey, handle, platform }, keyOf, index);
   const adultProfile = matches.find((m) => effectiveAudience(m.profile) === 'adult');

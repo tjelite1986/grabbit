@@ -113,3 +113,11 @@ test('decideRoute: an owner General verdict on the Add form skips Review, never 
   // The flag alone without a General verdict does nothing.
   assert.equal(R.decideRoute({ ...P, site: 'brandnew.example' }, { ...facts, audience: 'unknown' }).route, 'review');
 });
+
+test('classifySource: a landing URL on an 18+ site makes the source adult, never general', () => {
+  const adult = R.classifySource({ site: 'tiktok', sourceUrl: 'https://vm.tiktok.com/x', resolvedUrl: 'https://xhamster2.com/videos/x-1' });
+  assert.equal(adult.class, 'adult');
+  // A General landing page does not lift an unknown source out of Review.
+  const unknown = R.classifySource({ site: 'generic', sourceUrl: 'https://short.example/x', resolvedUrl: 'https://www.youtube.com/watch?v=x' });
+  assert.equal(unknown.class, 'review');
+});

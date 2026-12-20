@@ -84,9 +84,15 @@ function sourceIdOf(value) {
 
 // The source of a job and its class: { id, label, class: general|review|adult, known }.
 // `adult` means an adult-only site, which outranks the table (18+ wins).
-function classifySource({ site, extractor, sourceUrl } = {}) {
-  if (isAdultSite(site, extractor, sourceUrl)) {
-    const id = sourceIdOf(site) || sourceIdOf(hostOf(sourceUrl)) || 'unknown';
+// resolvedUrl (where a redirecting link landed) is read for the 18+ test only:
+// an 18+ landing page makes the source adult, but a General one never lifts an
+// unknown source out of Review.
+function classifySource({ site, extractor, sourceUrl, resolvedUrl } = {}) {
+  if (isAdultSite(site, extractor, sourceUrl, resolvedUrl)) {
+    // Name the site that made it adult: the landing page only when the pasted
+    // link itself was not.
+    const viaLanding = !isAdultSite(site, extractor, sourceUrl);
+    const id = (viaLanding ? sourceIdOf(hostOf(resolvedUrl)) : sourceIdOf(site) || sourceIdOf(hostOf(sourceUrl))) || 'unknown';
     return { id, label: SOURCE_LABELS[id] || id, class: 'adult', known: true };
   }
   const candidates = [site, hostOf(sourceUrl), extractor].map(sourceIdOf).filter(Boolean);

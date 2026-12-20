@@ -234,6 +234,24 @@ test('18+ material never reaches a general app: adult profile, adult site, adult
   assert.deepEqual(s.generalFiles(), []);
 });
 
+test('a link that lands on an 18+ page counts as 18+ for the general apps', async (t) => {
+  // Neither the pasted URL nor the site slug is adult; where the link landed
+  // (yt-dlp's webpage_url, the job's resolvedUrl) is.
+  const s = await boot(t, { profileList: [{ name: 'Jane Doe', audience: 'general' }] });
+  const landed = `?resolved=${encodeURIComponent('https://xhamster2.com/videos/x-1')}`;
+  for (const channel of ['main', 'platform']) {
+    const r = await s.save(s.fakeUrl('video', 'generic', 'Jane Doe', `rd-${channel}`) + landed, channel);
+    assert.equal(r.status, 422, `${channel}: ${JSON.stringify(r.body)}`);
+    assert.match(r.body.error, /18\+/);
+  }
+  const job = await s.saveJob(s.fakeUrl('video', 'generic', 'Jane Doe', 'rd-job') + landed, 'main');
+  assert.match(String(job.job && job.job.error), /18\+/, JSON.stringify(job.job));
+  assert.deepEqual(s.generalFiles(), []);
+  // A landing page that is not adult changes nothing.
+  const ok = await s.save(s.fakeUrl('video', 'generic', 'Jane Doe', 'rd-ok') + `?resolved=${encodeURIComponent('https://www.youtube.com/watch?v=x')}`, 'main');
+  assert.equal(ok.status, 200, JSON.stringify(ok.body) + s.logs());
+});
+
 test("an item's own 18+ flag beats a general profile, by every route and app", async (t) => {
   const s = await boot(t, { profileList: [{ name: 'Jane Doe', audience: 'general', accounts: [{ platform: 'tiktok', handle: 'jane doe' }] }] });
   const flagged = (kind, id) => `${s.fakeUrl(kind, 'tiktok', 'Jane Doe', id)}?adult=1`;
@@ -674,6 +692,15 @@ test('smart route: Review and unknown sources stay out of Shorts, and 18+ always
   const log = fs.readFileSync(path.join(s.dataDir, 'routing.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l));
   assert.deepEqual(log.map((l) => l.route), ['review', 'review', 'shorts-18', 'adults']);
   assert.ok(log.every((l) => l.reasons.length && l.sourceUrl && l.at));
+});
+
+test('smart route: a General-source link that lands on an 18+ page goes to Shorts (18+)', async (t) => {
+  const s = await boot(t, { profileList: [{ name: 'Jane Doe', audience: 'general' }] });
+  const landed = `&resolved=${encodeURIComponent('https://xhamster2.com/videos/x-1')}`;
+  const r = await smartJob(s, s.fakeUrl('video', 'tiktok', 'Jane Doe', 'rs1') + portrait + landed);
+  assert.equal(r.job.route.route, 'shorts-18', JSON.stringify(r.job) + s.logs());
+  assert.equal(r.job.route.sourceClass, 'adult');
+  assert.deepEqual(mediaFiles(s.apps.tik), []);
 });
 
 test('smart route: only for video saves to Shorts or the server library', async (t) => {

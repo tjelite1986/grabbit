@@ -299,3 +299,12 @@ test('indexProfiles narrows matchProfiles and classify without changing an answe
     audience.matchProfiles(store, { creatorKey: 'ada', handle: 'ada', platform: 'tiktok' }, safeCreator)
   );
 });
+
+test('a landing URL on an 18+ site makes the item adult, even for a general creator', () => {
+  const store = storeWith([{ name: 'Jane Doe', audience: 'general' }]);
+  const c = classify({ creatorKey: 'Jane Doe', handle: 'Jane Doe', site: 'generic', sourceUrl: 'https://short.example/x', resolvedUrl: 'https://xhamster2.com/videos/x-1' }, store);
+  assert.equal(c.audience, 'adult');
+  assert.match(c.reasons.join(' '), /18\+ site/);
+  const plain = classify({ creatorKey: 'Jane Doe', handle: 'Jane Doe', site: 'generic', sourceUrl: 'https://short.example/x', resolvedUrl: 'https://www.youtube.com/watch?v=x' }, store);
+  assert.equal(plain.audience, 'general');
+});

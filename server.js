@@ -4414,6 +4414,7 @@ function classifyJob(destination, job, { readOnly = false, priorRow = null } = {
         site: job && job.site,
         extractor: job && job.extractor,
         sourceUrl: job && job.sourceUrl,
+        resolvedUrl: job && job.resolvedUrl,
         requested: destination === '18plus' || (job && job.audience === 'adult') ? 'adult' : null,
         prior: prior ? prior.audience : null,
         priorByHand: Boolean(prior && prior.classified_by_hand),
