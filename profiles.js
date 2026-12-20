@@ -601,19 +601,28 @@ function compactName(v) {
 const tokenKey = (v) => String(v || '').toLowerCase().normalize('NFKD')
   .replace(/[\u0300-\u036f]+/g, '').split(/[^\p{L}\p{N}]+/u).filter(Boolean).sort().join(' ');
 
-// Edit distance, giving up above 2 (the only range scoring uses).
+// Edit distance, giving up above 2 (the only range scoring uses). Banded:
+// only cells within 2 of the diagonal can hold a value <= 2, so long names
+// cost O(length), not O(length^2), per compared pair. Exact for distances
+// 0-2, returns 3 for anything larger, exactly as a full table would.
 function editDistance(a, b) {
   if (Math.abs(a.length - b.length) > 2) return 3;
-  let prev = Array.from({ length: b.length + 1 }, (_, i) => i);
+  const INF = 3;
+  let prev = new Int8Array(b.length + 1);
+  let cur = new Int8Array(b.length + 1);
+  for (let j = 0; j <= b.length; j++) prev[j] = Math.min(j, INF);
   for (let i = 1; i <= a.length; i++) {
-    const cur = [i];
-    let best = i;
-    for (let j = 1; j <= b.length; j++) {
-      cur[j] = Math.min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
-      best = Math.min(best, cur[j]);
+    cur.fill(INF);
+    cur[0] = Math.min(i, INF);
+    let best = cur[0];
+    const lo = Math.max(1, i - 2);
+    const hi = Math.min(b.length, i + 2);
+    for (let j = lo; j <= hi; j++) {
+      cur[j] = Math.min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1), INF);
+      if (cur[j] < best) best = cur[j];
     }
     if (best > 2) return 3;
-    prev = cur;
+    [prev, cur] = [cur, prev];
   }
   return prev[b.length];
 }
@@ -650,17 +659,19 @@ const suggestionAccounts = (p) => (p.accounts || []).map((a) => ({
   compact: compactName(String(a.handle || '').replace(/^@+/, '')),
 })).filter((a) => a.platform && a.compact);
 
-// The reasons one pair might be the same creator, best first.
-function suggestionReasons(a, b) {
+// The reasons one pair might be the same creator, best first. Names and
+// accounts are precomputed once per profile by mergeSuggestions: recomputing
+// them per pair made a 4,000-profile store block the server for seconds.
+function suggestionReasons(a, b, preA, preB) {
   const byCode = new Map();
   const add = (code, label, detail, score) => {
     const prev = byCode.get(code);
     if (!prev || score > prev.score) byCode.set(code, { code, label, detail, score });
   };
-  const namesA = suggestionNames(a);
-  const namesB = suggestionNames(b);
-  const accountsA = suggestionAccounts(a);
-  const accountsB = suggestionAccounts(b);
+  const namesA = preA.names;
+  const namesB = preB.names;
+  const accountsA = preA.accounts;
+  const accountsB = preB.accounts;
 
   for (const x of accountsA) for (const y of accountsB) {
     if (x.platform === y.platform && x.compact === y.compact) {
@@ -704,7 +715,7 @@ function suggestionReasons(a, b) {
       }
     }
     const maxLen = Math.max(x.compact.length, y.compact.length);
-    if (maxLen >= 5) {
+    if (maxLen >= 5 && Math.abs(x.compact.length - y.compact.length) <= 2) {
       const dist = editDistance(x.compact, y.compact);
       const ratio = 1 - dist / maxLen;
       if (dist <= (maxLen >= 8 ? 2 : 1) && ratio >= 0.8) {
@@ -728,29 +739,34 @@ function mergeSuggestions(store, stats, { limit = 50, audience = '', now = Date.
     .filter((d) => d.expiresAt > now)
     .map((d) => `${Math.min(d.a, d.b)}:${Math.max(d.a, d.b)}`));
 
+  const precomputed = new Map(store.profiles.map((p) => [p.id, {
+    names: suggestionNames(p),
+    accounts: suggestionAccounts(p),
+  }]));
   const buckets = new Map();
   const block = (key, p) => {
-    let list = buckets.get(key);
-    if (!list) buckets.set(key, (list = []));
-    if (!list.includes(p)) list.push(p);
+    let set = buckets.get(key);
+    if (!set) buckets.set(key, (set = new Set()));
+    set.add(p);
   };
   for (const p of store.profiles) {
-    for (const n of suggestionNames(p)) {
+    const pre = precomputed.get(p.id);
+    for (const n of pre.names) {
       if (n.compact.length >= 3) {
         block(`p:${n.compact.slice(0, 3)}`, p);
         block(`s:${n.compact.slice(-3)}`, p);
       }
     }
-    for (const acc of suggestionAccounts(p)) {
+    for (const acc of pre.accounts) {
       block(`h:${acc.compact}`, p);
       block(`acct:${acc.platform}:${acc.compact}`, p);
       if (acc.compact.length >= 3) block(`p:${acc.compact.slice(0, 3)}`, p);
     }
   }
   const pairs = new Map();
-  for (const list of buckets.values()) {
-    if (list.length < 2 || list.length > MERGE_SUGGESTION_BUCKET_MAX) continue;
-    const sorted = [...list].sort((x, y) => x.id - y.id);
+  for (const set of buckets.values()) {
+    if (set.size < 2 || set.size > MERGE_SUGGESTION_BUCKET_MAX) continue;
+    const sorted = [...set].sort((x, y) => x.id - y.id);
     for (let i = 0; i < sorted.length; i++) {
       for (let j = i + 1; j < sorted.length; j++) {
         pairs.set(`${sorted[i].id}:${sorted[j].id}`, [sorted[i], sorted[j]]);
@@ -758,36 +774,32 @@ function mergeSuggestions(store, stats, { limit = 50, audience = '', now = Date.
     }
   }
 
-  const items = [];
+  const scored = [];
   for (const [key, [a, b]] of pairs) {
     if (dismissed.has(key)) continue;
     const pairAudience = suggestionAudience(a, b);
     if (!pairAudience) continue;
     if (audience && pairAudience !== audience) continue;
-    const reasons = suggestionReasons(a, b);
+    const reasons = suggestionReasons(a, b, precomputed.get(a.id), precomputed.get(b.id));
     if (!reasons.length) continue;
     const score = reasons[0].score >= 100
       ? 100
       : Math.min(99, reasons[0].score + Math.min(6, 3 * (reasons.length - 1)));
     if (score < MERGE_SUGGESTION_MIN_SCORE) continue;
+    scored.push({ id: key, score, audience: pairAudience, bucket: a.audience, reasons, a, b });
+  }
+  scored.sort((x, y) => y.score - x.score || x.a.id - y.a.id || x.b.id - y.b.id);
+  const cap = Math.max(1, Math.min(MERGE_SUGGESTION_MAX, Number(limit) || 50));
+  // Profile views are built only for the page returned: a duplicate-heavy
+  // store can score tens of thousands of pairs, and view() per pair (with
+  // its history walk) was most of the endpoint's cost.
+  const items = scored.slice(0, cap).map(({ a, b, ...rest }) => {
     const views = [view(a, statMap), view(b, statMap)];
     const target = [...views].sort((x, y) => y.files - x.files
       || y.aliases.length - x.aliases.length || x.id - y.id)[0];
-    items.push({
-      id: key,
-      score,
-      audience: pairAudience,
-      bucket: a.audience,
-      reasons,
-      profiles: views,
-      targetId: target.id,
-      sourceId: target.id === a.id ? b.id : a.id,
-    });
-  }
-  items.sort((x, y) => y.score - x.score
-    || x.profiles[0].id - y.profiles[0].id || x.profiles[1].id - y.profiles[1].id);
-  const cap = Math.max(1, Math.min(MERGE_SUGGESTION_MAX, Number(limit) || 50));
-  return { items: items.slice(0, cap), total: items.length, limit: cap, ttlDays: MERGE_SUGGESTION_TTL_MS / 86400000 };
+    return { ...rest, profiles: views, targetId: target.id, sourceId: target.id === a.id ? b.id : a.id };
+  });
+  return { items, total: scored.length, limit: cap, ttlDays: MERGE_SUGGESTION_TTL_MS / 86400000 };
 }
 
 // "Not the same person": remember the pair for MERGE_SUGGESTION_TTL_MS, then

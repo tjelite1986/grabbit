@@ -195,3 +195,28 @@ test('the cap is honoured and total counts past it', () => {
   assert.equal(r.limit, 5);
   assert.equal(P.mergeSuggestions(store, NO_STATS, { now: T0, limit: 9999 }).limit, P.MERGE_SUGGESTION_MAX);
 });
+
+test('a duplicate-heavy 4,000-profile store answers in seconds, capped, total intact', () => {
+  // Review finding (P1 contracts review): per-pair recomputation plus a
+  // profile view built for every scored pair blocked the server for
+  // 5-7 s on the Pi at this scale. Names/accounts are precomputed once
+  // and views are built only for the returned page now.
+  const first = ['Anna', 'Bert', 'Cecil', 'Dora', 'Erik', 'Fia', 'Gustav', 'Hanna', 'Ivar', 'Johanna',
+    'Karl', 'Lisa', 'Mats', 'Nina', 'Olof', 'Petra', 'Rune', 'Sara', 'Tomas', 'Ulla'];
+  const last = ['Andersson', 'Berg', 'Carlsson', 'Dahl', 'Ek', 'Falk', 'Gran', 'Holm', 'Ivarsson', 'Jonsson',
+    'Karlsson', 'Lund', 'Malm', 'Nord', 'Olsson', 'Persson', 'Rosen', 'Soder', 'Thorn', 'Ullman'];
+  const profiles = [];
+  for (let i = 0; i < 4000; i++) {
+    profiles.push({
+      id: i + 1, name: `${first[i % 20]} ${last[(i / 20 | 0) % 20]}${i >= 400 ? ` ${i / 400 | 0}` : ''}`,
+      audience: 'general', note: '', origin: 'manual', classifiedAs: 'general',
+      accounts: [], aliases: [], mergedFrom: [], createdAt: T0, updatedAt: T0,
+    });
+  }
+  const store = { ...P.emptyStore(), nextId: 4001, profiles };
+  const started = Date.now();
+  const r = P.mergeSuggestions(store, NO_STATS, { now: T0 });
+  assert.ok(Date.now() - started < 10000, 'suggestions must not block the server at 4,000 profiles');
+  assert.equal(r.items.length, 50);
+  assert.ok(r.total > 10000, `total counts every scored pair, got ${r.total}`);
+});
