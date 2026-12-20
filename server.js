@@ -5326,12 +5326,15 @@ app.get('/api/hub/review', (_req, res) => {
     const { store, stats } = readProfiles();
     const unclassified = profiles.matching(store, { status: 'unknown', stats, except: sourceRuleCoverage() }).length;
     // P8 Review Center, additive: latest creator decisions from the
-    // classify log (18+ entries carry counts, never names) and the
-    // unclassified-item site counts for the source filter.
+    // classify log and the unclassified-item site counts for the source
+    // filter. The Review page is a general view, so neither the decisions
+    // nor the item counts carry anything 18+: no adult decision, no adult
+    // count, and no total an adult count could be worked out from.
+    const counts = ITEM_STORE ? ITEM_STORE.counts() : null;
     res.json({
       ok: true,
       creators: { unclassified },
-      items: ITEM_STORE ? ITEM_STORE.counts() : null,
+      items: counts ? { general: counts.general, unknown: counts.unknown, refusedUnknown: counts.refusedUnknown } : null,
       itemStoreError: ITEM_STORE ? null : ITEM_STORE_ERROR,
       recent: profiles.recentClassifyDecisions(store),
       itemSites: ITEM_STORE && ITEM_STORE.unknownSites ? ITEM_STORE.unknownSites() : [],

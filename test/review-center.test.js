@@ -144,13 +144,22 @@ test('backend: recentClassifyDecisions reads the log, adult names withheld', () 
   const bert = byName(store, 'bert');
   let s = P.classifyProfiles(store, [anna.id], 'general', T0 + 10).store;
   s = P.classifyProfiles(s, [bert.id], 'adult', T0 + 11).store;
+  // The Review page is general: no 18+ decision at all by default.
   const recent = P.recentClassifyDecisions(s);
-  assert.equal(recent.length, 2);
-  assert.equal(recent[0].audience, 'adult');
-  assert.deepEqual(recent[0].names, [], 'no 18+ name in the review summary');
-  assert.equal(recent[0].count, 1);
-  assert.equal(recent[1].audience, 'general');
-  assert.deepEqual(recent[1].names, [anna.name]);
+  assert.equal(recent.length, 1);
+  assert.equal(recent[0].audience, 'general');
+  assert.deepEqual(recent[0].names, [anna.name]);
+  // Ten newer adult decisions do not push the general one out of the list.
+  const crowded = { ...s, log: [...s.log, ...Array.from({ length: 10 }, (_, i) => ({ at: T0 + 20 + i, action: 'classify', audience: 'adult', ids: [bert.id] }))] };
+  assert.equal(P.recentClassifyDecisions(crowded, 50, { includeAdult: true }).length, 12);
+  assert.deepEqual(P.recentClassifyDecisions(crowded, 1).map((e) => e.audience), ['general']);
+  assert.deepEqual(P.recentClassifyDecisions(s, 1).map((e) => e.audience), ['general']);
+  // Asked for explicitly, an 18+ entry still carries a count, never names.
+  const all = P.recentClassifyDecisions(s, 2, { includeAdult: true });
+  assert.equal(all.length, 2);
+  assert.equal(all[0].audience, 'adult');
+  assert.deepEqual(all[0].names, [], 'no 18+ name in the review summary');
+  assert.equal(all[0].count, 1);
   // Policy unchanged: the adult decision still cannot go back.
   assert.deepEqual(P.classifyProfiles(s, [bert.id], 'general', T0 + 12).changed, []);
 });
@@ -198,6 +207,10 @@ test('wiring: shared creator cards, existing endpoints, counter href, sw precach
   const nav = read('nav-counters.js');
   assert.match(nav, /key: 'review',[\s\S]*?href: '#\/review'/);
   assert.match(serverJs, /recent: profiles\.recentClassifyDecisions\(store\)/);
+  // The general Review payload carries no adult item count.
+  const reviewRoute = serverJs.slice(serverJs.indexOf("app.get('/api/hub/review',"), serverJs.indexOf("app.get('/api/hub/review/groups'"));
+  assert.doesNotMatch(reviewRoute, /items: ITEM_STORE \? ITEM_STORE\.counts\(\)/);
+  assert.doesNotMatch(reviewRoute, /counts\.adult|counts\.items\b/);
   assert.match(serverJs, /itemSites: ITEM_STORE && ITEM_STORE\.unknownSites/);
   assert.match(read('public/hub/index.html'), /<script src="\/hub\/review\.js"><\/script>/);
   const sw = read('public/sw.js');

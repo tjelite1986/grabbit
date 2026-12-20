@@ -830,15 +830,17 @@ function dismissMergeSuggestion(store, aId, bId, now) {
 
 
 // The latest creator classification decisions from the store log, newest
-// first (3.1 P8 Review Center). Read-only shaping: an 18+ entry carries
-// a count, never names, so no 18+ name reaches a general context through
-// the review summary. There is no revert here: 18+ is final and no
-// endpoint returns a general decision to unclassified.
-function recentClassifyDecisions(store, limit = 10) {
+// first (3.1 P8 Review Center). Read-only shaping. The Review page is a
+// general context with no confirmed 18+ view, so 18+ decisions are left out
+// entirely unless the caller asks for them (includeAdult); even then an 18+
+// entry carries a count, never names. There is no revert here: 18+ is final
+// and no endpoint returns a general decision to unclassified.
+function recentClassifyDecisions(store, limit = 10, { includeAdult = false } = {}) {
   const byId = new Map((store.profiles || []).map((p) => [p.id, p.name]));
   const cap = Math.max(1, Math.min(50, Number(limit) || 10));
   return (Array.isArray(store.log) ? store.log : [])
     .filter((e) => e && e.action === 'classify' && AUDIENCES.includes(e.audience) && Array.isArray(e.ids) && e.ids.length)
+    .filter((e) => includeAdult || e.audience !== 'adult')
     .slice(-cap)
     .reverse()
     .map((e) => {
