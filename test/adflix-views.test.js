@@ -139,7 +139,7 @@ test('addresses, tabs and sub-route resolution', () => {
   assert.equal(FLIX.filmsHref({ actor: 'Jane Doe' }), '#/adflix?actor=Jane+Doe');
   assert.equal(FLIX.filmsHref({}), '#/adflix');
   assert.deepEqual(FLIX.sectionTabs('studios').map((t) => [t.id, t.current]),
-    [['films', false], ['studios', true], ['performers', false]]);
+    [['films', false], ['studios', true], ['performers', false], ['metadata', false]]);
   assert.deepEqual(FLIX.resolveSub([]), { view: 'films' });
   assert.deepEqual(FLIX.resolveSub(['studios']), { view: 'studios' });
   assert.deepEqual(FLIX.resolveSub(['performers']), { view: 'performers' });
@@ -157,7 +157,10 @@ test('hub wiring: gated 18+ page, tabs, directories, player untouched', () => {
   assert.match(hub, /function viewAdflixDirectory\(kind\)/);
   assert.match(hub, /function viewAdflixPage\(kind, name, params\)/);
   assert.match(hub, /CR\.fromAdflixStudio\(entry, \{ coverUrl: filmCoverUrl\(entry\) \}\)/);
-  assert.match(hub, /CR\.fromAdflixPerformer\(entry, \{ coverUrl: filmCoverUrl\(entry\) \}\)/);
+  // 3.1.2: a performer tile shows the performer's own picture
+  // (override > .nfo thumb > .actors) or the initial disc, not a
+  // film frame; studios keep the film-frame cover above.
+  assert.match(hub, /CR\.fromAdflixPerformer\(entry, \{ coverUrl: performerImage\(entry\.name\) \}\)/);
   assert.match(hub, /CR\.creatorTileCard\(vm, \{/);
   assert.match(hub, /CR\.universalProfile\(\{/);
   // Film tiles keep the films-page address so the existing player opens

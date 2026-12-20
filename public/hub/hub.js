@@ -3075,12 +3075,21 @@
   // player is its own layer, driven by the `open` parameter like the viewer.
   const FILM_PAGE = 60;
   const filmFileUrl = (id, v, download) => `/api/hub/adflix/file?id=${encodeURIComponent(id)}&v=${v}${download ? '&download=1' : ''}`;
-  const filmImage = (it) => (it.thumb ? filmFileUrl(it.id, 'thumb') : it.poster ? filmFileUrl(it.id, 'poster') : null);
+  // A confirmed TPDB image outranks the library frame/poster.
+  const filmImage = (it) => (it.overrideImage
+    ? `/api/hub/adflix/film-image?id=${encodeURIComponent(it.id)}`
+    : it.thumb ? filmFileUrl(it.id, 'thumb') : it.poster ? filmFileUrl(it.id, 'poster') : null);
+  const performerImage = (name) => FLIX.performerImageUrl(name, state.filmPerformers);
   let filmLoading = null;
   function loadFilms(fresh) {
     if (filmLoading) return filmLoading;
     filmLoading = api(`/api/hub/adflix${fresh ? '?fresh=1' : ''}`)
-      .then((d) => { state.films = d.items || []; state.filmsError = null; })
+      .then((d) => {
+        state.films = d.items || [];
+        state.filmPerformers = d.performers || {};
+        state.tpdbConfigured = !!d.tpdbConfigured;
+        state.filmsError = null;
+      })
       .catch((e) => { state.filmsError = e.message; })
       .finally(() => {
         filmLoading = null;
@@ -3114,6 +3123,7 @@
       pct ? h('span', { class: 'film-progress', 'aria-label': `Watched ${pct}%` }, h('span', { style: `width: ${pct}%` })) : null,
       img ? h('img', { src: img, alt: '', loading: 'lazy', 'data-media-bg': '1', onerror: dropBrokenImg }) : null,
       it.studio ? h('span', { class: 'chip site' }, it.studio) : null,
+      it.metaSource === 'tpdb' ? h('span', { class: 'chip adflix-tpdb', title: 'Metadata from TPDB (confirmed by you)' }, 'TPDB') : null,
       h('span', { class: 'chip adult aud' }, '18+'),
       h('span', { class: 'play', 'aria-hidden': 'true' }, icon('play')),
       h('span', { class: 'cap' }, it.year ? `${it.title} (${it.year})` : it.title));
@@ -3130,6 +3140,7 @@
   }
   function viewAdflix(params, r) {
     const sub = FLIX.resolveSub(r && r.sub);
+    if (sub.view === 'metadata') return viewAdflixMetadata(params);
     if (sub.view === 'studios' || sub.view === 'performers') return viewAdflixDirectory(sub.view);
     if (sub.view === 'studio' || sub.view === 'performer') return viewAdflixPage(sub.view, sub.name, params);
     return viewAdflixFilms(params);
@@ -3183,6 +3194,7 @@
         sortBtn('A-Z', 'title', { sort: 'title', seed: '' }),
         sortBtn(sort === 'shuffle' ? 'Shuffle again' : 'Shuffle', 'shuffle', { sort: '', seed: Math.random().toString(36).slice(2, 8) }),
         h('button', { class: 'btn small ghost', type: 'button', onclick: () => { state.films = null; loadFilms(true); render(false); } }, 'Refresh'),
+        h('a', { class: 'btn small ghost', href: FLIX.metadataHref({ kind: 'film' }) }, 'Metadata (TPDB)'),
         q ? h('a', { class: 'chip', href: withParams({ q: '' }), title: 'Clear the search' }, `Search: ${q} x`) : null,
         actor ? h('a', { class: 'chip', href: FLIX.performerHref(actor), title: 'Open the performer page' }, `Performer: ${actor}`) : null,
         actor ? h('a', { class: 'chip', href: withParams({ actor: '' }), title: 'Clear the performer filter' }, 'All performers x') : null,
@@ -3272,9 +3284,12 @@
       } else {
         listEl.replaceChildren(h('div', { class: 'adflix-dir-grid' },
           view.shown.map((entry) => {
+            // Studios keep the film-frame cover; a performer shows
+            // their own picture (override > .nfo thumb > .actors) or
+            // the initial disc -- never a film frame standing in.
             const vm = studios
               ? CR.fromAdflixStudio(entry, { coverUrl: filmCoverUrl(entry) })
-              : CR.fromAdflixPerformer(entry, { coverUrl: filmCoverUrl(entry) });
+              : CR.fromAdflixPerformer(entry, { coverUrl: performerImage(entry.name) });
             const span = filmYearSpan(entry);
             return CR.creatorTileCard(vm, {
               coverNode: filmCoverNode(vm), className: 'adflix-dir-tile', num,
@@ -3323,7 +3338,8 @@
     const { entry } = page;
     const vm = studio
       ? CR.fromAdflixStudio(entry, { coverUrl: filmCoverUrl(entry) })
-      : CR.fromAdflixPerformer(entry, { coverUrl: filmCoverUrl(entry) });
+      : CR.fromAdflixPerformer(entry, { coverUrl: performerImage(name) });
+    const meta = studio ? null : FLIX.performerMeta(name, state.filmPerformers);
     const span = filmYearSpan(entry);
     const pageHref = (changes) => {
       const n = new URLSearchParams();
@@ -3403,7 +3419,8 @@
         vm, num,
         avatarImgSrc: vm.coverUrl,
         onAvatarError: dropBrokenImg,
-        subline: [studio ? 'Studio in Adflix' : 'Performer in Adflix', span].filter(Boolean).join(' - '),
+        subline: [studio ? 'Studio in Adflix' : 'Performer in Adflix', span,
+          meta ? FLIX.metaSourceLabel(meta.metaSource) : null].filter(Boolean).join(' - '),
         stats: [
           { value: entry.films, label: 'films in Adflix' },
           ...(entry.related.length
@@ -3430,10 +3447,172 @@
               : [mediaControls, h('p', { class: 'muted small' }, `${num(page.films.length)} of ${num(page.totalFilms)} films`), grid, h('p', null, more)],
           ],
           info: h('div', { class: 'u-panel-body' }, relatedChips, genreChips,
+            meta && meta.override
+              ? h('p', { class: 'muted small' },
+                `TPDB: ${meta.override.name}`,
+                meta.override.aliases && meta.override.aliases.length
+                  ? ` (also ${meta.override.aliases.join(', ')})` : '',
+                meta.override.nationality ? ` · ${meta.override.nationality}` : '',
+                meta.override.birthday ? ` · born ${meta.override.birthday}` : '',
+                '. Confirmed by you; unlink it on the Metadata page.')
+              : null,
+            studio ? null : h('p', null,
+              h('a', { class: 'btn small ghost', href: FLIX.metadataHref({ kind: 'performer', target: name }) },
+                meta && meta.override ? 'Change TPDB metadata' : 'Find metadata (TPDB)')),
             h('p', { class: 'muted small' }, honesty,
               ' Related names come from the same film metadata; they are navigation, not a verified identity link.')),
         },
       }),
+    ];
+  }
+
+  // --- Adflix metadata search (3.1.2, TPDB) -------------------------------
+  // Search TPDB for a film or a performer, pick a candidate, confirm.
+  // Searching alone changes nothing and nothing is auto-applied: the
+  // confirm button is the only write, and unlink removes the override
+  // again. Without TPDB_API_KEY on the server the page says so plainly
+  // instead of offering a search that cannot run.
+  function viewAdflixMetadata(params) {
+    if (!state.films && !state.filmsError) loadFilms(false);
+    const head = [
+      h('h1', null, 'Adflix ', h('span', { class: 'chip adult' }, '18+')),
+      adflixTabs('metadata'),
+    ];
+    const waiting = filmListState(() => { state.filmsError = null; loadFilms(true); render(false); });
+    if (waiting) return [...head, waiting];
+    const kind = params.get('kind') === 'performer' ? 'performer' : 'film';
+    const films = state.films || [];
+    const performerNames = FLIX.performersFromFilms(films).map((e) => e.name)
+      .sort((a, b) => a.localeCompare(b));
+    let target = params.get('target') || '';
+    if (kind === 'film' && !films.some((f) => f.id === target)) target = films.length ? films[0].id : '';
+    if (kind === 'performer' && !performerNames.includes(target)) target = performerNames[0] || '';
+    const targetFilm = kind === 'film' ? films.find((f) => f.id === target) : null;
+    const meta = kind === 'performer' ? FLIX.performerMeta(target, state.filmPerformers) : null;
+    const currentOverride = kind === 'film'
+      ? (targetFilm && targetFilm.override
+        ? { ...targetFilm.override, heading: targetFilm.title } : null)
+      : (meta && meta.override ? { ...meta.override, heading: meta.override.name } : null);
+
+    const kindBtn = (id, label) => h('a', {
+      class: `btn small ${kind === id ? '' : 'ghost'}`,
+      href: FLIX.metadataHref({ kind: id }),
+      'aria-current': kind === id ? 'page' : null,
+    }, label);
+    const targetPick = h('select', {
+      class: 'field', 'aria-label': kind === 'film' ? 'Film' : 'Performer',
+      onchange: (e) => { location.hash = FLIX.metadataHref({ kind, target: e.target.value }); },
+    },
+    kind === 'film'
+      ? films.map((f) => h('option', { value: f.id, selected: f.id === target },
+        `${f.title}${f.year ? ` (${f.year})` : ''}${f.metaSource === 'tpdb' ? ' · TPDB' : ''}`))
+      : performerNames.map((n) => h('option', { value: n, selected: n === target }, n)));
+    const search = h('input', {
+      class: 'field', type: 'search', autocomplete: 'off',
+      value: kind === 'film' ? (targetFilm ? targetFilm.title : '') : target,
+      placeholder: kind === 'film' ? 'Search TPDB scenes and movies' : 'Search TPDB performers',
+      'aria-label': 'TPDB search',
+    });
+    const results = h('div', { class: 'adflix-meta-results', role: 'status' });
+    const reload = () => { state.films = null; loadFilms(true); render(false); };
+
+    async function confirm(candidate) {
+      try {
+        await api('/api/hub/adflix/meta/confirm', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ targetType: kind, target, candidate }),
+        });
+        toast('TPDB metadata saved');
+        reload();
+      } catch (e) {
+        toast(e.message);
+      }
+    }
+    async function unlink() {
+      try {
+        await api('/api/hub/adflix/meta/unlink', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ targetType: kind, target }),
+        });
+        toast('TPDB metadata removed');
+        reload();
+      } catch (e) {
+        toast(e.message);
+      }
+    }
+    async function runSearch() {
+      const q = search.value.trim();
+      if (!q) return toast('Type a search first');
+      results.replaceChildren(h('p', { class: 'empty' }, 'Searching TPDB ...'));
+      try {
+        const d = await api(`/api/hub/adflix/meta/search?kind=${kind}&q=${encodeURIComponent(q)}`);
+        const candidates = d.candidates || [];
+        if (!candidates.length) {
+          results.replaceChildren(h('p', { class: 'empty' },
+            'No TPDB matches. Try a shorter or different search.'));
+          return;
+        }
+        results.replaceChildren(
+          (d.warnings || []).map((w) => h('p', { class: 'muted small' }, w)),
+          h('p', { class: 'muted small' },
+            `${candidates.length} candidates from TPDB. Nothing is saved until you confirm one.`),
+          h('div', { class: 'adflix-meta-grid' }, candidates.map((c) => {
+            const v = FLIX.candidateView(c);
+            return h('div', { class: 'adflix-meta-card' },
+              v.image
+                ? h('img', { src: v.image, alt: '', loading: 'lazy', onerror: dropBrokenImg })
+                : h('div', { class: 'adflix-meta-noimg', 'aria-hidden': 'true' },
+                  v.heading.slice(0, 1).toUpperCase()),
+              h('div', { class: 'adflix-meta-body' },
+                h('p', { class: 'adflix-meta-title' }, `${v.mark} ${v.heading}`),
+                v.subline ? h('p', { class: 'muted small' }, v.subline) : null,
+                v.actors.length ? h('p', { class: 'muted small' }, v.actors.join(', ')) : null,
+                v.aliases.length ? h('p', { class: 'muted small' }, `Also: ${v.aliases.join(', ')}`) : null,
+                v.plot ? h('p', { class: 'muted small adflix-meta-plot' }, v.plot) : null,
+                h('button', {
+                  class: 'btn small', type: 'button',
+                  onclick: () => confirm(c),
+                }, kind === 'film' ? 'Use for this film' : 'Use for this performer')));
+          })));
+      } catch (e) {
+        results.replaceChildren(h('p', { class: 'err' }, e.message));
+      }
+    }
+
+    return [
+      ...head,
+      h('p', { class: 'lead' },
+        'Match a film or performer against ThePornDB (TPDB). '
+        + 'A confirmed match is stored on this server and labelled TPDB; '
+        + 'the library files are never changed.'),
+      h('div', { class: 'toolbar' }, kindBtn('film', 'Film'), kindBtn('performer', 'Performer')),
+      target
+        ? h('div', { class: 'creator-toolbar' }, targetPick)
+        : h('p', { class: 'empty' }, kind === 'film'
+          ? 'No films in the Adflix library yet.'
+          : 'No performers named in the Adflix library yet.'),
+      currentOverride
+        ? h('div', { class: 'adflix-meta-current' },
+          h('p', null, h('span', { class: 'chip adflix-tpdb' }, 'TPDB'),
+            ` ${currentOverride.heading}`,
+            currentOverride.studio ? ` · ${currentOverride.studio}` : ''),
+          h('p', { class: 'muted small' },
+            'This metadata is applied now. Search below to replace it, or unlink to '
+            + 'return to the library metadata.'),
+          h('button', { class: 'btn small ghost', type: 'button', onclick: unlink }, 'Unlink TPDB metadata'))
+        : null,
+      state.tpdbConfigured
+        ? h('form', {
+          class: 'adsf-search adflix-meta-search',
+          onsubmit: (e) => { e.preventDefault(); runSearch(); },
+        }, search, h('button', { class: 'btn small', type: 'submit' }, 'Search TPDB'))
+        : h('p', { class: 'empty' },
+          'TPDB search is not configured on the server. Set TPDB_API_KEY in the '
+          + 'server environment (compose env) and restart Grabbit, then this page '
+          + 'can search. Library pictures and existing overrides work without it.'),
+      results,
     ];
   }
 

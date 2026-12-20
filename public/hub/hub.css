@@ -792,3 +792,21 @@ body.screenshotting *, body.screenshotting { animation: none !important; transit
 @media (max-width: 600px) {
   .adflix-dir-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
+
+/* Adflix metadata (3.1.2): TPDB chip, picker cards, current override. */
+.chip.adflix-tpdb { background: #6d28d9; color: #fff; }
+.film-tile .chip.adflix-tpdb { position: absolute; top: 8px; right: 44px; }
+.adflix-meta-search { display: flex; gap: 8px; margin: 12px 0; }
+.adflix-meta-search .field { flex: 1 1 auto; min-width: 0; }
+.adflix-meta-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 14px 10px; }
+.adflix-meta-card { border: 1px solid var(--line, #333); border-radius: 10px; overflow: hidden; }
+.adflix-meta-card img { width: 100%; aspect-ratio: 16 / 9; object-fit: cover; display: block; }
+.adflix-meta-noimg { aspect-ratio: 16 / 9; display: grid; place-items: center; font-size: 2rem; opacity: .6; }
+.adflix-meta-body { padding: 10px; display: grid; gap: 6px; }
+.adflix-meta-body p { margin: 0; }
+.adflix-meta-title { font-weight: 600; overflow-wrap: anywhere; }
+.adflix-meta-plot { display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
+.adflix-meta-current { border: 1px solid var(--line, #333); border-radius: 10px; padding: 10px; margin: 12px 0; }
+@media (max-width: 600px) {
+  .adflix-meta-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}

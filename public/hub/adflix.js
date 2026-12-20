@@ -15,6 +15,13 @@
 // Everything here is 18+ by construction: the Adflix page exists only
 // when the server has the film library mounted, and nothing from this
 // model reaches the dashboard, general search or the nav counters.
+//
+// 3.1.2 adds performer pictures and TPDB metadata: the server payload
+// carries a `performers` map (picture tier override > .nfo thumb >
+// .actors, and any confirmed TPDB override) beside the film list, and
+// a film whose metadata came from a confirmed TPDB pick is labelled
+// metaSource 'tpdb'. The picker model below only shapes candidates;
+// confirming is an explicit owner action in hub.js, never automatic.
 (() => {
   const root = typeof window !== 'undefined' ? window : globalThis;
 
@@ -172,14 +179,65 @@
   }
 
   // The Adflix section tabs, current one marked. Films is the existing
-  // page; Studios/Performers are the P9 directories.
+  // page; Studios/Performers are the P9 directories; Metadata is the
+  // 3.1.2 TPDB search/picker.
   function sectionTabs(current) {
     return [
       { id: 'films', label: 'Films', href: '#/adflix' },
       { id: 'studios', label: 'Studios', href: '#/adflix/studios' },
       { id: 'performers', label: 'Performers', href: '#/adflix/performers' },
+      { id: 'metadata', label: 'Metadata', href: '#/adflix/metadata' },
     ].map((tab) => ({ ...tab, current: tab.id === current }));
   }
+
+  // A performer's picture address from the server payload's performers
+  // map, or null (the caller shows the initial disc). The tier the
+  // server resolved -- override, nfo or actors -- is not re-decided
+  // here; presence in the map with an image tier is the whole rule.
+  function performerImageUrl(name, performers) {
+    const row = performers && typeof performers === 'object' ? performers[name] : null;
+    return row && row.image
+      ? `/api/hub/adflix/performer-image?name=${encodeURIComponent(name)}`
+      : null;
+  }
+  const performerMeta = (name, performers) =>
+    (performers && typeof performers === 'object' && performers[name]) || null;
+
+  // The metadata page address, optionally aimed at one film (target =
+  // film id) or performer (target = cast name).
+  function metadataHref({ kind = 'film', target = '' } = {}) {
+    const params = new URLSearchParams();
+    params.set('kind', kind === 'performer' ? 'performer' : 'film');
+    if (target) params.set('target', target);
+    return `#/adflix/metadata?${params}`;
+  }
+
+  // One TPDB candidate as the picker shows it: a heading, a subline
+  // (year, studio, kind), the match mark the music picker uses, and
+  // the proxied picture address the server gave it (never a hotlink).
+  const MATCH_MARKS = { full: '✓', close: '≈', partial: '~', none: '?' };
+  function candidateView(c) {
+    const cand = c && typeof c === 'object' ? c : {};
+    const heading = cleanName(cand.title) || cleanName(cand.name) || 'Untitled';
+    const bits = [];
+    if (Number.isFinite(cand.year)) bits.push(String(cand.year));
+    if (cleanName(cand.studio)) bits.push(cand.studio);
+    if (cleanName(cand.nationality)) bits.push(cand.nationality);
+    if (cand.kind) bits.push(cand.kind === 'performer' ? 'Performer' : cand.kind === 'movie' ? 'Movie' : 'Scene');
+    return {
+      heading,
+      subline: bits.join(' · '),
+      mark: MATCH_MARKS[cand.match] || '?',
+      match: cand.match || 'none',
+      image: typeof cand.image === 'string' && cand.image ? cand.image : null,
+      actors: namesOf(cand.actors),
+      aliases: namesOf(cand.aliases),
+      plot: cleanName(cand.plot),
+    };
+  }
+
+  // The label applied metadata carries wherever it shows.
+  const metaSourceLabel = (source) => (source === 'tpdb' ? 'Metadata: TPDB' : null);
 
   // Which P9 view a sub path asks for: the films page (no sub), a
   // directory, or one studio/performer page. Anything else is the films
@@ -188,6 +246,7 @@
     const [head, name] = Array.isArray(sub) ? sub : [];
     if (head === 'studios') return { view: 'studios' };
     if (head === 'performers') return { view: 'performers' };
+    if (head === 'metadata') return { view: 'metadata' };
     if (head === 'studio' && cleanName(name)) return { view: 'studio', name: cleanName(name) };
     if (head === 'performer' && cleanName(name)) return { view: 'performer', name: cleanName(name) };
     return { view: 'films' };
@@ -197,6 +256,8 @@
     foldText, filmText, filterFilms, studiosFromFilms, performersFromFilms,
     directoryView, pageView, studioHref, performerHref, filmsHref,
     sectionTabs, resolveSub, SORTS,
+    performerImageUrl, performerMeta, metadataHref, candidateView,
+    metaSourceLabel, MATCH_MARKS,
   };
   root.GrabbitAdflix = api;
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
