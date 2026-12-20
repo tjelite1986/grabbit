@@ -452,9 +452,9 @@
   // following: null and gets no button and no fake state.
   const SOURCE_LABELS = {
     'hub-profile': 'Manage Profiles',
-    tikshortis: 'TikShortis',
-    social: 'Social & Photos',
-    adshortis: 'Adshortis',
+    'tikshortis': 'TikShortis',
+    'social': 'Social & Photos',
+    'adshortis': 'Adshortis',
     'adflix-studio': 'Adflix studio',
     'adflix-performer': 'Adflix performer',
   };

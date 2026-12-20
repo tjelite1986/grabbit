@@ -178,3 +178,32 @@ test('U5: entries combine only via their verified link records', () => {
   assert.match(read('public/hub/social/social.js'), /No verified cross-app link is recorded/);
   assert.match(read('public/hub/hub.js'), /they are navigation, not a verified identity link/);
 });
+
+test('U6: U1 entry checklist — nothing lost, source functions intact', () => {
+  const hub = read('public/hub/hub.js');
+  const tik = read('public/hub/tik/tik.js');
+  const social = read('public/hub/social/social.js');
+  const ads = read('public/hub/ads/ads.js');
+  // Manage Profile: classify/edit/split/adult toggle/back.
+  for (const re of [/classifyBar\(p\)/, /profileGallery\(p, 'all'\)/, /'Show 18\+'/, /Split off/, /'← All profiles'/]) assert.match(hub, re);
+  // TikShortis: links, candidates, person, length/unseen, player scope.
+  for (const re of [/linksRow\(id/, /Source videos/, /All handles of this person/, /lengthControls\(r\)/, /universalSourceSwitch/]) assert.match(tik, re);
+  // Social: follow, review classify, All/Published/Mentioned, limited.
+  for (const re of [/followNode: follow/, /classifyCreatorButtons/, /Mentioned in/, /Known only from mentions/]) assert.match(social, re);
+  // Adshortis: follow, person, redirect, cursor paging, combined.
+  for (const re of [/followNode: followBtn/, /followCreatorRedirects/, /combineVerifiedMedia/, /'Previous'/, /'Next'/]) assert.match(ads, re);
+  // Adflix: related/genre chips, search/sort, honesty, film player tiles.
+  for (const re of [/relatedChips/, /genreChips/, /Counted from the loaded film list/, /filmTile\(it, tileQuery/]) assert.match(hub, re);
+});
+
+test('U6: isolation and version labels', () => {
+  const shared = read('public/hub/shared/creators.js');
+  assert.doesNotMatch(shared, /\/api\//);
+  assert.doesNotMatch(shared, /localStorage|sessionStorage/);
+  // Audience is carried, never softened, in the universal layer.
+  assert.match(shared, /normaliseAudience\(vm\.status\)/);
+  assert.match(shared, /normaliseAudience\(g\.audience\) === aud/);
+  const version = read('version.js');
+  assert.match(version, /3\.1\.1/);
+  assert.match(read('public/sw.js'), /const CACHE = 'grabbit-v35';/);
+});
