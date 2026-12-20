@@ -713,3 +713,44 @@ body.screenshotting *, body.screenshotting { animation: none !important; transit
   .music-row { grid-template-columns: 48px 1fr; }
   .music-row .acts { grid-column: 1 / -1; }
 }
+
+/* 3.1 P7 Metadata & Tags Workbench: triage queue rows. */
+.meta-chips { display: flex; flex-wrap: wrap; gap: 8px; margin: 12px 0; }
+.meta-chip { font-size: 13px; padding: 7px 13px; }
+.meta-chip.on { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 700; }
+.meta-chip.on .muted { color: #e6e0ff; }
+.meta-modes { display: inline-flex; gap: 6px; }
+.meta-queue { display: flex; flex-direction: column; gap: 10px; }
+.meta-row {
+  display: flex; gap: 14px; align-items: flex-start;
+  background: var(--panel-2); border: 1px solid var(--line);
+  border-radius: 14px; padding: 12px; min-width: 0;
+}
+.meta-row:focus { outline: 2px solid var(--accent); outline-offset: 2px; }
+.meta-thumb {
+  width: 118px; height: 70px; flex: none; object-fit: cover;
+  border-radius: 9px; background: var(--panel);
+}
+.meta-thumb-empty {
+  display: grid; place-items: center; color: var(--muted);
+  font-size: 12px; border: 1px dashed var(--line); text-align: center; padding: 4px;
+}
+.meta-grow { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 6px; }
+.meta-title { font-weight: 700; overflow-wrap: anywhere; }
+.meta-title .chip { margin-left: 6px; font-weight: 400; }
+.meta-sub { font-size: 13px; }
+.meta-caption { margin: 0; color: var(--muted); font-size: 13px; overflow-wrap: anywhere; }
+.meta-source-tags summary { cursor: pointer; color: var(--muted); font-size: 13px; }
+.meta-sugg { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.meta-sugg-one { display: inline-flex; gap: 2px; align-items: center; }
+.chip.t-sugg { border-color: var(--ok); color: var(--ok); }
+.meta-dismiss { padding: 2px 7px; color: var(--muted); }
+.meta-row-tools { flex-wrap: wrap; }
+.meta-row-tools .meta-add { flex: 1 1 160px; min-width: 0; }
+.meta-status { font-size: 13px; }
+.meta-cloud-group h3 { margin: 10px 0 6px; font-size: 13px; color: var(--muted); }
+@media (max-width: 640px) {
+  .meta-row { flex-direction: column; }
+  .meta-thumb { width: 100%; height: 140px; }
+  .meta-row-tools .meta-add { flex-basis: 100%; }
+}

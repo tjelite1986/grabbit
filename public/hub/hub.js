@@ -110,10 +110,14 @@
   // A profile page's 18+ view: the id of the profile it was opened on, 0 when
   // closed. Opened on purpose each visit, closed on leaving that profile.
   let profileAdult = 0;
+  // The Metadata page's 18+ view (3.1 P7), opened by a confirmed audience
+  // pick, closed on leaving the page, like the queue's.
+  let metadataAdult = false;
   const onProfileAdult = (r) => profileAdult > 0 && r.id === 'profiles' && Number(r.params.get('id')) === profileAdult;
   const inAdultView = () => {
     const r = route();
     if (r.id === 'queue') return queueAdult;
+    if (r.id === 'metadata') return metadataAdult;
     if (r.id === 'profiles') return onProfileAdult(r);
     if (r.id === 'library') return r.params.get('scope') === 'adult' && libUi.adultOk;
     return r.id === 'media' && ADULT_AUDS.includes(r.params.get('aud') || '');
@@ -355,6 +359,13 @@
     dropHubPictures();
     state.profileMedia = null;
   }
+  // Opens or closes the Metadata page's 18+ view. Pictures drawn under the
+  // other view let go of their address; the caller refetches the queue.
+  function setMetadataAdult(on) {
+    if (metadataAdult === on) return;
+    metadataAdult = on;
+    dropHubPictures();
+  }
   // Opens or closes the queue's 18+ view. Every job row and picture drawn
   // under the other view lets go of its address, the list is fetched again,
   // and the live stream is reopened for the new view.
@@ -393,6 +404,8 @@
   // before this file): tabs, old-page aliases, source decisions,
   // destinations, storage groups and tools. Pure shaping; loading here.
   const SYS = window.GrabbitSystem;
+  // P7 Metadata & Tags Workbench view model (public/hub/metadata.js).
+  const META = window.GrabbitMetadata;
   // P3c: advanced download sheet + remaining Classic functions view model
   // (public/hub/download.js, loaded before this file): sheet fields and
   // parameters, history rows, playlist rows, site-search rows, the full
@@ -542,6 +555,8 @@
     if (queueAdult && route().id !== 'queue') setQueueAdult(false);
     // A profile's 18+ view is closed on leaving that profile's page.
     if (profileAdult && !onProfileAdult(route())) setProfileAdult(0);
+    // The Metadata page's 18+ view is closed on leaving the page.
+    if (metadataAdult && route().id !== 'metadata') setMetadataAdult(false);
     renderedKey = pageKey();
     const r = route();
     const view = $('#view');
@@ -5259,9 +5274,13 @@
   }
 
   // --- Metadata & tags -------------------------------------------------------
-  // The source's title, creator, caption and tags stay as they came; the
-  // owner's title, creator and tags sit beside them. None of it changes an
-  // item's audience.
+  // 3.1 P7 workbench: a triage queue over the existing metadata backend
+  // (public/hub/metadata.js shapes it; loading and writes stay here). The
+  // source's title, creator, caption and tags stay as they came; the owner's
+  // title, creator and tags sit beside them. None of it changes an item's
+  // audience. The page shows one audience at a time and opens on General, so
+  // an 18+ title, thumbnail or tag appears only after the owner explicitly
+  // picks that audience; counts and the tag cloud are scoped the same way.
   const TAG_ORIGIN_LABEL = { site: 'from the site', category: 'site category', caption: 'from the caption', user: 'your tag' };
   // One chip per tag. Its colour says where it came from; a tag the site and
   // the caption both have shows once, as the site's. Only your own tags can
@@ -5272,75 +5291,161 @@
       const title = t.origins.map((o) => (t.kind === 'category' ? TAG_ORIGIN_LABEL.category : TAG_ORIGIN_LABEL[o])).join(', ');
       return h('span', { class: `chip t-${k}`, title },
         k === 'category' ? t.label : `#${t.label}`,
-        k === 'user' && onRemove ? h('button', { class: 'x', type: 'button', 'aria-label': `Remove ${t.label}`, onclick: () => onRemove(t.label) }, '\u00d7') : null);
+        k === 'user' && onRemove ? h('button', { class: 'x', type: 'button', 'aria-label': `Remove ${t.label}`, onclick: () => onRemove(t.label) }, '×') : null);
     });
     return chips.length ? h('div', { class: 'chips' }, chips) : h('span', { class: 'muted' }, 'No tags');
   }
 
   function viewMetadata(params) {
     const SIZE = 50;
-    const q = h('input', { class: 'field', type: 'search', placeholder: 'Search title, creator, caption, file name', 'aria-label': 'Search' });
-    const tag = h('input', { class: 'field', type: 'search', placeholder: 'Tag', 'aria-label': 'Tag', value: (params && params.get && params.get('tag')) || '' });
-    const origin = h('select', { class: 'field', 'aria-label': 'Tag origin' },
-      h('option', { value: 'any' }, 'Any origin'), h('option', { value: 'source' }, 'From the source'),
-      h('option', { value: 'site' }, 'From the site'), h('option', { value: 'caption' }, 'From the caption'), h('option', { value: 'user' }, 'Your tags'));
-    const tagged = h('select', { class: 'field', 'aria-label': 'Has tags' },
-      h('option', { value: '' }, 'Tagged or not'), h('option', { value: 'any' }, 'Has tags'), h('option', { value: 'source' }, 'Has source tags'),
-      h('option', { value: 'user' }, 'Has your tags'), h('option', { value: 'none' }, 'No tags'));
-    const aud = h('select', { class: 'field', 'aria-label': 'Audience' },
-      h('option', { value: '' }, 'Any audience'), h('option', { value: 'general' }, 'General'), h('option', { value: 'adult' }, '18+'), h('option', { value: 'unknown' }, 'Unclassified'));
-    const edited = h('input', { type: 'checkbox' });
-    const countsBox = h('div', null);
-    const cloud = h('div', null);
-    const listBox = h('div', null, h('p', { class: 'empty' }, 'Loading ...'));
-    const detail = h('div', null);
-    const picked = new Set();
+    const startTag = (params && params.get && params.get('tag')) || '';
+    let filter = startTag ? 'all' : 'needs-tags';
+    let mode = 'queue';
     let page = 0;
     let timer;
+    let lastCounts = null;
+    let lastItems = [];
+    let lastTotal = 0;
+    // Dismissed suggestions live in memory only: labelled session-only in
+    // the UI, gone on reload, never sent anywhere.
+    const dismissed = new Map();
+    const dismissedFor = (it) => dismissed.get(it.id) || null;
+    const picked = new Set();
 
-    const query = () => `q=${encodeURIComponent(q.value)}&tag=${encodeURIComponent(tag.value)}&origin=${origin.value}&tagged=${tagged.value}&audience=${aud.value}${edited.checked ? '&edited=1' : ''}`;
+    const q = h('input', { class: 'field', type: 'search', placeholder: 'Search title, creator, caption, file name', 'aria-label': 'Search' });
+    const tag = h('input', { class: 'field', type: 'search', placeholder: 'Tag', 'aria-label': 'Tag', value: startTag });
+    const origin = h('select', { class: 'field', 'aria-label': 'Tag origin' },
+      h('option', { value: 'any' }, 'Any origin'), h('option', { value: 'source' }, 'From the source'),
+      h('option', { value: 'site' }, 'From the site'), h('option', { value: 'caption' }, 'From the caption'),
+      h('option', { value: 'user' }, 'Your tags'));
+    // One audience at a time, General first: there is deliberately no
+    // "any audience" choice mixing 18+ rows into the general queue.
+    const aud = h('select', { class: 'field', 'aria-label': 'Audience' },
+      h('option', { value: 'general' }, 'General'), h('option', { value: 'adult' }, '18+'),
+      h('option', { value: 'unknown' }, 'Unclassified'));
+    const advance = h('input', { type: 'checkbox', checked: true });
+    const chipsBox = h('div', { class: 'meta-chips', role: 'group', 'aria-label': 'Triage filters' });
+    const countsBox = h('div', null);
+    const cloud = h('div', null);
+    const similarBox = h('div', null);
+    const listBox = h('div', null, h('p', { class: 'empty' }, 'Loading ...'));
+    const detail = h('div', null);
+    const modeBox = h('div', { class: 'meta-modes', role: 'group', 'aria-label': 'List mode' });
 
-    async function changeTags(ids, add, remove) {
+    const audienceLabel = () => (aud.value === 'adult' ? '18+' : aud.value === 'unknown' ? 'Unclassified' : 'General');
+    const query = () => {
+      const p = new URLSearchParams({
+        q: q.value, tag: tag.value, origin: origin.value, audience: META.audienceScope(aud.value),
+        ...META.filterParams(filter),
+      });
+      return p.toString();
+    };
+
+    function renderChips() {
+      chipsBox.replaceChildren(...META.filterChips(lastCounts, lastItems, dismissedFor).map((c) =>
+        h('button', {
+          class: `chip pick meta-chip${filter === c.id ? ' on' : ''}`, type: 'button',
+          'aria-pressed': String(filter === c.id),
+          title: c.scope === 'loaded'
+            ? 'Suggestions are derived in your browser, so this counts only the loaded window, not every item.'
+            : `Server count for the ${audienceLabel()} audience.`,
+          onclick: () => { filter = c.id; page = 0; renderChips(); fill(); },
+        }, c.label, c.countLabel ? h('span', { class: 'muted' }, ` · ${c.countLabel}`) : null)));
+      modeBox.replaceChildren(...[['queue', 'Triage queue'], ['table', 'Table']].map(([id, label]) =>
+        h('button', {
+          class: `chip pick${mode === id ? ' on' : ''}`, type: 'button', 'aria-pressed': String(mode === id),
+          onclick: () => { mode = id; renderChips(); renderList(); },
+        }, label)));
+    }
+
+    function renderCounts() {
+      const c = lastCounts || {};
+      const row = (label, value) => h('li', null, label,
+        h('span', { class: 'v' }, value == null ? '—' : num(value)));
+      countsBox.replaceChildren(
+        h('p', { class: 'note' }, `Server counts for the ${audienceLabel()} audience only.`),
+        h('ul', { class: 'rows' },
+          row('Items', c.items),
+          row('Needs tags (no tag of yours yet)', c.needsUserTags),
+          row('Needs caption', c.needsCaption),
+          row('With a caption from the source', c.withCaption),
+          row('With tags from the site', c.withSiteTags),
+          row('With hashtags from the caption', c.withCaptionTags),
+          row('With your tags', c.withUserTags),
+          row('Edited by you', c.edited)));
+    }
+
+    // One tag write through the existing endpoint. Honest states: the row
+    // says Saving / Saved / the server's error, the typed input is kept on
+    // error and cleared only after a save the server confirmed.
+    async function changeTags(ids, add, remove, opts = {}) {
+      const status = opts.status || null;
+      if (status) status.textContent = 'Saving ...';
       try {
         const r = await jsonPost('/api/hub/meta/tags', { ids, add, remove });
         const a = r.added ? r.added.changed.length : 0;
         const rm = r.removed ? r.removed.changed.length : 0;
         const skipped = [...(r.added ? r.added.skipped : []), ...(r.removed ? r.removed.skipped : [])];
-        toast(`${add.length ? `Tagged ${num(a)} item(s). ` : ''}${remove.length ? `Removed from ${num(rm)} item(s). ` : ''}${skipped.length ? `${skipped.length} skipped (${[...new Set(skipped.map((x) => x.reason))].join('; ')}).` : ''}`);
-        fill();
+        const msg = `${add.length ? `Tagged ${num(a)} item(s). ` : ''}${remove.length ? `Removed from ${num(rm)} item(s). ` : ''}${skipped.length ? `${skipped.length} skipped (${[...new Set(skipped.map((x) => x.reason))].join('; ')}).` : ''}`;
+        toast(msg);
+        if (status) status.textContent = skipped.length ? msg : 'Saved.';
+        if (opts.input) opts.input.value = '';
+        const beforeIds = lastItems.map((it) => it.id);
+        await fill();
         if (detail.dataset.id) openItem(Number(detail.dataset.id));
-      } catch (e) { toast(e.message); }
+        if (advance.checked && opts.focusFrom != null) {
+          const next = META.nextRowId(beforeIds, opts.focusFrom);
+          const el = next != null
+            ? listBox.querySelector(`[data-meta-row="${next}"]`)
+            : listBox.querySelector('[data-meta-row]');
+          if (el) el.focus();
+        }
+        return true;
+      } catch (e) {
+        toast(e.message);
+        if (status) status.textContent = `Not saved: ${e.message} Your input is kept.`;
+        return false;
+      }
     }
 
     async function openItem(id) {
       detail.dataset.id = String(id);
       try {
         const { item: it } = await api(`/api/hub/meta/${id}`);
+        if (!META.visibleInAudience(it, aud.value)) {
+          detail.replaceChildren(h('p', { class: 'empty' },
+            `That item is not in the ${audienceLabel()} audience, so it is not shown here. Pick its audience above to edit it.`));
+          return;
+        }
         const title = h('input', { class: 'field', value: it.title || '', 'aria-label': 'Title' });
         const creator = h('input', { class: 'field', value: it.creator || '', 'aria-label': 'Creator' });
         const newTag = h('input', { class: 'field', placeholder: 'Add your tags (space or comma separated)', 'aria-label': 'New tags' });
+        const status = h('span', { class: 'muted', role: 'status' });
         const save = async () => {
+          status.textContent = 'Saving ...';
           try {
             const r = await jsonPost(`/api/hub/meta/${id}`, { title: title.value, creator: creator.value });
             toast(r.changed.length ? `Saved ${r.changed.join(' and ')}.` : 'Nothing changed.');
+            status.textContent = r.changed.length ? 'Saved.' : 'Nothing changed.';
             fill();
             openItem(id);
-          } catch (e) { toast(e.message); }
+          } catch (e) { toast(e.message); status.textContent = `Not saved: ${e.message} Your input is kept.`; }
         };
         detail.replaceChildren(h('div', { class: 'meta-edit' }, card(`Item ${it.id}`, 'tags', null,
           h('div', { class: 'toolbar' }, audienceChip(it.audience), it.site ? h('span', { class: 'chip' }, it.site) : null,
             webHref(it.sourceUrl) ? h('a', { href: webHref(it.sourceUrl), target: '_blank', rel: 'noopener noreferrer' }, 'Source page') : null,
             h('button', { class: 'btn small ghost', type: 'button', onclick: () => { detail.replaceChildren(); delete detail.dataset.id; } }, 'Close')),
-          h('label', { class: 'lbl' }, 'Title', it.edited.title ? h('span', { class: 'muted' }, ` (source: ${it.source.title || 'none'})`) : null), title,
+          h('label', { class: 'lbl' }, 'Title (full title, site ID included)', it.edited.title ? h('span', { class: 'muted' }, ` (source: ${it.source.title || 'none'})`) : null), title,
           h('label', { class: 'lbl' }, 'Creator', it.edited.creator ? h('span', { class: 'muted' }, ` (source: ${it.source.creator || 'none'})`) : null), creator,
-          h('div', { class: 'toolbar' }, h('button', { class: 'btn small', type: 'button', onclick: save }, 'Save'),
+          h('div', { class: 'toolbar' }, h('button', { class: 'btn small', type: 'button', onclick: save }, 'Save'), status,
             h('span', { class: 'muted' }, 'Empty a field to show the source value again. This never changes who may see the item.')),
           h('h3', null, 'Tags'),
-          tagChips(it.tags, (label) => changeTags([id], [], [label])),
+          tagChips(it.tags, (label) => changeTags([id], [], [label], { status })),
           h('div', { class: 'toolbar' }, newTag,
-            h('button', { class: 'btn small', type: 'button', onclick: () => { const l = splitTags(newTag.value); if (l.length) changeTags([id], l, []); } }, 'Add')),
+            h('button', { class: 'btn small', type: 'button', onclick: () => { const l = splitTags(newTag.value); if (l.length) changeTags([id], l, [], { status, input: newTag }); } }, 'Add')),
           h('h3', null, 'Caption from the source'),
           it.description ? h('p', { class: 'caption' }, it.description) : h('p', { class: 'muted' }, 'The source gave no caption.'),
+          h('p', { class: 'note' }, 'The caption cannot be edited here: there is no caption-edit endpoint, so the source caption is kept as it came.'),
           it.raw ? h('details', null, h('summary', null, `Raw source record${it.extractor ? ` (${it.extractor})` : ''}`), h('pre', { class: 'raw' }, JSON.stringify(it.raw, null, 2))) : null,
           it.edits.length ? h('details', null, h('summary', null, `Change log (${it.edits.length})`),
             h('ul', { class: 'rows' }, it.edits.map((e) => h('li', null, `${e.field.replace('_', ' ')}: ${e.old_value || '—'} → ${e.new_value || '—'}`, h('span', { class: 'v' }, ago(e.at)))))) : null)));
@@ -5350,52 +5455,191 @@
 
     async function fillCloud() {
       try {
-        const d = await api(`/api/hub/meta/tags?origin=${origin.value === 'any' ? 'any' : origin.value}&limit=40`);
-        cloud.replaceChildren(d.tags.length
-          ? h('div', { class: 'chips' }, d.tags.map((t) => h('button', { class: `chip pick${tag.value && t.norm === tag.value.replace(/^#/, '').toLowerCase() ? ' on' : ''}`, type: 'button', title: t.origins.map((o) => TAG_ORIGIN_LABEL[o]).join(', '), onclick: () => { tag.value = tag.value === t.norm ? '' : t.norm; page = 0; fill(); fillCloud(); } }, `#${t.label} `, h('span', { class: 'muted' }, num(t.items)))))
-          : h('p', { class: 'empty' }, 'No tags yet. New downloads bring the source\'s tags along.'));
+        const d = await api(`/api/hub/meta/tags?origin=${origin.value === 'any' ? 'any' : origin.value}&limit=60&audience=${META.audienceScope(aud.value)}`);
+        if (!d.tags.length) {
+          cloud.replaceChildren(h('p', { class: 'empty' }, `No tags in the ${audienceLabel()} audience yet. New downloads bring the source's tags along.`));
+          similarBox.replaceChildren();
+          return;
+        }
+        const cloudGroups = META.cloudGroups(d.tags).filter((g) => g.tags.length).map((g) =>
+          h('div', { class: 'meta-cloud-group' }, h('h3', null, g.label),
+            h('div', { class: 'chips' }, g.tags.map((t) => h('button', {
+              class: `chip pick${tag.value && t.norm === tag.value.replace(/^#/, '').toLowerCase() ? ' on' : ''}`,
+              type: 'button', title: t.origins.map((o) => TAG_ORIGIN_LABEL[o]).join(', '),
+              onclick: () => { tag.value = tag.value === t.norm ? '' : t.norm; page = 0; fill(); fillCloud(); },
+            }, `#${t.label} `, h('span', { class: 'muted' }, num(t.items)))))));
+        cloud.replaceChildren(...cloudGroups);
+        const pairs = META.similarTags(d.tags);
+        similarBox.replaceChildren(pairs.length
+          ? h('div', null, h('h3', null, 'Similar tags (display only)'),
+            h('ul', { class: 'rows' }, pairs.map((p) => h('li', null,
+              `#${p.a.label} ~ #${p.b.label}`, h('span', { class: 'v' }, p.reason)))),
+            h('p', { class: 'note' }, 'Not merged from here: there is no tag-merge endpoint, and site/caption tags cannot be rewritten. Add your preferred spelling as your tag on the items you triage.'))
+          : h('p', { class: 'note' }, 'No similar-tag pairs in this cloud.'));
       } catch (e) { cloud.replaceChildren(h('p', { class: 'empty' }, e.message)); }
+    }
+
+    function queueRow(it) {
+      const status = h('span', { class: 'muted meta-status', role: 'status' });
+      const shown = META.displayTitle(it.title || it.filename || it.key || '');
+      const groups = META.tagGroups(it);
+      const sourceTags = [...groups.site, ...groups.caption, ...groups.categories];
+      const sugg = META.suggestions(it, dismissedFor(it));
+      const addInput = h('input', {
+        class: 'field meta-add', placeholder: 'Add your tag…', 'aria-label': `Add a tag to ${shown.display || it.id}`,
+        onkeydown: (e) => {
+          if (e.key !== 'Enter') return;
+          const l = splitTags(addInput.value);
+          if (l.length) changeTags([it.id], l, [], { status, input: addInput, focusFrom: it.id });
+        },
+      });
+      const thumbBase = META.thumbUrl(it);
+      const thumb = thumbBase ? adultParam(thumbBase) : null;
+      const row = h('article', {
+        class: 'meta-row', tabindex: '-1', 'data-meta-row': String(it.id),
+        'aria-label': shown.display || `Item ${it.id}`,
+        onkeydown: (e) => {
+          if (e.target !== row) return;
+          const k = e.key.toLowerCase();
+          if (k === 'a' && sugg.length) changeTags([it.id], sugg.map((s) => s.label), [], { status, focusFrom: it.id });
+          else if (k === 's') {
+            const next = META.nextRowId(lastItems.map((x) => x.id), it.id);
+            const el = next != null && listBox.querySelector(`[data-meta-row="${next}"]`);
+            if (el) el.focus();
+          } else if (k === 't') addInput.focus();
+        },
+      },
+      thumb
+        ? h('img', {
+          class: 'meta-thumb', src: thumb, alt: '', loading: 'lazy', 'data-media-bg': '1',
+          onerror: (e) => e.currentTarget.replaceWith(h('div', { class: 'meta-thumb meta-thumb-empty' }, it.site || it.kind || '')),
+        })
+        : h('div', { class: 'meta-thumb meta-thumb-empty' }, it.site || it.kind || ''),
+      h('div', { class: 'meta-grow' },
+        h('div', { class: 'meta-title', title: shown.full || undefined },
+          shown.display || h('span', { class: 'muted' }, it.filename || it.key),
+          it.edited.title ? h('span', { class: 'chip' }, 'edited') : null,
+          shown.hiddenId ? h('span', { class: 'chip', title: `Full title: ${shown.full}` }, 'site ID hidden') : null),
+        h('div', { class: 'muted meta-sub' },
+          [it.creator, it.site, it.kind].filter(Boolean).join(' · '), ' ', audienceChip(it.audience),
+          it.edited.creator ? h('span', { class: 'chip' }, 'creator edited') : null),
+        it.caption
+          ? h('p', { class: 'meta-caption' }, META.captionExcerpt(it.caption))
+          : h('p', { class: 'muted meta-caption' }, 'No caption from the source.'),
+        groups.user.length
+          ? h('div', { class: 'chips' }, groups.user.map((t) => h('span', { class: 'chip t-user', title: 'your tag' },
+            `#${t.label}`,
+            h('button', { class: 'x', type: 'button', 'aria-label': `Remove ${t.label}`, onclick: () => changeTags([it.id], [], [t.label], { status, focusFrom: it.id }) }, '×'))))
+          : h('span', { class: 'muted' }, 'No tags of yours yet.'),
+        sourceTags.length
+          ? h('details', { class: 'meta-source-tags' },
+            h('summary', null, `Site & hashtag tags (${sourceTags.length})`),
+            tagChips({ all: sourceTags }, null))
+          : null,
+        sugg.length
+          ? h('div', { class: 'meta-sugg' },
+            h('span', { class: 'muted' }, 'Suggestions: '),
+            sugg.map((s) => h('span', { class: 'meta-sugg-one' },
+              h('button', {
+                class: 'chip pick t-sugg', type: 'button', title: `Add as your tag (${s.from})`,
+                onclick: () => changeTags([it.id], [s.label], [], { status, focusFrom: it.id }),
+              }, `+ #${s.label}`),
+              h('button', {
+                class: 'chip pick meta-dismiss', type: 'button',
+                'aria-label': `Dismiss suggestion ${s.label} for this session`,
+                title: 'Dismiss for this session only (not saved)',
+                onclick: () => {
+                  if (!dismissed.has(it.id)) dismissed.set(it.id, new Set());
+                  dismissed.get(it.id).add(s.norm);
+                  renderChips();
+                  renderList();
+                },
+              }, '×'))),
+            sugg.length > 1
+              ? h('button', { class: 'btn small', type: 'button', onclick: () => changeTags([it.id], sugg.map((s) => s.label), [], { status, focusFrom: it.id }) }, 'Accept all')
+              : null)
+          : null,
+        h('div', { class: 'toolbar meta-row-tools' }, addInput,
+          h('button', { class: 'btn small', type: 'button', onclick: () => { const l = splitTags(addInput.value); if (l.length) changeTags([it.id], l, [], { status, input: addInput, focusFrom: it.id }); } }, 'Add'),
+          h('button', { class: 'btn small ghost', type: 'button', onclick: () => openItem(it.id) }, 'Edit'),
+          status)));
+      return row;
+    }
+
+    function renderList() {
+      const shownItems = filter === 'has-suggestions'
+        ? lastItems.filter((it) => META.matchesFilter(it, filter, dismissedFor(it)))
+        : lastItems;
+      const windowNote = filter === 'has-suggestions'
+        ? `${num(shownItems.length)} with suggestions in this loaded window of ${num(lastItems.length)} `
+          + `(server total for the search: ${num(lastTotal)}; suggestions are derived in your browser, so there is no server total for them).`
+        : `Showing ${num(shownItems.length)} of ${num(lastTotal)} items, page ${page + 1} (server-paged, ${SIZE} at a time).`;
+      if (mode === 'table') {
+        const bulkTag = h('input', { class: 'field', placeholder: 'Tags for the ticked items', 'aria-label': 'Tags for the ticked items' });
+        const all = h('input', {
+          type: 'checkbox', 'aria-label': 'Select every item on this page',
+          onchange: (e) => {
+            for (const it of shownItems) { if (e.target.checked) picked.add(it.id); else picked.delete(it.id); }
+            renderList();
+          },
+        });
+        listBox.replaceChildren(
+          h('p', { class: 'note' }, windowNote),
+          h('div', { class: 'toolbar' },
+            h('b', null, `${num(lastTotal)} items`),
+            bulkTag,
+            h('button', { class: 'btn small', type: 'button', onclick: () => { const l = splitTags(bulkTag.value); if (!picked.size) return toast('Tick the items first'); if (l.length) changeTags([...picked], l, [], { input: bulkTag }); } }, `Add to ${picked.size}`),
+            h('button', { class: 'btn small ghost', type: 'button', onclick: () => { const l = splitTags(bulkTag.value); if (!picked.size) return toast('Tick the items first'); if (l.length) changeTags([...picked], [], l, { input: bulkTag }); } }, `Remove from ${picked.size}`)),
+          shownItems.length ? h('div', { class: 'scroll-x' }, h('table', null,
+            h('thead', null, h('tr', null, h('th', null, all), h('th', null, 'Title'), h('th', null, 'Creator'), h('th', null, 'Tags'), h('th', null, ''))),
+            h('tbody', null, shownItems.map((it) => {
+              const shown = META.displayTitle(it.title || '');
+              return h('tr', { 'data-meta-row': String(it.id) },
+                h('td', null, h('input', { type: 'checkbox', 'aria-label': `Select item ${it.id}`, checked: picked.has(it.id), onchange: (e) => { if (e.target.checked) picked.add(it.id); else picked.delete(it.id); } })),
+                h('td', null, h('span', { title: shown.full || undefined }, shown.display || it.filename || it.key),
+                  it.edited.title ? h('span', { class: 'chip' }, 'edited') : null,
+                  h('div', { class: 'muted' }, [it.site, it.kind].filter(Boolean).join(' · '), ' ', audienceChip(it.audience))),
+                h('td', null, it.creator || '', it.edited.creator ? h('span', { class: 'chip' }, 'edited') : null),
+                h('td', null, tagChips(it.tags, (label) => changeTags([it.id], [], [label]))),
+                h('td', null, h('button', { class: 'btn small ghost', type: 'button', onclick: () => openItem(it.id) }, 'Edit')));
+            })))) : h('p', { class: 'empty' }, 'No item matches.'),
+          pager(page, lastTotal, SIZE, (n) => { page = n; fill(); }) || '');
+        return;
+      }
+      listBox.replaceChildren(
+        h('p', { class: 'note' }, windowNote),
+        h('p', { class: 'note' }, 'Suggestions come from caption hashtags and site/hashtag tags already on the item; '
+          + 'nothing is applied until you click. Dismissing a suggestion lasts this session only. '
+          + 'Keyboard on a focused row: A accept suggestions, S skip, T add tag.'),
+        shownItems.length
+          ? h('div', { class: 'meta-queue' }, shownItems.map(queueRow))
+          : h('p', { class: 'empty' }, filter === 'has-suggestions'
+            ? 'No suggestions in this loaded window. Page on, or pick another filter.'
+            : 'No item matches.'),
+        pager(page, lastTotal, SIZE, (n) => { page = n; fill(); }) || '');
     }
 
     async function fill() {
       try {
         const d = await api(`/api/hub/meta?${query()}&limit=${SIZE}&offset=${page * SIZE}`);
-        const c = d.counts;
-        countsBox.replaceChildren(h('ul', { class: 'rows' },
-          h('li', null, 'Items', h('span', { class: 'v' }, num(c.items))),
-          h('li', null, 'With a caption from the source', h('span', { class: 'v' }, num(c.withCaption))),
-          h('li', null, 'With tags from the site', h('span', { class: 'v' }, num(c.withSiteTags))),
-          h('li', null, 'With hashtags from the caption', h('span', { class: 'v' }, num(c.withCaptionTags))),
-          h('li', null, 'With your tags', h('span', { class: 'v' }, num(c.withUserTags))),
-          h('li', null, 'Edited by you', h('span', { class: 'v' }, num(c.edited)))));
-        const bulkTag = h('input', { class: 'field', placeholder: 'Tags for the ticked items', 'aria-label': 'Tags for the ticked items' });
-        const all = h('input', { type: 'checkbox', 'aria-label': 'Select every item on this page', onchange: (e) => {
-          for (const it of d.items) { if (e.target.checked) picked.add(it.id); else picked.delete(it.id); }
-          fill();
-        } });
-        listBox.replaceChildren(
-          h('div', { class: 'toolbar' },
-            h('b', null, `${num(d.total)} items`),
-            bulkTag,
-            h('button', { class: 'btn small', type: 'button', onclick: () => { const l = splitTags(bulkTag.value); if (!picked.size) return toast('Tick the items first'); if (l.length) changeTags([...picked], l, []); } }, `Add to ${picked.size}`),
-            h('button', { class: 'btn small ghost', type: 'button', onclick: () => { const l = splitTags(bulkTag.value); if (!picked.size) return toast('Tick the items first'); if (l.length) changeTags([...picked], [], l); } }, `Remove from ${picked.size}`)),
-          d.items.length ? h('div', { class: 'scroll-x' }, h('table', null,
-            h('thead', null, h('tr', null, h('th', null, all), h('th', null, 'Title'), h('th', null, 'Creator'), h('th', null, 'Tags'), h('th', null, ''))),
-            h('tbody', null, d.items.map((it) => h('tr', null,
-              h('td', null, h('input', { type: 'checkbox', 'aria-label': `Select item ${it.id}`, checked: picked.has(it.id), onchange: (e) => { if (e.target.checked) picked.add(it.id); else picked.delete(it.id); } })),
-              h('td', null, it.title || h('span', { class: 'muted' }, it.filename || it.key), it.edited.title ? h('span', { class: 'chip' }, 'edited') : null,
-                h('div', { class: 'muted' }, [it.site, it.kind].filter(Boolean).join(' · '), ' ', audienceChip(it.audience))),
-              h('td', null, it.creator || '', it.edited.creator ? h('span', { class: 'chip' }, 'edited') : null),
-              h('td', null, tagChips(it.tags, (label) => changeTags([it.id], [], [label]))),
-              h('td', null, h('button', { class: 'btn small ghost', type: 'button', onclick: () => openItem(it.id) }, 'Edit'))))))) : h('p', { class: 'empty' }, 'No item matches.'),
-          pager(page, d.total, SIZE, (n) => { page = n; fill(); }) || '');
+        lastCounts = d.counts || null;
+        lastTotal = Number(d.total) || 0;
+        // Defence in depth behind the server filter: a row from another
+        // audience is dropped here, never rendered in this view.
+        lastItems = (d.items || []).filter((it) => META.visibleInAudience(it, aud.value));
+        renderChips();
+        renderCounts();
+        renderList();
       } catch (e) {
         listBox.replaceChildren(h('p', { class: 'empty' }, e.message));
       }
     }
 
     // Bulk creator rename: pick a creator as shown, give the new name, confirm
-    // the count. Profile merges stay on the Profiles page.
+    // the count. Profile merges stay on the Profiles page. The picker is
+    // scoped to the picked audience; the rename itself still moves every
+    // item shown under that name (the existing endpoint has no audience
+    // scope), which the note below states.
     function renameCard() {
       const from = h('input', { class: 'field', type: 'search', placeholder: 'Find a creator', 'aria-label': 'Creator to rename' });
       const to = h('input', { class: 'field', placeholder: 'New creator name', 'aria-label': 'New creator name' });
@@ -5405,7 +5649,7 @@
       async function find() {
         if (!from.value.trim()) return box.replaceChildren();
         try {
-          const d = await api(`/api/hub/meta/creators?q=${encodeURIComponent(from.value)}&limit=20`);
+          const d = await api(`/api/hub/meta/creators?q=${encodeURIComponent(from.value)}&limit=20&audience=${META.audienceScope(aud.value)}`);
           box.replaceChildren(d.creators.length ? h('div', { class: 'chips' }, d.creators.map((c) => h('button', { class: `chip pick${chosen && chosen.creator === c.creator ? ' on' : ''}`, type: 'button', onclick: () => { chosen = c; find(); } }, `${c.creator} `, h('span', { class: 'muted' }, num(c.items))))) : h('p', { class: 'empty' }, 'No creator matches.'));
         } catch (e) { box.replaceChildren(h('p', { class: 'empty' }, e.message)); }
       }
@@ -5427,23 +5671,42 @@
       return card('Rename a creator', 'profiles', { href: '#/profiles', label: 'Profiles' },
         h('div', { class: 'toolbar' }, from, to, h('button', { class: 'btn small', type: 'button', onclick: go }, 'Rename')),
         box,
-        h('p', { class: 'note' }, 'Changes the creator shown on every item of that name, in Grabbit only. To join or split creator profiles (and their audience), use the Profiles page.'));
+        h('p', { class: 'note' }, 'Changes the creator shown on every item of that name, in Grabbit only. The picker above is scoped to the picked audience, but the rename itself is not: a creator name shared across audiences moves in both. To join or split creator profiles (and their audience), use the Profiles page.'));
     }
 
     for (const el of [q, tag]) el.addEventListener('input', () => { clearTimeout(timer); timer = setTimeout(() => { page = 0; fill(); }, 250); });
-    for (const el of [origin, tagged, aud, edited]) el.addEventListener('change', () => { page = 0; fill(); if (el === origin) fillCloud(); });
+    origin.addEventListener('change', () => { page = 0; fill(); fillCloud(); });
+    aud.addEventListener('change', () => {
+      // A non-general audience is this page's 18+ view (H4): confirmed on
+      // opening, closed again on leaving the page (render()).
+      if (aud.value !== 'general' && !metadataAdult
+        && !confirm('Show 18+ and unclassified items in Metadata & tags? They are hidden again when you leave this page.')) {
+        aud.value = 'general';
+        return;
+      }
+      setMetadataAdult(aud.value !== 'general');
+      page = 0;
+      picked.clear();
+      detail.replaceChildren();
+      delete detail.dataset.id;
+      fill();
+      fillCloud();
+    });
+    renderChips();
     fill();
     fillCloud();
     return [
       h('h1', null, 'Metadata & tags'),
-      h('p', { class: 'lead' }, 'Titles, creators and tags in one place. What the source said is kept; your changes sit beside it.'),
-      h('p', { class: 'note' }, 'Changes stay in Grabbit: files the apps already imported are not touched. Nothing here changes whether an item is general or 18+.'),
+      h('p', { class: 'lead' }, 'A work queue, not just a table. Suggestions come from the caption and the site tags — one click accepts them.'),
+      h('p', { class: 'note' }, 'Changes stay in Grabbit: files the apps already imported are not touched. Nothing here changes whether an item is general or 18+. One audience at a time: this page opens on General, and 18+ rows appear only when you pick 18+ above.'),
+      chipsBox,
       h('div', { class: 'two' },
         card('Overview', 'tags', null, countsBox),
-        card('Most used tags', 'tags', null, cloud)),
+        card('Tag cloud', 'tags', null, cloud, similarBox)),
       detail,
       card('Items', 'media', null,
-        h('div', { class: 'toolbar' }, q, tag, origin, tagged, aud, h('label', null, edited, ' Edited by you')),
+        h('div', { class: 'toolbar' }, q, tag, origin, aud,
+          h('label', null, advance, ' Advance after tagging'), modeBox),
         listBox),
       renameCard(),
     ];

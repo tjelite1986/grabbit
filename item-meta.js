@@ -170,6 +170,10 @@ function attach(db) {
     source: { title: row.title, creator: row.creator },
     edited: { title: row.title_edit != null, creator: row.creator_edit != null },
     hasDescription: Boolean(row.has_description),
+    // A bounded caption excerpt for the triage rows (3.1 P7): enough for the
+    // excerpt and for deriving hashtag suggestions in the browser, never the
+    // whole caption. The detail view still carries the full description.
+    caption: row.description ? String(row.description).slice(0, 500) : null,
     metaRev: row.meta_rev,
     updatedAt: row.updated_at,
     tags: tagView(tags || []),
@@ -240,7 +244,7 @@ function attach(db) {
       let raw = null;
       try { raw = src && src.raw ? JSON.parse(src.raw) : null; } catch { raw = null; }
       return {
-        ...publicItem({ ...row, has_description: src && src.description }, st.tagsOf.all(row.id)),
+        ...publicItem({ ...row, description: src ? src.description : null, has_description: src && src.description }, st.tagsOf.all(row.id)),
         description: src ? src.description : null,
         extractor: src ? src.extractor : null,
         raw,
@@ -305,8 +309,9 @@ function attach(db) {
 
     // The Metadata page's list. Filters: q (title, creator, file name, caption,
     // key), tag (a norm) with origin any|source|site|caption|user, creator
-    // (exact, as shown), tagged any|none|source|user, edited, audience.
-    listMeta({ q = '', tag = '', origin = 'any', creator = '', tagged = '', edited = false, audience = '', limit = 50, offset = 0 } = {}) {
+    // (exact, as shown), tagged any|none|source|user|no-user (no owner tag
+    // yet: the P7 "needs tags" queue), caption any|none, edited, audience.
+    listMeta({ q = '', tag = '', origin = 'any', creator = '', tagged = '', caption = '', edited = false, audience = '', limit = 50, offset = 0 } = {}) {
       const where = [];
       const args = {
         limit: Math.max(1, Math.min(500, Number(limit) || 50)),
@@ -331,52 +336,76 @@ function attach(db) {
       else if (tagged === 'any') where.push('EXISTS (SELECT 1 FROM item_tags t WHERE t.item_id = i.id)');
       else if (tagged === 'source') where.push("EXISTS (SELECT 1 FROM item_tags t WHERE t.item_id = i.id AND t.origin IN ('site', 'caption'))");
       else if (tagged === 'user') where.push("EXISTS (SELECT 1 FROM item_tags t WHERE t.item_id = i.id AND t.origin = 'user')");
+      else if (tagged === 'no-user') where.push("NOT EXISTS (SELECT 1 FROM item_tags t WHERE t.item_id = i.id AND t.origin = 'user')");
+      if (caption === 'none') where.push("(m.description IS NULL OR TRIM(m.description) = '')");
+      else if (caption === 'any') where.push("(m.description IS NOT NULL AND TRIM(m.description) <> '')");
       if (edited) where.push('(i.meta_rev > 0)');
       if (['general', 'adult', 'unknown'].includes(audience)) { args.audience = audience; where.push('i.audience = @audience'); }
       const w = where.length ? `WHERE ${where.join(' AND ')}` : '';
       const from = 'FROM items i LEFT JOIN item_source_meta m ON m.item_id = i.id';
       const total = db.prepare(`SELECT COUNT(*) AS n ${from} ${w}`).get(args).n;
-      const rows = db.prepare(`SELECT i.*, m.description IS NOT NULL AS has_description ${from} ${w}
+      const rows = db.prepare(`SELECT i.*, m.description AS description,
+          (m.description IS NOT NULL AND TRIM(m.description) <> '') AS has_description ${from} ${w}
         ORDER BY i.updated_at DESC, i.id DESC LIMIT @limit OFFSET @offset`).all(args);
       const tags = tagsFor(rows.map((r) => r.id));
       return { total, offset: args.offset, items: rows.map((r) => publicItem(r, tags.get(r.id))) };
     },
 
-    // The most used tags, one row per norm, with the origins it has.
-    tagCounts({ origin = 'any', q = '', limit = 100 } = {}) {
+    // The most used tags, one row per norm, with the origins it has. With an
+    // audience, only that audience's items count (3.1 P7: the general tag
+    // cloud must not name an 18+ tag); without one, the old global list.
+    tagCounts({ origin = 'any', q = '', limit = 100, audience = '' } = {}) {
       const o = TAG_FILTER_ORIGINS.includes(origin) ? origin : 'any';
       const where = [];
       const args = { limit: Math.max(1, Math.min(1000, Number(limit) || 100)) };
-      if (o === 'source') where.push("origin IN ('site', 'caption')");
-      else if (o !== 'any') where.push(`origin = '${o}'`);
+      if (o === 'source') where.push("t.origin IN ('site', 'caption')");
+      else if (o !== 'any') where.push(`t.origin = '${o}'`);
       const needle = sourceMeta.tagNorm(q);
-      if (needle) { args.q = likeArg(needle); where.push("norm LIKE @q ESCAPE '\\'"); }
+      if (needle) { args.q = likeArg(needle); where.push("t.norm LIKE @q ESCAPE '\\'"); }
+      if (['general', 'adult', 'unknown'].includes(audience)) { args.audience = audience; where.push('i.audience = @audience'); }
       const w = where.length ? `WHERE ${where.join(' AND ')}` : '';
-      return db.prepare(`SELECT norm, MIN(label) AS label, COUNT(DISTINCT item_id) AS items,
-          GROUP_CONCAT(DISTINCT origin) AS origins
-        FROM item_tags ${w} GROUP BY norm ORDER BY items DESC, norm LIMIT @limit`).all(args)
+      return db.prepare(`SELECT t.norm AS norm, MIN(t.label) AS label, COUNT(DISTINCT t.item_id) AS items,
+          GROUP_CONCAT(DISTINCT t.origin) AS origins
+        FROM item_tags t JOIN items i ON i.id = t.item_id ${w}
+        GROUP BY t.norm ORDER BY items DESC, t.norm LIMIT @limit`).all(args)
         .map((r) => ({ ...r, origins: String(r.origins || '').split(',').filter(Boolean) }));
     },
 
-    // Creators as shown, with item counts, for the bulk rename picker.
-    creatorCounts({ q = '', limit = 50 } = {}) {
+    // Creators as shown, with item counts, for the bulk rename picker. With
+    // an audience, only that audience's creators are offered (3.1 P7).
+    creatorCounts({ q = '', limit = 50, audience = '' } = {}) {
       const args = { limit: Math.max(1, Math.min(500, Number(limit) || 50)) };
       let w = 'WHERE COALESCE(creator_edit, creator) IS NOT NULL';
       if (String(q || '').trim()) { args.q = likeArg(String(q).trim()); w += " AND COALESCE(creator_edit, creator) LIKE @q ESCAPE '\\'"; }
+      if (['general', 'adult', 'unknown'].includes(audience)) { args.audience = audience; w += ' AND audience = @audience'; }
       return db.prepare(`SELECT COALESCE(creator_edit, creator) AS creator, COUNT(*) AS items,
           SUM(CASE WHEN creator_edit IS NOT NULL THEN 1 ELSE 0 END) AS edited
         FROM items ${w} GROUP BY 1 ORDER BY items DESC, 1 LIMIT @limit`).all(args);
     },
 
-    metaCounts() {
+    // Overview counts. With an audience they count only that audience (3.1
+    // P7: the general workbench's numbers must not include 18+ items);
+    // without one they keep the old global meaning. needsUserTags and
+    // needsCaption are the triage queues; noTags is no tag in any origin.
+    metaCounts(audience = '') {
+      const aud = ['general', 'adult', 'unknown'].includes(audience) ? audience : '';
+      const itemWhere = aud ? 'WHERE i.audience = @aud' : '';
+      const tagWhere = (origin) => `WHERE t.origin = '${origin}'${aud ? ' AND i.audience = @aud' : ''}`;
       return db.prepare(`SELECT
-          (SELECT COUNT(*) FROM items) AS items,
-          (SELECT COUNT(*) FROM item_source_meta) AS withSourceMeta,
-          (SELECT COUNT(*) FROM item_source_meta WHERE description IS NOT NULL) AS withCaption,
-          (SELECT COUNT(DISTINCT item_id) FROM item_tags WHERE origin = 'site') AS withSiteTags,
-          (SELECT COUNT(DISTINCT item_id) FROM item_tags WHERE origin = 'caption') AS withCaptionTags,
-          (SELECT COUNT(DISTINCT item_id) FROM item_tags WHERE origin = 'user') AS withUserTags,
-          (SELECT COUNT(*) FROM items WHERE meta_rev > 0) AS edited`).get();
+          (SELECT COUNT(*) FROM items i ${itemWhere}) AS items,
+          (SELECT COUNT(*) FROM items i JOIN item_source_meta m ON m.item_id = i.id ${itemWhere}) AS withSourceMeta,
+          (SELECT COUNT(*) FROM items i JOIN item_source_meta m ON m.item_id = i.id
+            ${itemWhere ? `${itemWhere} AND` : 'WHERE'} m.description IS NOT NULL AND TRIM(m.description) <> '') AS withCaption,
+          (SELECT COUNT(DISTINCT t.item_id) FROM item_tags t JOIN items i ON i.id = t.item_id ${tagWhere('site')}) AS withSiteTags,
+          (SELECT COUNT(DISTINCT t.item_id) FROM item_tags t JOIN items i ON i.id = t.item_id ${tagWhere('caption')}) AS withCaptionTags,
+          (SELECT COUNT(DISTINCT t.item_id) FROM item_tags t JOIN items i ON i.id = t.item_id ${tagWhere('user')}) AS withUserTags,
+          (SELECT COUNT(*) FROM items i ${itemWhere ? `${itemWhere} AND` : 'WHERE'}
+            NOT EXISTS (SELECT 1 FROM item_tags t WHERE t.item_id = i.id AND t.origin = 'user')) AS needsUserTags,
+          (SELECT COUNT(*) FROM items i LEFT JOIN item_source_meta m ON m.item_id = i.id
+            ${itemWhere ? `${itemWhere} AND` : 'WHERE'} (m.description IS NULL OR TRIM(m.description) = '')) AS needsCaption,
+          (SELECT COUNT(*) FROM items i ${itemWhere ? `${itemWhere} AND` : 'WHERE'}
+            NOT EXISTS (SELECT 1 FROM item_tags t WHERE t.item_id = i.id)) AS noTags,
+          (SELECT COUNT(*) FROM items i ${itemWhere ? `${itemWhere} AND` : 'WHERE'} i.meta_rev > 0) AS edited`).get(aud ? { aud } : {});
     },
 
     // --- duplicate scan records ----------------------------------------------

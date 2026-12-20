@@ -44,6 +44,7 @@ test('the 18+ view is the Media page with the 18+ or Unclassified filter, the Li
   assert.deepEqual(body[1].split('\n').map((l) => l.trim()), [
     'const r = route();',
     "if (r.id === 'queue') return queueAdult;",
+    "if (r.id === 'metadata') return metadataAdult;",
     "if (r.id === 'profiles') return onProfileAdult(r);",
     "if (r.id === 'library') return r.params.get('scope') === 'adult' && libUi.adultOk;",
     "return r.id === 'media' && ADULT_AUDS.includes(r.params.get('aud') || '');",
@@ -59,6 +60,11 @@ test('the 18+ view is the Media page with the 18+ or Unclassified filter, the Li
   assert.match(text, /const onProfileAdult = \(r\) => profileAdult > 0 && r\.id === 'profiles' && Number\(r\.params\.get\('id'\)\) === profileAdult;/);
   assert.match(text, /if \(profileAdult && !onProfileAdult\(route\(\)\)\) setProfileAdult\(0\);/);
   assert.match(text, /if \(confirm\('Show this profile\\'s 18\+ and unclassified files\?[^)]*\)\) \{ setProfileAdult\(p\.id\); render\(false\); \}/);
+  // The Metadata page's 18+ view is opened only by a confirmed audience
+  // pick and closed on leaving the page (3.1 P7).
+  assert.match(text, /let metadataAdult = false;/);
+  assert.match(text, /if \(metadataAdult && route\(\)\.id !== 'metadata'\) setMetadataAdult\(false\);/);
+  assert.match(text, /confirm\('Show 18\+ and unclassified items in Metadata & tags\? They are hidden again when you leave this page\.'\)/);
   // The classic page never asks for the 18+ view.
   assert.equal(fs.readFileSync(path.join(PUBLIC, 'index.html'), 'utf8').includes('audience=adult'), false);
 });

@@ -6001,39 +6001,42 @@ app.post('/api/hub/dupes/:sha/unack', (req, res) => {
   res.json({ ok: true, removed: store.unackGroup(req.params.sha) });
 });
 
-// GET /api/hub/meta?q=&tag=&origin=any|source|site|caption|user&creator=&tagged=any|none|source|user&edited=1&audience=&limit=&offset=
+// GET /api/hub/meta?q=&tag=&origin=any|source|site|caption|user&creator=&tagged=any|none|source|user|no-user&caption=any|none&edited=1&audience=&limit=&offset=
+// The counts ride along scoped to the same audience, so a general view's
+// numbers never include 18+ items (3.1 P7).
 app.get('/api/hub/meta', (req, res) => {
   const store = metaStore(res);
   if (!store) return;
   try {
     const q = req.query;
     const r = store.listMeta({
-      q: q.q, tag: q.tag, origin: q.origin, creator: q.creator, tagged: q.tagged,
+      q: q.q, tag: q.tag, origin: q.origin, creator: q.creator, tagged: q.tagged, caption: q.caption,
       edited: q.edited === '1', audience: q.audience, limit: q.limit, offset: q.offset,
     });
-    res.json({ ok: true, counts: store.metaCounts(), ...r });
+    res.json({ ok: true, counts: store.metaCounts(q.audience), ...r });
   } catch (e) {
     metaError(res, e, 'Metadata list');
   }
 });
 
-// GET /api/hub/meta/tags?origin=&q=&limit= -> the most used tags.
+// GET /api/hub/meta/tags?origin=&q=&limit=&audience= -> the most used tags,
+// scoped to one audience when asked, so a general cloud names no 18+ tag.
 app.get('/api/hub/meta/tags', (req, res) => {
   const store = metaStore(res);
   if (!store) return;
   try {
-    res.json({ ok: true, tags: store.tagCounts({ origin: req.query.origin, q: req.query.q, limit: req.query.limit }) });
+    res.json({ ok: true, tags: store.tagCounts({ origin: req.query.origin, q: req.query.q, limit: req.query.limit, audience: req.query.audience }) });
   } catch (e) {
     metaError(res, e, 'Tag list');
   }
 });
 
-// GET /api/hub/meta/creators?q=&limit= -> creators as shown, with counts.
+// GET /api/hub/meta/creators?q=&limit=&audience= -> creators as shown, with counts.
 app.get('/api/hub/meta/creators', (req, res) => {
   const store = metaStore(res);
   if (!store) return;
   try {
-    res.json({ ok: true, creators: store.creatorCounts({ q: req.query.q, limit: req.query.limit }) });
+    res.json({ ok: true, creators: store.creatorCounts({ q: req.query.q, limit: req.query.limit, audience: req.query.audience }) });
   } catch (e) {
     metaError(res, e, 'Creator list');
   }
