@@ -4797,7 +4797,9 @@ app.post('/api/hub/profiles/merge-suggestions/dismiss', (req, res) => {
 app.get('/api/hub/profiles/:id', (req, res) => {
   try {
     const { store, stats } = readProfiles();
-    res.json({ ok: true, platforms: profiles.PLATFORMS, profile: profiles.view(profiles.findProfile(store, req.params.id), stats) });
+    const prof = profiles.view(profiles.findProfile(store, req.params.id), stats);
+    prof.links = profiles.linksOfProfile(store, prof.id);
+    res.json({ ok: true, platforms: profiles.PLATFORMS, profile: prof });
   } catch (e) {
     profileError(res, e);
   }
@@ -4811,7 +4813,64 @@ app.get('/api/hub/profiles/:id/media', (req, res) => {
     const p = profiles.view(profiles.findProfile(store, req.params.id), stats);
     const out = profileDiskMedia(p, store, wantsAdultView(req));
     res.set('Cache-Control', 'private, no-store');
-    res.json({ ok: true, profileId: p.id, files: p.files, ...out });
+    // Folder sources of an app this profile is verified-linked to are
+    // labelled verified; name-matched folders without a link stay labelled
+    // not verified in the UI (3.1.2).
+    const verifiedApps = [...new Set(profiles.linksOfProfile(store, p.id).filter((l) => l.audienceOk).map((l) => l.app))];
+    res.json({ ok: true, profileId: p.id, files: p.files, verifiedApps, ...out });
+  } catch (e) {
+    profileError(res, e);
+  }
+});
+// --- Grabbit 3.1.2: verified cross-app profile links -------------------------
+// Manual-confirm only (profiles.js enforces confirm + audience on write);
+// suggestions are exact name/handle matches and never apply themselves.
+// The link rows live in profiles.json, so they inherit its atomic write
+// and daily snapshot. Only the admin session reaches /api/hub/* (gate above).
+// GET /api/hub/profile-links?app=&kind=&refId=&handle=&name=&audience=
+//   -> { links: [link + hub profile], suggestions: [exact matches] }
+app.get('/api/hub/profile-links', (req, res) => {
+  try {
+    const { store } = readProfiles();
+    const ref = profiles.cleanLinkRef(req.query);
+    res.json({
+      ok: true,
+      links: profiles.linksOfRef(store, ref.app, ref.kind, ref.refId),
+      suggestions: profiles.linkSuggestions(store, req.query),
+    });
+  } catch (e) {
+    profileError(res, e);
+  }
+});
+// GET /api/hub/profiles/:id/links -> the profile's verified links.
+app.get('/api/hub/profiles/:id/links', (req, res) => {
+  try {
+    const { store } = readProfiles();
+    const p = profiles.findProfile(store, req.params.id);
+    res.json({ ok: true, profileId: p.id, links: profiles.linksOfProfile(store, p.id) });
+  } catch (e) {
+    profileError(res, e);
+  }
+});
+// POST /api/hub/profiles/:id/links { app, kind, refId, handle?, name?,
+//   audience, confirm: true } -> link, confirmed by hand only.
+app.post('/api/hub/profiles/:id/links', (req, res) => {
+  try {
+    const { store } = readProfiles();
+    const r = profiles.linkProfile(store, req.params.id, req.body || {}, Date.now());
+    if (!r.already) saveProfiles(r.store);
+    res.json({ ok: true, link: r.link, already: r.already, links: profiles.linksOfProfile(r.store, r.link.profileId) });
+  } catch (e) {
+    profileError(res, e);
+  }
+});
+// POST /api/hub/profile-links/:linkId/unlink { confirm: true }
+app.post('/api/hub/profile-links/:linkId/unlink', (req, res) => {
+  try {
+    const { store } = readProfiles();
+    const r = profiles.unlinkProfile(store, req.params.linkId, req.body || {}, Date.now());
+    saveProfiles(r.store);
+    res.json({ ok: true, link: r.link, links: profiles.linksOfProfile(r.store, r.link.profileId) });
   } catch (e) {
     profileError(res, e);
   }

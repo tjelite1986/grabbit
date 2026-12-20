@@ -53,7 +53,137 @@ class ProfileError extends Error {
 const bad = (msg) => new ProfileError(400, msg);
 
 function emptyStore() {
-  return { version: VERSION, nextId: 1, profiles: [], log: [], mergeSuggestionDismissals: [] };
+  return { version: VERSION, nextId: 1, profiles: [], log: [], mergeSuggestionDismissals: [], links: [], nextLinkId: 1 };
+}
+
+// --- Grabbit 3.1.2: verified cross-app profile links -------------------------
+// One row links one hub profile to one creator record in another app
+// (TikShortis person/profile, Social creator, Adshortis person/creator,
+// Adflix studio/performer). A link exists only because the owner confirmed
+// it by hand: exact handle/name matches are suggestions (linkSuggestions,
+// read-only) and are never applied automatically. Audience rule, enforced
+// here on every write: 18+ links only to 18+; general and unclassified may
+// link to each other (linking never classifies anything), and neither may
+// link to 18+. If a later classification makes a stored link incompatible,
+// the link is kept, flagged audienceOk:false on read, and excluded from
+// combined views until the owner unlinks it -- never silently deleted.
+const LINK_APPS = {
+  tikshortis: ['person', 'profile'],
+  social: ['creator'],
+  adshortis: ['person', 'creator'],
+  adflix: ['studio', 'performer'],
+};
+const LINK_AUDIENCES = ['general', 'unknown', 'adult'];
+const linkRefKey = (app, kind, refId) => `${app}:${kind}:${String(refId).toLowerCase()}`;
+function linkAudienceOk(profileAudience, targetAudience) {
+  const a = LINK_AUDIENCES.includes(profileAudience) ? profileAudience : 'unknown';
+  const b = LINK_AUDIENCES.includes(targetAudience) ? targetAudience : 'unknown';
+  return (a === 'adult') === (b === 'adult');
+}
+function cleanLinkRef(raw) {
+  const input = raw || {};
+  const app = cleanText(input.app, 30, 'app', { required: true }).toLowerCase();
+  if (!Object.hasOwn(LINK_APPS, app)) throw bad(`app must be one of ${Object.keys(LINK_APPS).join(', ')}`);
+  const kind = cleanText(input.kind, 30, 'kind', { required: true }).toLowerCase();
+  if (!LINK_APPS[app].includes(kind)) throw bad(`kind for ${app} must be one of ${LINK_APPS[app].join(', ')}`);
+  const refId = cleanText(input.refId, 200, 'refId', { required: true });
+  const audience = LINK_AUDIENCES.includes(input.audience) ? input.audience : null;
+  if (!audience) throw bad('audience must be general, unknown or adult');
+  // The app decides its own audience where it is fixed: Adshortis and
+  // Adflix are 18+ apps, TikShortis here is the general channel. A claim
+  // that contradicts that is refused, never stored.
+  if ((app === 'adshortis' || app === 'adflix') && audience !== 'adult') throw bad(`${app} is 18+; its links are 18+ only`);
+  if (app === 'tikshortis' && audience === 'adult') throw bad('TikShortis links here are the general channel, never 18+');
+  return {
+    app, kind, refId, audience,
+    handle: cleanText(input.handle, LIMITS.handle, 'handle').replace(/^@+/, '') || null,
+    name: cleanText(input.name, LIMITS.name, 'name') || null,
+  };
+}
+function normalizeLinks(raw, profileIds) {
+  if (!Array.isArray(raw)) return [];
+  const out = [];
+  const seen = new Set();
+  for (const l of raw) {
+    // A malformed stored link is damage, like a malformed profile: refuse
+    // rather than silently dropping a link the owner made by hand.
+    if (!l || !Number.isInteger(l.id) || l.id < 1 || !profileIds.has(l.profileId)) throw new Error('profiles.json: a stored link is malformed');
+    const ref = cleanLinkRef(l);
+    const key = linkRefKey(ref.app, ref.kind, ref.refId);
+    if (seen.has(key)) throw new Error(`profiles.json: link ref ${key} is linked twice`);
+    seen.add(key);
+    out.push({ id: l.id, profileId: l.profileId, ...ref, createdAt: Number(l.createdAt) || 0, source: 'manual' });
+  }
+  return out.sort((a, b) => a.id - b.id);
+}
+function linkView(store, link) {
+  const p = store.profiles.find((x) => x.id === link.profileId) || null;
+  const profileAudience = p ? effectiveAudience(p) : 'unknown';
+  return {
+    ...link,
+    profileName: p ? p.name : null,
+    profileAudience,
+    audienceOk: !!p && linkAudienceOk(profileAudience, link.audience),
+  };
+}
+const linksOfProfile = (store, profileId) =>
+  (store.links || []).filter((l) => l.profileId === Number(profileId)).map((l) => linkView(store, l));
+const linksOfRef = (store, app, kind, refId) =>
+  (store.links || []).filter((l) => linkRefKey(l.app, l.kind, l.refId) === linkRefKey(app, kind, refId))
+    .map((l) => linkView(store, l));
+// Exact-match suggestions only: a hub profile whose name, alias or account
+// handle equals the candidate's handle or name (case/accents/punctuation
+// folded), audience-compatible and not already linked to this ref. Read
+// only -- nothing here writes, links or classifies.
+function linkSuggestions(store, raw) {
+  const ref = cleanLinkRef(raw);
+  const wanted = new Set([ref.handle, ref.name].filter(Boolean).map(compactName).filter(Boolean));
+  if (!wanted.size) return [];
+  const linked = new Set(linksOfRef(store, ref.app, ref.kind, ref.refId).map((l) => l.profileId));
+  const out = [];
+  for (const p of store.profiles) {
+    if (linked.has(p.id)) continue;
+    if (!linkAudienceOk(effectiveAudience(p), ref.audience)) continue;
+    const names = [p.name, ...(p.aliases || []).map((a) => a.name), ...(p.accounts || []).map((a) => a.handle)];
+    const hit = names.find((n) => wanted.has(compactName(n)));
+    if (hit) out.push({ profileId: p.id, name: p.name, status: effectiveAudience(p), matched: hit, reason: 'exact name or handle match' });
+  }
+  return out.sort((a, b) => a.profileId - b.profileId).slice(0, 20);
+}
+function linkProfile(store, profileId, raw, now) {
+  if (!raw || raw.confirm !== true) throw bad('linking needs the owner\'s explicit confirm');
+  const ref = cleanLinkRef(raw);
+  const next = clone(store);
+  next.links = Array.isArray(next.links) ? next.links : [];
+  const p = findProfile(next, profileId);
+  if (!linkAudienceOk(effectiveAudience(p), ref.audience)) {
+    throw new ProfileError(409,
+      `"${p.name}" is ${effectiveAudience(p) === 'adult' ? '18+' : effectiveAudience(p)} and this ${ref.app} ${ref.kind} is ${ref.audience === 'adult' ? '18+' : ref.audience}; 18+ only links to 18+`);
+  }
+  const key = linkRefKey(ref.app, ref.kind, ref.refId);
+  const existing = next.links.find((l) => linkRefKey(l.app, l.kind, l.refId) === key);
+  if (existing) {
+    if (existing.profileId === p.id) return { store, link: linkView(store, existing), already: true };
+    const other = next.profiles.find((x) => x.id === existing.profileId);
+    throw new ProfileError(409, `this ${ref.app} ${ref.kind} is already linked to profile "${other ? other.name : existing.profileId}"; unlink it there first`);
+  }
+  const link = { id: next.nextLinkId || 1, profileId: p.id, ...ref, createdAt: now, source: 'manual' };
+  next.nextLinkId = link.id + 1;
+  next.links.push(link);
+  logEntry(next, now, 'link', { id: p.id, linkId: link.id, app: ref.app, kind: ref.kind, refId: ref.refId });
+  const problems = check(next);
+  if (problems.length) throw new Error(`link broke the store: ${problems.join('; ')}`);
+  return { store: next, link: linkView(next, link), already: false };
+}
+function unlinkProfile(store, linkId, raw, now) {
+  if (!raw || raw.confirm !== true) throw bad('unlinking needs the owner\'s explicit confirm');
+  const next = clone(store);
+  next.links = Array.isArray(next.links) ? next.links : [];
+  const i = next.links.findIndex((l) => l.id === Number(linkId));
+  if (i < 0) throw new ProfileError(404, 'No such link');
+  const [gone] = next.links.splice(i, 1);
+  logEntry(next, now, 'unlink', { id: gone.profileId, linkId: gone.id, app: gone.app, kind: gone.kind, refId: gone.refId });
+  return { store: next, link: linkView(next, gone) };
 }
 
 const CLASSIFY_MAX = 5000;
@@ -157,7 +287,11 @@ function normalizeStore(raw) {
     })),
     log: Array.isArray(raw.log) ? raw.log.slice(-LOG_MAX) : [],
     mergeSuggestionDismissals: normalizeDismissals(raw.mergeSuggestionDismissals),
+    links: [],
+    nextLinkId: Number.isInteger(raw.nextLinkId) && raw.nextLinkId > 0 ? raw.nextLinkId : 1,
   };
+  store.links = normalizeLinks(raw.links, new Set(store.profiles.map((p) => p.id)));
+  for (const l of store.links) if (l.id >= store.nextLinkId) store.nextLinkId = l.id + 1;
   for (const p of store.profiles) if (Number.isInteger(p.id) && p.id >= store.nextId) store.nextId = p.id + 1;
   const problems = check(store);
   if (problems.length) throw new Error(`profiles.json: ${problems.join('; ')}`);
@@ -188,6 +322,13 @@ function check(store) {
       if (accounts.has(k)) problems.push(`account ${k} is in profiles ${accounts.get(k)} and ${p.id}`);
       accounts.set(k, p.id);
     }
+  }
+  const linkRefs = new Set();
+  for (const l of store.links || []) {
+    if (!ids.has(l.profileId)) problems.push(`link ${l.id} points at missing profile ${l.profileId}`);
+    const k = linkRefKey(l.app, l.kind, l.refId);
+    if (linkRefs.has(k)) problems.push(`link ref ${k} is linked twice`);
+    linkRefs.add(k);
   }
   return problems;
 }
@@ -364,6 +505,8 @@ function merge(store, targetId, sourceIds, now) {
     if (s.note && !target.note.includes(s.note)) target.note = `${target.note}\n${s.note}`.trim().slice(0, LIMITS.note);
   }
   const gone = new Set(sources.map((s) => s.id));
+  // Verified cross-app links follow the merged profile.
+  for (const l of next.links || []) if (gone.has(l.profileId)) l.profileId = target.id;
   next.profiles = next.profiles.filter((p) => !gone.has(p.id));
   next.mergeSuggestionDismissals = (next.mergeSuggestionDismissals || [])
     .filter((d) => !gone.has(d.a) && !gone.has(d.b));
@@ -908,4 +1051,5 @@ module.exports = {
   effectiveAudience, classifyProfiles, matching, groups, groupKey, historyOf, CLASSIFY_MAX, CLASSIFY_REASONS, recentClassifyDecisions,
   mergeSuggestions, dismissMergeSuggestion, compactName, normalizeDismissals,
   MERGE_SUGGESTION_TTL_MS, MERGE_SUGGESTION_MAX,
+  LINK_APPS, LINK_AUDIENCES, linkAudienceOk, cleanLinkRef, linkView, linksOfProfile, linksOfRef, linkSuggestions, linkProfile, unlinkProfile,
 };
