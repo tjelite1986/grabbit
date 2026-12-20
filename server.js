@@ -2352,6 +2352,16 @@ function importedStatus(channel, creator, stem) {
   return null;
 }
 
+// A folder inside a library root, refused when the joined path is not strictly
+// inside it. safeMusicPart already never yields '.' or '..'; this keeps a
+// future change to it from writing outside the library.
+function libraryDir(root, ...parts) {
+  const dir = path.join(root, ...parts);
+  const rel = path.relative(root, dir);
+  if (!rel || rel.startsWith('..') || path.isAbsolute(rel)) throw new Error('Refusing a library path outside its root.');
+  return dir;
+}
+
 // Where a track belongs inside a music library:
 // [Artist]/[Album(Year)]/[Artist] - [Album(Year)] - [Title].ext
 // Artist + album repeat in the file name on purpose — the file stays traceable
@@ -2363,7 +2373,7 @@ function musicLibraryTarget(root, { artist, album, year, title, ext }) {
   // limit on their own, so the assembled stem gets its own budget.
   const stemName = `${artistDir} - ${albumDir} - ${safeMusicPart(title, 'Unknown')}`;
   return {
-    dir: path.join(root, artistDir, albumDir),
+    dir: libraryDir(root, artistDir, albumDir),
     filename: `${clampBytes(stemName, 200) || 'track'}.${ext}`,
   };
 }
@@ -2376,7 +2386,7 @@ function musicLibraryTarget(root, { artist, album, year, title, ext }) {
 const AUDIO_FILE_RE = /\.(m4a|m4b|mp3|opus|ogg|oga|flac|wav|aac|alac|wma)$/i;
 
 function audiobookDir(root, author, book) {
-  return path.join(root, safeMusicPart(author, 'Unknown Author'), safeMusicPart(book, 'Unknown Book'));
+  return libraryDir(root, safeMusicPart(author, 'Unknown Author'), safeMusicPart(book, 'Unknown Book'));
 }
 
 // How many parts a book folder already holds — the basis for the next part
@@ -2450,7 +2460,7 @@ function audiobookTags({ author, book, part, track, date, year, genres }, releas
 // and a chapter split as <Story> - NN - <Part>.ext in the same show folder. The
 // show is the author (the channel); the story is what the book is elsewhere.
 function episodeDir(root, author) {
-  return path.join(root, safeMusicPart(author, 'Unknown Author'));
+  return libraryDir(root, safeMusicPart(author, 'Unknown Author'));
 }
 function episodeFileName(story, part, ext, track) {
   const s = clampBytes(safeMusicPart(story, 'Story'), track ? 110 : 180) || 'Story';

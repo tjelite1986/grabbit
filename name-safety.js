@@ -55,17 +55,18 @@ function safeTitle(title) {
 // [Title].ext). Unlike safeTitle, hyphens are kept (band/song names use them);
 // only filesystem-unsafe characters go, and leading/trailing dots (hidden files
 // / Windows quirks) are trimmed.
+// Dots and whitespace are trimmed together until stable: trimming them in
+// turn once turned ". .. ." into "..", a parent-directory segment.
+const EDGE_DOTS_SPACE = /^[.\s]+|[.\s]+$/gu;
 function safeMusicPart(name, fallback) {
-  const cut = (
-    String(name || '')
-      .replace(/[<>:"\/\\|?*\u0000-\u001f]+/gu, " ")
-      .replace(/\s+/g, ' ')
-      .trim()
-      .replace(/^\.+|\.+$/g, '')
-      .slice(0, 80)
-      .trim()
-  );
-  return clampBytes(cut, 100) || fallback;
+  const cut = String(name || '')
+    .replace(/[<>:"\/\\|?*\u0000-\u001f]+/gu, ' ')
+    .replace(/\s+/g, ' ')
+    .replace(EDGE_DOTS_SPACE, '')
+    .slice(0, 80)
+    .replace(EDGE_DOTS_SPACE, '');
+  const out = clampBytes(cut, 100).replace(EDGE_DOTS_SPACE, '');
+  return out && out !== '.' && out !== '..' ? out : fallback;
 }
 
 module.exports = { clampBytes, safeCreator, safeTitle, safeMusicPart };
