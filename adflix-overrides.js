@@ -1,0 +1,184 @@
+'use strict';
+// Confirmed TPDB metadata overrides for Adflix (3.1.2).
+//
+// The film library is read-only and is never written to. When the
+// owner picks a TPDB candidate in the picker and confirms it, the
+// choice lands here instead: one additive JSON file in the data dir
+// (`adflix-overrides.json`), written atomically through state-file.js
+// like every other Grabbit state file. Nothing is auto-applied -- a
+// search alone changes nothing -- and unlinking removes the entry,
+// which returns the film/performer to exactly its library metadata.
+//
+// Shape:
+//   { version: 1,
+//     films:      { <film id (library-relative path)>: <film override> },
+//     performers: { <performer name as the cast lists spell it>:
+//                     <performer override> } }
+// An override is the sanitised candidate the owner confirmed, plus
+// provider/kind/providerId and savedAt. Unknown fields are dropped on
+// the way in, so a hand-edited or future file degrades to the fields
+// this build understands instead of breaking the page.
+const stateFile = require('./state-file');
+
+const VERSION = 1;
+
+const clean = (v, max = 300) => {
+  const s = typeof v === 'string' ? v.replace(/\s+/g, ' ').trim() : '';
+  return s ? s.slice(0, max) : null;
+};
+const cleanText = (v, max = 4000) => {
+  const s = typeof v === 'string'
+    ? v.replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim()
+    : '';
+  return s ? s.slice(0, max) : null;
+};
+const httpsUrl = (v) => {
+  if (typeof v !== 'string' || v.length > 2048) return null;
+  try {
+    const u = new URL(v);
+    return u.protocol === 'https:' && u.hostname && !u.username && !u.password
+      ? u.toString()
+      : null;
+  } catch {
+    return null;
+  }
+};
+const namesOf = (list) => {
+  const out = [];
+  for (const row of Array.isArray(list) ? list : []) {
+    const name = clean(row, 200);
+    if (name && !out.includes(name)) out.push(name);
+    if (out.length >= 30) break;
+  }
+  return out;
+};
+const yearOf = (v) => {
+  const y = Number(v);
+  return Number.isInteger(y) && y >= 1900 && y <= 2100 ? y : null;
+};
+const dateOf = (v) => (/^\d{4}-\d{2}-\d{2}/.test(String(v || '')) ? String(v).slice(0, 10) : null);
+
+// A film candidate as confirmed in the picker -> the stored override,
+// or null when it does not name a provider record. The client sends
+// back what the search returned; every field is re-sanitised here
+// because the request body is not trusted just for being ours.
+function sanitiseFilmOverride(candidate, savedAt) {
+  const c = candidate && typeof candidate === 'object' ? candidate : {};
+  const providerId = clean(c.providerId === undefined ? null : String(c.providerId), 100);
+  const title = clean(c.title, 300);
+  if (!providerId || !title) return null;
+  const runtime = Number(c.runtime);
+  return {
+    provider: 'tpdb',
+    kind: c.kind === 'movie' ? 'movie' : 'scene',
+    providerId,
+    title,
+    year: yearOf(c.year),
+    date: dateOf(c.date),
+    studio: clean(c.studio, 200),
+    plot: cleanText(c.plot),
+    runtime: Number.isFinite(runtime) && runtime > 0 && runtime <= 10000
+      ? Math.round(runtime)
+      : null,
+    genres: namesOf(c.genres),
+    actors: namesOf(c.actors),
+    imageUrl: httpsUrl(c.imageUrl),
+    savedAt,
+  };
+}
+
+function sanitisePerformerOverride(candidate, savedAt) {
+  const c = candidate && typeof candidate === 'object' ? candidate : {};
+  const providerId = clean(c.providerId === undefined ? null : String(c.providerId), 100);
+  const name = clean(c.name, 200);
+  if (!providerId || !name) return null;
+  return {
+    provider: 'tpdb',
+    kind: 'performer',
+    providerId,
+    name,
+    aliases: namesOf(c.aliases),
+    gender: clean(c.gender, 60),
+    birthday: dateOf(c.birthday),
+    nationality: clean(c.nationality, 100),
+    imageUrl: httpsUrl(c.imageUrl),
+    savedAt,
+  };
+}
+
+// A stored file -> the in-memory shape, dropping anything unusable.
+// savedAt is kept as stored (it is display data, not a decision).
+function normalise(parsed) {
+  const out = { version: VERSION, films: {}, performers: {} };
+  if (!parsed || typeof parsed !== 'object') return out;
+  for (const [id, row] of Object.entries(
+    parsed.films && typeof parsed.films === 'object' ? parsed.films : {})) {
+    const cleanRow = sanitiseFilmOverride(row, clean(row && row.savedAt, 40));
+    if (cleanRow && id) out.films[id] = cleanRow;
+  }
+  for (const [name, row] of Object.entries(
+    parsed.performers && typeof parsed.performers === 'object' ? parsed.performers : {})) {
+    const cleanRow = sanitisePerformerOverride(row, clean(row && row.savedAt, 40));
+    if (cleanRow && name) out.performers[name] = cleanRow;
+  }
+  return out;
+}
+
+function createStore(file, {
+  read = (f, fallback) => stateFile.readJsonState(f, fallback),
+  write = (f, value) => stateFile.writeJsonAtomic(f, value),
+  now = () => new Date().toISOString(),
+} = {}) {
+  let cache = null;
+  const load = () => {
+    if (!cache) cache = normalise(read(file, null));
+    return cache;
+  };
+  const save = () => write(file, load());
+  return {
+    file,
+    all: () => load(),
+    film: (id) => load().films[id] || null,
+    performer: (name) => load().performers[name] || null,
+    // Confirm = the owner's explicit pick. Returns the stored
+    // override, or null when the candidate names no provider record
+    // (nothing is written then).
+    confirmFilm(id, candidate) {
+      if (typeof id !== 'string' || !id) return null;
+      const row = sanitiseFilmOverride(candidate, now());
+      if (!row) return null;
+      load().films[id] = row;
+      save();
+      return row;
+    },
+    confirmPerformer(name, candidate) {
+      if (typeof name !== 'string' || !name.trim()) return null;
+      const row = sanitisePerformerOverride(candidate, now());
+      if (!row) return null;
+      load().performers[name] = row;
+      save();
+      return row;
+    },
+    // Unlink removes the entry; true when one was there.
+    unlinkFilm(id) {
+      if (!load().films[id]) return false;
+      delete load().films[id];
+      save();
+      return true;
+    },
+    unlinkPerformer(name) {
+      if (!load().performers[name]) return false;
+      delete load().performers[name];
+      save();
+      return true;
+    },
+  };
+}
+
+module.exports = {
+  VERSION,
+  sanitiseFilmOverride,
+  sanitisePerformerOverride,
+  normalise,
+  createStore,
+};
