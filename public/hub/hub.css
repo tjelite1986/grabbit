@@ -781,3 +781,14 @@ body.screenshotting *, body.screenshotting { animation: none !important; transit
   .review-card-actions { flex-wrap: wrap; }
   .review-filters .field { flex: 1 1 140px; min-width: 0; }
 }
+
+/* Adflix studios/performers (3.1 P9): section tabs, directory tiles
+   (landscape film frames, two across on a phone) and related chips. */
+.adflix-tabs { margin-bottom: 14px; }
+.adflix-dir-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 14px 10px; }
+.adflix-dir-tile .creator-tile { aspect-ratio: 16 / 9; }
+.adflix-dir-tile .creator-tile-name { white-space: normal; overflow-wrap: anywhere; }
+.adflix-chips { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin: 0 0 12px; }
+@media (max-width: 600px) {
+  .adflix-dir-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}

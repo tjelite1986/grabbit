@@ -414,6 +414,10 @@
   // P3d: share/paste/tab entry, privacy settings and the music library
   // model (public/hub/entry.js, loaded before this file). Pure shaping.
   const ENTRY = window.GrabbitEntry;
+  // P9 Adflix studio/performer view model (public/hub/adflix.js, loaded
+  // before this file): aggregation of the loaded film list only. Pure
+  // shaping; loading and the player stay here.
+  const FLIX = window.GrabbitAdflix;
   // Grouped Library / Manage / System (dashboard.js navSection). Every page
   // keeps its route id, label and href; the System group is the one System
   // page since P3a (Settings/Distribution/Conversion alias to its tabs).
@@ -3079,18 +3083,18 @@
       });
     return filmLoading;
   }
-  const filmText = (it) => [it.studio, it.title, it.year, ...(it.actors || []), ...(it.genres || [])].join(' ').toLowerCase();
   function filmList(params) {
-    const studio = params.get('studio') || '';
-    const q = (params.get('q') || '').toLowerCase();
-    const sort = params.get('sort') || '';
     const seed = params.get('seed') || '';
-    const list = (state.films || [])
-      .filter((it) => !studio || it.studio === studio)
-      .filter((it) => !q || filmText(it).includes(q));
+    // P9: one filter for the films page, the studio/performer pages and
+    // the player's neighbour list (adflix.js filterFilms), so the list
+    // tapped from is the list that plays. `actor` is the exact cast name.
+    const list = FLIX.filterFilms(state.films || [], {
+      studio: params.get('studio') || '',
+      actor: params.get('actor') || '',
+      q: params.get('q') || '',
+      sort: seed ? '' : params.get('sort') || '',
+    });
     if (seed) return list.map((it) => [adsHash(seed + it.id), it]).sort((a, b) => a[0] - b[0]).map((p) => p[1]);
-    if (sort === 'title') return list.slice().sort((a, b) => a.title.localeCompare(b.title));
-    if (sort === 'year') return list.slice().sort((a, b) => (b.date || String(b.year || '')).localeCompare(a.date || String(a.year || '')) || a.title.localeCompare(b.title));
     return list;
   }
   function filmTile(it, query, progress) {
@@ -3106,7 +3110,23 @@
       h('span', { class: 'play', 'aria-hidden': 'true' }, icon('play')),
       h('span', { class: 'cap' }, it.year ? `${it.title} (${it.year})` : it.title));
   }
-  function viewAdflix(params) {
+  // P9: the Adflix section tabs (Films / Studios / Performers). All three
+  // live under the one 18+ page id, behind the same mounted-library gate
+  // as the films page; nothing here reaches a general surface.
+  function adflixTabs(current) {
+    return h('div', { class: 'toolbar adflix-tabs', role: 'navigation', 'aria-label': 'Adflix sections' },
+      FLIX.sectionTabs(current).map((tab) => h('a', {
+        class: `btn small ${tab.current ? '' : 'ghost'}`, href: tab.href,
+        'aria-current': tab.current ? 'page' : null,
+      }, tab.label)));
+  }
+  function viewAdflix(params, r) {
+    const sub = FLIX.resolveSub(r && r.sub);
+    if (sub.view === 'studios' || sub.view === 'performers') return viewAdflixDirectory(sub.view);
+    if (sub.view === 'studio' || sub.view === 'performer') return viewAdflixPage(sub.view, sub.name, params);
+    return viewAdflixFilms(params);
+  }
+  function viewAdflixFilms(params) {
     if (!state.films && !state.filmsError) loadFilms(false);
     const query = new URLSearchParams(params);
     query.delete('open');
@@ -3119,6 +3139,7 @@
       return `#/adflix${n.toString() ? '?' + n : ''}`;
     };
     const studio = params.get('studio') || '';
+    const actor = params.get('actor') || '';
     const q = params.get('q') || '';
     const sort = params.get('seed') ? 'shuffle' : params.get('sort') || '';
     const items = filmList(params);
@@ -3138,13 +3159,14 @@
     }
     if (items.length) showMore();
     // Films left part-way, newest first; only on the unfiltered page.
-    const watching = !q && !studio ? filmContinueList().slice(0, 12) : [];
+    const watching = !q && !studio && !actor ? filmContinueList().slice(0, 12) : [];
     return [
       h('h1', null, 'Adflix ', h('span', { class: 'chip adult' }, '18+')),
       h('p', { class: 'lead' },
         state.films
           ? `${state.films.length} films from ${studios.length} studios, read from the film library on this server. Click one to play it.`
           : 'The 18+ film library, read from its folder on this server.'),
+      adflixTabs('films'),
       h('div', { class: 'toolbar' },
         h('form', { class: 'adsf-search', onsubmit: (e) => { e.preventDefault(); location.hash = withParams({ q: search.value.trim() }); } }, search),
         studioPick,
@@ -3153,7 +3175,10 @@
         sortBtn('A-Z', 'title', { sort: 'title', seed: '' }),
         sortBtn(sort === 'shuffle' ? 'Shuffle again' : 'Shuffle', 'shuffle', { sort: '', seed: Math.random().toString(36).slice(2, 8) }),
         h('button', { class: 'btn small ghost', type: 'button', onclick: () => { state.films = null; loadFilms(true); render(false); } }, 'Refresh'),
-        q ? h('a', { class: 'chip', href: withParams({ q: '' }), title: 'Clear the search' }, `Search: ${q} x`) : null),
+        q ? h('a', { class: 'chip', href: withParams({ q: '' }), title: 'Clear the search' }, `Search: ${q} x`) : null,
+        actor ? h('a', { class: 'chip', href: FLIX.performerHref(actor), title: 'Open the performer page' }, `Performer: ${actor}`) : null,
+        actor ? h('a', { class: 'chip', href: withParams({ actor: '' }), title: 'Clear the performer filter' }, 'All performers x') : null,
+        studio ? h('a', { class: 'chip', href: FLIX.studioHref(studio), title: 'Open the studio page' }, `Studio: ${studio}`) : null),
       state.filmsError
         ? h('p', { class: 'err' }, state.filmsError)
         : !state.films
@@ -3166,6 +3191,204 @@
                      h('div', { class: 'film-row' }, watching.map((w) => filmTile(w.it, query, w.p)))]
                   : null,
                 h('p', { class: 'muted small' }, `${items.length} films`), grid, h('p', null, more)],
+    ];
+  }
+
+  // --- Adflix studios / performers (3.1 P9) --------------------------------
+  // Directories and pages aggregated from the loaded film list by
+  // adflix.js: a studio is the folder name a film sits under, a performer
+  // a cast name from a film's metadata. Neither has a backend record,
+  // picture or follow state, so the shared creator cards carry labelled
+  // film counts only, the cover is a film frame/poster from the same
+  // library, and following is never shown. Search and sorting run over
+  // the loaded list and say so, like the P4/P5 directories.
+  const filmDirState = { studios: { q: '', sort: 'films' }, performers: { q: '', sort: 'films' } };
+  const filmCoverUrl = (entry) => (entry && entry.cover
+    ? filmFileUrl(entry.cover.id, entry.cover.thumb ? 'thumb' : 'poster') : null);
+  function filmCoverNode(vm) {
+    return vm.coverUrl
+      ? h('img', { src: vm.coverUrl, alt: '', loading: 'lazy', 'data-media-bg': '1', onerror: dropBrokenImg })
+      : CR.avatarDisc(vm, { big: true });
+  }
+  const filmYearSpan = (entry) => (entry.yearFrom
+    ? (entry.yearFrom === entry.yearTo ? String(entry.yearFrom) : `${entry.yearFrom}-${entry.yearTo}`) : null);
+  // The shared states every Adflix sub-view can be in before the list is
+  // here: unavailable (with retry, never an empty list) or loading.
+  function filmListState(retry) {
+    if (state.filmsError) {
+      return h('div', null,
+        h('p', { class: 'err' }, `Adflix unavailable: ${state.filmsError}`),
+        h('button', { class: 'btn small ghost', type: 'button', onclick: retry }, 'Try again'));
+    }
+    if (!state.films) return h('p', { class: 'empty' }, 'Loading ... (the first scan of a large library takes a few seconds)');
+    return null;
+  }
+  function viewAdflixDirectory(kind) {
+    if (!state.films && !state.filmsError) loadFilms(false);
+    const studios = kind === 'studios';
+    const ctl = filmDirState[kind];
+    const title = studios ? 'Studios' : 'Performers';
+    const entries = state.films
+      ? (studios ? FLIX.studiosFromFilms(state.films) : FLIX.performersFromFilms(state.films)) : null;
+    const input = h('input', {
+      class: 'field', type: 'search', value: ctl.q,
+      placeholder: studios ? 'Search studios or performers' : 'Search performers or studios',
+      'aria-label': `Search ${title.toLowerCase()}`, autocomplete: 'off', autocapitalize: 'off', spellcheck: 'false',
+    });
+    const sortSel = h('select', { class: 'field', 'aria-label': `Sort ${title.toLowerCase()}` },
+      h('option', { value: 'films' }, 'Most films in Adflix'),
+      h('option', { value: 'name' }, 'Name A-Z'),
+      h('option', { value: 'newest' }, 'Newest film first'));
+    sortSel.value = ctl.sort;
+    const note = h('p', { class: 'muted small', role: 'status' });
+    const listEl = h('div', null);
+    function paint() {
+      const waiting = filmListState(() => { state.filmsError = null; loadFilms(true); render(false); });
+      if (waiting) { note.textContent = ''; listEl.replaceChildren(waiting); return; }
+      const view = FLIX.directoryView(entries, ctl);
+      note.textContent = `${num(view.total)} ${studios ? 'studios' : 'performers'} in the loaded film list. `
+        + 'Search and sorting run over this loaded list in your browser; '
+        + (studios
+          ? 'a studio is the folder its films sit under in the library. '
+          : 'a performer is a name in a film\'s cast list, where the library reported one. ')
+        + 'Film counts are this library only.';
+      if (view.emptyKind === 'empty') {
+        listEl.replaceChildren(h('p', { class: 'empty' },
+          studios ? 'No studios in Adflix yet.' : 'No performers named in Adflix yet. Films without cast data name nobody.'));
+      } else if (view.emptyKind === 'no-match') {
+        listEl.replaceChildren(h('p', { class: 'empty' }, `No ${title.toLowerCase()} match this search.`,
+          ' ', h('button', {
+            class: 'btn small ghost', type: 'button',
+            onclick: () => { ctl.q = ''; input.value = ''; paint(); input.focus(); },
+          }, 'Clear search')));
+      } else {
+        listEl.replaceChildren(h('div', { class: 'adflix-dir-grid' },
+          view.shown.map((entry) => {
+            const vm = studios
+              ? CR.fromAdflixStudio(entry, { coverUrl: filmCoverUrl(entry) })
+              : CR.fromAdflixPerformer(entry, { coverUrl: filmCoverUrl(entry) });
+            const span = filmYearSpan(entry);
+            return CR.creatorTileCard(vm, {
+              coverNode: filmCoverNode(vm), className: 'adflix-dir-tile', num,
+              tileLabel: `${entry.name} - ${num(entry.films)} films in Adflix${span ? `, ${span}` : ''}`,
+            });
+          })));
+      }
+    }
+    input.addEventListener('input', () => { ctl.q = input.value; paint(); });
+    sortSel.addEventListener('change', () => { ctl.sort = sortSel.value; paint(); });
+    paint();
+    return [
+      h('h1', null, 'Adflix ', h('span', { class: 'chip adult' }, '18+')),
+      adflixTabs(kind),
+      h('div', { class: 'creator-toolbar' }, input, sortSel),
+      note,
+      listEl,
+    ];
+  }
+  // One studio or performer: shared header, related chips (performers on
+  // a studio page, studios on a performer page, each linking to its real
+  // page), genre chips into the films search, and the films grid with
+  // the films page's own search/sort and Show more paging. A tile keeps
+  // the films page address (?studio=/&actor= plus open), so the existing
+  // player opens unchanged over exactly this list.
+  function viewAdflixPage(kind, name, params) {
+    if (!state.films && !state.filmsError) loadFilms(false);
+    const studio = kind === 'studio';
+    const head = [
+      h('h1', null, 'Adflix ', h('span', { class: 'chip adult' }, '18+')),
+      adflixTabs(studio ? 'studios' : 'performers'),
+    ];
+    const waiting = filmListState(() => { state.filmsError = null; loadFilms(true); render(false); });
+    if (waiting) return [...head, waiting];
+    const q = params.get('q') || '';
+    const sort = params.get('sort') || '';
+    const page = FLIX.pageView(state.films, kind, name, { q, sort });
+    if (!page) {
+      return [...head,
+        h('p', { class: 'empty' }, studio
+          ? 'That studio is not in the Adflix library any more.'
+          : 'That performer is not named in the Adflix library any more.'),
+        h('p', null, h('a', { class: 'btn small ghost', href: studio ? '#/adflix/studios' : '#/adflix/performers' },
+          studio ? 'All studios' : 'All performers'))];
+    }
+    const { entry } = page;
+    const vm = studio
+      ? CR.fromAdflixStudio(entry, { coverUrl: filmCoverUrl(entry) })
+      : CR.fromAdflixPerformer(entry, { coverUrl: filmCoverUrl(entry) });
+    const span = filmYearSpan(entry);
+    const pageHref = (changes) => {
+      const n = new URLSearchParams();
+      if (changes.q) n.set('q', changes.q);
+      if (changes.sort) n.set('sort', changes.sort);
+      const base = studio ? FLIX.studioHref(name) : FLIX.performerHref(name);
+      return `${base}${n.toString() ? `?${n}` : ''}`;
+    };
+    const search = h('input', {
+      class: 'field small', type: 'search', value: q, 'aria-label': 'Search these films',
+      placeholder: studio ? 'Search this studio\'s films' : 'Search this performer\'s films',
+    });
+    const sortBtn = (label, key) => h('a', {
+      class: `btn small ${sort === key ? '' : 'ghost'}`,
+      href: pageHref({ q, sort: key }), 'aria-current': sort === key ? 'true' : null,
+    }, label);
+    const tileQuery = new URLSearchParams();
+    if (studio) tileQuery.set('studio', name); else tileQuery.set('actor', name);
+    if (q) tileQuery.set('q', q);
+    if (sort) tileQuery.set('sort', sort);
+    const grid = h('div', { class: 'media-grid film-grid' });
+    let shown = 0;
+    const more = h('button', { class: 'btn ghost', type: 'button', onclick: () => showMore() }, 'Show more');
+    function showMore() {
+      grid.append(...page.films.slice(shown, shown + FILM_PAGE).map((it) => filmTile(it, tileQuery)));
+      shown = Math.min(page.films.length, shown + FILM_PAGE);
+      more.hidden = shown >= page.films.length;
+    }
+    if (page.films.length) showMore();
+    const relatedChips = entry.related.length
+      ? h('div', { class: 'adflix-chips' },
+        h('span', { class: 'muted small' }, studio ? 'Performers named:' : 'Studios:'),
+        entry.related.map((rel) => h('a', {
+          class: 'chip', href: studio ? FLIX.performerHref(rel.name) : FLIX.studioHref(rel.name),
+          title: `${num(rel.films)} films in Adflix`,
+        }, `${rel.name} (${num(rel.films)})`)))
+      : null;
+    const genreChips = entry.genres.length
+      ? h('div', { class: 'adflix-chips' },
+        h('span', { class: 'muted small' }, 'Genres:'),
+        entry.genres.map((genre) => h('a', {
+          class: 'chip', href: FLIX.filmsHref({ q: genre.name }),
+          title: 'Search Adflix films for this genre',
+        }, `${genre.name} (${num(genre.films)})`)))
+      : null;
+    return [
+      ...head,
+      CR.creatorHeader(vm, {
+        num,
+        avatarImgSrc: vm.coverUrl,
+        onAvatarError: dropBrokenImg,
+        subline: [studio ? 'Studio in Adflix' : 'Performer in Adflix', span].filter(Boolean).join(' - '),
+        stats: [
+          { value: entry.films, label: 'films in Adflix' },
+          ...(entry.related.length
+            ? [{ value: entry.related.length, label: studio ? 'performers named' : 'studios in Adflix' }] : []),
+        ],
+        extra: h('p', { class: 'muted small' }, studio
+          ? 'Counted from the loaded film list; a studio is the folder its films sit under. No follow state exists for Adflix studios.'
+          : 'Counted from the loaded film list; a performer is a name in a film\'s cast list. No follow state exists for Adflix performers.'),
+      }),
+      relatedChips,
+      genreChips,
+      h('div', { class: 'toolbar' },
+        h('form', {
+          class: 'adsf-search',
+          onsubmit: (e) => { e.preventDefault(); location.hash = pageHref({ q: search.value.trim(), sort }); },
+        }, search),
+        sortBtn('Newest', ''), sortBtn('Release', 'year'), sortBtn('A-Z', 'title'),
+        q ? h('a', { class: 'chip', href: pageHref({ sort }), title: 'Clear the search' }, `Search: ${q} x`) : null),
+      page.emptyKind
+        ? h('p', { class: 'empty' }, 'No films match this search.')
+        : [h('p', { class: 'muted small' }, `${num(page.films.length)} of ${num(page.totalFilms)} films`), grid, h('p', null, more)],
     ];
   }
 
@@ -3302,14 +3525,14 @@
       const dl = railBtn('download', 'Save', null, { href: filmFileUrl(it.id, 'video', true), aria: 'Download the film' });
       const rail = h('div', { class: 'tf-rail' }, infoBtn.el, c.speedBtn.el, c.soundBtn.el, dl.el);
 
-      const chips = (key, values) => (values && values.length ? h('div', { class: 'flix-chips' }, values.map((v) => h('a', { class: 'flix-chip', href: filterHref(key, v) }, v))) : null);
+      const chips = (hrefOf, values) => (values && values.length ? h('div', { class: 'flix-chips' }, values.map((v) => h('a', { class: 'flix-chip', href: hrefOf(v) }, v))) : null);
       const meta = [it.date || (it.year ? String(it.year) : null), it.runtime ? `${it.runtime} min` : null].filter(Boolean).join(' - ');
       c.details = h('div', { class: 'flix-details', hidden: true },
         it.plot ? h('p', { class: 'flix-plot' }, it.plot) : null,
-        chips('q', it.actors),
-        chips('q', it.genres));
+        chips((v) => FLIX.performerHref(v), it.actors),
+        chips((v) => filterHref('q', v), it.genres));
       const info = h('div', { class: 'tf-info' },
-        it.studio ? h('a', { class: 'tf-who', href: filterHref('studio', it.studio) }, h('span', { class: 'tf-name' }, it.studio)) : null,
+        it.studio ? h('a', { class: 'tf-who', href: FLIX.studioHref(it.studio) }, h('span', { class: 'tf-name' }, it.studio)) : null,
         h('p', { class: 'tf-title' }, it.title),
         meta ? h('p', { class: 'flix-meta' }, meta) : null,
         c.details);

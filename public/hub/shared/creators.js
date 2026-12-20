@@ -34,6 +34,12 @@
 // - social 'social-posts'/'social-followers': posts/followers as Social &
 //   Photos counts them. A mentioned-in count is never carried: upstream it
 //   may include posts Grabbit hides, so it is not a displayable number.
+// - adflix 'adflix-films'/'adflix-performers'/'adflix-studios': films in
+//   the 18+ film library on this server, counted by the caller from the
+//   loaded film list (a studio is a folder name, a performer a cast name
+//   from a film's metadata; neither has a record, picture or follow
+//   state of its own, so following is null and the cover, when the caller
+//   passes one, is a film frame/poster from that same library).
 // A count the source did not report (or reported negative/non-finite) is
 // omitted, never shown as a fake zero; a reported zero is kept.
 //
@@ -190,6 +196,82 @@
     };
   }
 
+
+  // Adapter: one Adflix studio aggregate (3.1 P9) -> creator view-model.
+  // The caller counted the loaded film list: { name, films, related:
+  // [{ name, films }] performers, cover } and passes the already-built
+  // same-origin cover path (a film frame/poster) in opts.coverUrl. Adflix
+  // is the 18+ film library, so the audience is always 'adult'. There is
+  // no follow state to report (following: null) and no identity beyond
+  // the folder name, so no account/identityKey is invented; the href is
+  // the caller's studio page address for that exact name.
+  function fromAdflixStudio(s, opts = {}) {
+    const studio = s || {};
+    const name = String(studio.name || '');
+    const performers = Array.isArray(studio.related) ? studio.related.length : null;
+    return {
+      key: `adflix-studio:${name}`,
+      source: 'adflix-studio',
+      id: name || null,
+      name,
+      handle: null,
+      avatarUrl: null,
+      coverUrl: gatewayUrl(opts.coverUrl),
+      href: name ? `#/adflix/studio/${encodeURIComponent(name)}` : null,
+      audience: 'adult',
+      status: 'adult',
+      counts: countsOf(
+        labelledCount('adflix-films', 'Films in Adflix', studio.films,
+          'Films in the Adflix library on this server, not downloads'),
+        !performers ? null : labelledCount('adflix-performers', 'Performers named', performers,
+          'Performers named in these films\' cast lists, where the library reported them')),
+      aliases: [],
+      accounts: [],
+      sites: [],
+      following: null,
+      limited: false,
+      note: null,
+      files: 0,
+      lastAt: Number.isFinite(studio.newestAt) ? studio.newestAt : null,
+    };
+  }
+
+  // Adapter: one Adflix performer aggregate (3.1 P9) -> creator
+  // view-model. The caller counted the loaded film list: { name, films,
+  // related: [{ name, films }] studios, cover }. A performer is a cast
+  // name from film metadata only: no record, picture or follow state of
+  // their own (following: null, cover is a film frame the caller passes),
+  // and no cross-app identity is inferred from the name.
+  function fromAdflixPerformer(s, opts = {}) {
+    const performer = s || {};
+    const name = String(performer.name || '');
+    const studios = Array.isArray(performer.related) ? performer.related.length : null;
+    return {
+      key: `adflix-performer:${name}`,
+      source: 'adflix-performer',
+      id: name || null,
+      name,
+      handle: null,
+      avatarUrl: null,
+      coverUrl: gatewayUrl(opts.coverUrl),
+      href: name ? `#/adflix/performer/${encodeURIComponent(name)}` : null,
+      audience: 'adult',
+      status: 'adult',
+      counts: countsOf(
+        labelledCount('adflix-films', 'Films in Adflix', performer.films,
+          'Films in the Adflix library on this server, not downloads'),
+        !studios ? null : labelledCount('adflix-studios', 'Studios in Adflix', studios,
+          'Studios whose films name this performer')),
+      aliases: [],
+      accounts: [],
+      sites: [],
+      following: null,
+      limited: false,
+      note: null,
+      files: 0,
+      lastAt: Number.isFinite(performer.newestAt) ? performer.newestAt : null,
+    };
+  }
 
   // Adapter: one TikShortis creator/profile/person-member record -> creator
   // view-model (3.1 P4). The gateway serves the general channel only, so an
@@ -670,6 +752,8 @@
   const creators = {
     fromHubProfile,
     fromAdsCreator,
+    fromAdflixStudio,
+    fromAdflixPerformer,
     fromTikCreator,
     fromSocialCreator,
     normaliseAudience,

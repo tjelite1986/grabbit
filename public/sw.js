@@ -25,7 +25,8 @@
 // v26: share target, PWA shortcuts, privacy mode, music library (3.1 P3d).
 // v30: Metadata & Tags Workbench view model (public/hub/metadata.js) for 3.1 P7.
 // v31: Review Center view model (public/hub/review.js) for 3.1 P8.
-const CACHE = 'grabbit-v31';
+// v32: Adflix studio/performer view model (public/hub/adflix.js) for 3.1 P9.
+const CACHE = 'grabbit-v32';
 const SHELL = [
   '/',
   '/share',
@@ -36,6 +37,7 @@ const SHELL = [
   '/hub/system.js',
   '/hub/metadata.js',
   '/hub/review.js',
+  '/hub/adflix.js',
   '/hub/download.js',
   '/hub/entry.js',
   '/hub/shared/links.js',

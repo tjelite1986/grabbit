@@ -1997,6 +1997,7 @@ const REVALIDATE = new Set([
   'system.js',
   'download.js',
   'entry.js',
+  'adflix.js',
   // Helpers shared by the native modules (public/hub/shared/).
   'links.js',
   'icons.js',
