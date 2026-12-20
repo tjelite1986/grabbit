@@ -4146,6 +4146,11 @@ try {
   if (ITEM_STORE.migrationBackup) {
     console.log(`items.db migrated to schema ${ITEM_STORE.SCHEMA_VERSION}; the old copy is ${path.basename(ITEM_STORE.migrationBackup)}`);
   }
+  const km = ITEM_STORE.keyMerge;
+  if (km) {
+    console.log(`items.db: ${km.merged} YouTube URL-key row(s) merged into their site-id row, ${km.renamed} renamed to the site-id key` +
+      (km.backup ? `; the old copy is ${path.basename(km.backup)}` : ''));
+  }
   // Phase A: the registry is the source of truth until the index is proven
   // against it. Read-only on downloaded.json; adds what is missing.
   const r = ITEM_STORE.importRegistry(readDownloaded());

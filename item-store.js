@@ -368,7 +368,8 @@ function openWith(migrations, file, { Database = require('better-sqlite3'), now 
     db.pragma('foreign_keys = ON');
     db.pragma('busy_timeout = 5000');
     const backup = migrate(db, migrations, file, existed, now);
-    return wrap(db, backup);
+    const keyMerge = mergeAliasKeys(db, file, existed, now);
+    return Object.assign(wrap(db, backup), { keyMerge });
   } catch (e) {
     try { db.close(); } catch { /* already closed */ }
     throw e;
@@ -418,24 +419,119 @@ function sourceIdOfKey(key) {
   return null;
 }
 
+// A YouTube video has two registry keys: its URL key `yt:<id>` (mediaKey) and
+// its site-id key `id:youtube:<id>`. Both name one item, and the item key is
+// always the site-id form, so a lookup or a write under either finds one row.
+function canonicalItemKey(key) {
+  const k = String(key);
+  return k.startsWith('yt:') && k.length > 3 ? `id:youtube:${k.slice(3)}` : k;
+}
+
 // Groups the registry's keys into items. A save writes the same entry under
 // its URL key and its id key, so a URL key whose (filename, at) matches an id
-// key is the same item.
+// key is the same item, and `yt:<id>` beside `id:youtube:<id>` is one item.
 function registryItems(registry) {
   const byEntry = new Map();
+  const seen = new Set();
   const items = [];
   const ident = (e) => `${e.filename || ''}\u0000${Number(e.at) || 0}`;
   const keys = Object.keys(registry || {});
   const isId = (k) => k.startsWith('id:') || k.startsWith('yt:');
-  for (const k of keys.filter(isId).concat(keys.filter((k) => !isId(k)))) {
+  // `id:` keys before `yt:` keys, so the site-id entry is the one kept.
+  const idKeys = keys.filter((k) => k.startsWith('id:')).concat(keys.filter((k) => k.startsWith('yt:')));
+  for (const k of idKeys.concat(keys.filter((k) => !isId(k)))) {
     const e = registry[k];
     if (!e || typeof e !== 'object') continue;
+    const key = canonicalItemKey(k);
+    if (seen.has(key)) continue;
     const id = ident(e);
     if (!isId(k) && e.filename && byEntry.has(id)) continue;
-    if (e.filename) byEntry.set(id, k);
-    items.push({ key: k, entry: e });
+    if (e.filename) byEntry.set(id, key);
+    seen.add(key);
+    items.push({ key, entry: e });
   }
   return items;
+}
+
+// One-off repair for rows written before keys were canonical: a `yt:<id>`
+// row beside an `id:youtube:<id>` row is merged into the latter (everything
+// that points at it moves along), and a `yt:<id>` row on its own takes the
+// site-id key. Idempotent; finds nothing to do once run. The tables it
+// touches depend on the schema, so each is handled only when it exists.
+function mergeAliasKeys(db, file, existed, now) {
+  const aliases = db.prepare("SELECT * FROM items WHERE key LIKE 'yt:_%'").all();
+  if (!aliases.length) return null;
+  let backup = null;
+  if (existed) {
+    const stamp = new Date(now()).toISOString().replace(/[:.]/g, '-');
+    backup = `${file}.pre-keymerge-${stamp}`;
+    db.prepare('VACUUM INTO ?').run(backup);
+  }
+  const has = (t) => !!db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?").get(t);
+  const cols = new Set(db.prepare("SELECT name FROM pragma_table_info('items')").all().map((c) => c.name));
+  const rank = { adult: 2, general: 1, unknown: 0 };
+  const fill = ['kind', 'filename', 'title', 'creator', 'source_url', 'profile_id', 'sha256', 'bytes',
+    'title_edit', 'creator_edit', 'library'].filter((c) => cols.has(c));
+  const byKey = db.prepare('SELECT * FROM items WHERE key = ?');
+  const moveSimple = ['deliveries', 'inbox', 'item_edits', 'file_hashes'].filter(has)
+    .map((t) => db.prepare(`UPDATE ${t} SET item_id = ? WHERE item_id = ?`));
+  // Rows keyed on the item: the canonical row's own wins on a clash.
+  const moveKeyed = [
+    ['item_source_meta', '1 = 1'],
+    ['meta_sync', 'target = o.target'],
+    ['item_categories', 'category_id = o.category_id'],
+    ['item_tags', 'origin = o.origin AND kind = o.kind AND norm = o.norm'],
+  ].filter(([t]) => has(t)).map(([t, same]) => [
+    db.prepare(`DELETE FROM ${t} AS o WHERE item_id = @from
+      AND EXISTS (SELECT 1 FROM ${t} WHERE item_id = @to AND ${same})`),
+    db.prepare(`UPDATE ${t} SET item_id = @to WHERE item_id = @from`),
+  ]);
+  const del = db.prepare('DELETE FROM items WHERE id = ?');
+  const rename = db.prepare(`UPDATE items SET key = @key, site = COALESCE(site, 'youtube'),
+    source_id = COALESCE(source_id, @sourceId) WHERE id = @id`);
+  // item_tags forbids rewriting or deleting a source tag; moving one to the
+  // row it was always about is neither, so the guards step aside here and
+  // come back unchanged in the same transaction.
+  const tagGuards = has('item_tags')
+    ? db.prepare("SELECT name, sql FROM sqlite_master WHERE type = 'trigger' AND tbl_name = 'item_tags'").all()
+    : [];
+  let merged = 0;
+  let renamed = 0;
+  db.transaction(() => {
+    for (const g of tagGuards) db.exec(`DROP TRIGGER ${g.name}`);
+    for (const a of aliases) {
+      const key = canonicalItemKey(a.key);
+      const c = byKey.get(key);
+      if (!c) {
+        rename.run({ key, sourceId: a.key.slice(3), id: a.id });
+        renamed++;
+        continue;
+      }
+      const set = {};
+      for (const f of fill) if (c[f] == null && a[f] != null) set[f] = a[f];
+      if (rank[a.audience] > rank[c.audience]) {
+        set.audience = a.audience;
+        set.audience_reasons = a.audience_reasons;
+      }
+      if (cols.has('meta_rev') && (a.meta_rev || 0) > (c.meta_rev || 0)) set.meta_rev = a.meta_rev;
+      if (a.origin === 'save' && c.origin !== 'save') set.origin = 'save';
+      if (a.created_at < c.created_at) set.created_at = a.created_at;
+      const names = Object.keys(set);
+      if (names.length) {
+        db.prepare(`UPDATE items SET ${names.map((n) => `${n} = @${n}`).join(', ')}, updated_at = @now WHERE id = @id`)
+          .run({ ...set, now: now(), id: c.id });
+      }
+      for (const st of moveSimple) st.run(c.id, a.id);
+      for (const [drop, move] of moveKeyed) {
+        drop.run({ from: a.id, to: c.id });
+        move.run({ from: a.id, to: c.id });
+      }
+      del.run(a.id);
+      merged++;
+    }
+    for (const g of tagGuards) db.exec(g.sql);
+  })();
+  return { merged, renamed, backup };
 }
 
 function wrap(db, migrationBackup) {
@@ -528,7 +624,7 @@ function wrap(db, migrationBackup) {
   function upsert(fields, now = Date.now()) {
     if (!fields || !fields.key) throw new StoreError('an item needs a key');
     const row = {
-      key: String(fields.key),
+      key: canonicalItemKey(fields.key),
       site: fields.site || null,
       source_id: fields.sourceId != null ? String(fields.sourceId) : null,
       source_url: fields.sourceUrl || null,
@@ -561,7 +657,7 @@ function wrap(db, migrationBackup) {
     SCHEMA_VERSION,
     migrationBackup,
     db,
-    get: (key) => st.get.get(String(key)) || null,
+    get: (key) => st.get.get(canonicalItemKey(key)) || null,
     getById: (id) => st.byId.get(Number(id)) || null,
     // The newest row saved under this file name (the media viewer's lookup).
     getByFilename: (name) => st.byFilename.get(String(name)) || null,
@@ -802,6 +898,7 @@ module.exports = {
   StoreError,
   open,
   registryItems,
+  canonicalItemKey,
   audienceOfRegistryChannel,
   // For the migration tests only: the same store with another migration list.
   __MIGRATIONS: MIGRATIONS,
