@@ -124,8 +124,9 @@ test('model: artists/albums grouping, search, book progress, queue stepping', ()
   assert.equal(model.prevIndex(q, 0, {}), 0);
 });
 
-const json = (body) => ({
-  method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+const json = (s, body) => ({
+  method: 'POST', headers: { ...s.headers, 'Content-Type': 'application/json' },
+  body: JSON.stringify(body),
 });
 
 test('routes: payload, range file, state gate, playlists, kids separation', async (t) => {
@@ -165,17 +166,17 @@ test('routes: payload, range file, state gate, playlists, kids separation', asyn
   assert.equal((await s.call(track.src, { headers: { ...s.headers, Range: 'bytes=0-3' } })).status, 206);
   // Traversal and unknown ids refused.
   assert.equal((await s.call(`/api/hub/audio/file?id=${encodeURIComponent('audiobooks:../../etc/passwd.mp3')}`)).status, 404);
-  assert.equal((await s.call('/api/hub/audio/state', json({ id: 'music:main:nope', liked: true }))).status, 404);
-  const liked = await s.call('/api/hub/audio/state', json({ id: track.id, liked: true, played: true }));
+  assert.equal((await s.call('/api/hub/audio/state', json(s, { id: 'music:main:nope', liked: true }))).status, 404);
+  const liked = await s.call('/api/hub/audio/state', json(s, { id: track.id, liked: true, played: true }));
   assert.equal(liked.body.state.liked, true);
-  const resume = await s.call('/api/hub/audio/state', json({ id: part.id, position: 120, duration: 900 }));
+  const resume = await s.call('/api/hub/audio/state', json(s, { id: part.id, position: 120, duration: 900 }));
   assert.equal(resume.body.state.position, 120);
-  const created = await s.call('/api/hub/audio/playlists', json({ action: 'create', name: 'Evening' }));
+  const created = await s.call('/api/hub/audio/playlists', json(s, { action: 'create', name: 'Evening' }));
   const plId = created.body.result.id;
-  const added = await s.call('/api/hub/audio/playlists', json({ action: 'add', id: plId, trackId: track.id }));
+  const added = await s.call('/api/hub/audio/playlists', json(s, { action: 'add', id: plId, trackId: track.id }));
   assert.deepEqual(added.body.playlists[0].trackIds, [track.id]);
   assert.equal((await s.call('/api/hub/audio/playlists',
-    json({ action: 'add', id: plId, trackId: 'music:main:ghost' }))).status, 404);
+    json(s, { action: 'add', id: plId, trackId: 'music:main:ghost' }))).status, 404);
   // Nothing audio-player leaks into the general counters/dashboard payloads
   // beyond the existing audio file count: books are not 18+ and carry no
   // adult fields.
