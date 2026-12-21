@@ -63,7 +63,7 @@ test('service worker: explicit update checks on load, focus, visibility, online'
 
 test('service worker itself: skipWaiting, claim, shell revalidation', () => {
   const sw = read('public/sw.js');
-  assert.match(sw, /const CACHE = 'grabbit-v49';/);
+  assert.match(sw, /const CACHE = 'grabbit-v50';/);
   assert.match(sw, /v49: 3\.2\.4 SW update reliability/);
   assert.match(sw, /\.then\(\(\) => self\.skipWaiting\(\)\)/);
   assert.match(sw, /\.then\(\(\) => self\.clients\.claim\(\)\)/);
@@ -124,12 +124,12 @@ test('repeated captures: distinct pictures on capture 1, 2 and 3', () => {
     /const opts = \{\s+cacheBust: true,[\s\S]*?includeQueryParams: true,/);
 });
 
-test('version 3.2.4 and service-worker cache v49 are pinned together', () => {
-  assert.equal(require('../version.js').VERSION, '3.2.4');
-  assert.equal(JSON.parse(read('package.json')).version, '3.2.4');
+test('version 3.2.5 and service-worker cache v50 are pinned together', () => {
+  assert.equal(require('../version.js').VERSION, '3.2.5');
+  assert.equal(JSON.parse(read('package.json')).version, '3.2.5');
   const lock = JSON.parse(read('package-lock.json'));
-  assert.equal(lock.version, '3.2.4');
-  assert.equal(lock.packages[''].version, '3.2.4');
-  assert.match(read('README.md'), /badge\/version-3\.2\.4-/);
-  assert.match(read('public/sw.js'), /const CACHE = 'grabbit-v49';/);
+  assert.equal(lock.version, '3.2.5');
+  assert.equal(lock.packages[''].version, '3.2.5');
+  assert.match(read('README.md'), /badge\/version-3\.2\.5-/);
+  assert.match(read('public/sw.js'), /const CACHE = 'grabbit-v50';/);
 });

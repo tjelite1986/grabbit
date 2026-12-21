@@ -940,9 +940,11 @@ body.privacy-hide-badges [class*="src-badge"] { display: none !important; }
 
 /* 3.1.9 Live Show mode: mask real media until swapped (no flash on
    scroll/route change), indicator pill, wider badge hiding. */
-html.privacy-live-ph .app img:not([data-no-blur]):not([data-privacy-live-ok]),
-html.privacy-live-ph .app video:not([data-no-blur]):not([data-privacy-live-ok]),
-html.privacy-live-ph .app [data-media-bg]:not([data-no-blur]):not([data-privacy-live-ok]) { visibility: hidden !important; }
+/* 3.2.5: body scope, not .app - the player/viewer covers are body
+   siblings and must mask before first paint too. */
+html.privacy-live-ph body img:not([data-no-blur]):not([data-privacy-live-ok]),
+html.privacy-live-ph body video:not([data-no-blur]):not([data-privacy-live-ok]),
+html.privacy-live-ph body [data-media-bg]:not([data-no-blur]):not([data-privacy-live-ok]) { visibility: hidden !important; }
 html.privacy-live-ph .privacy-placeholder { visibility: visible !important; }
 body.privacy-live img, body.privacy-live video, body.privacy-live [data-media-bg] { transition: none !important; }
 .privacy-live-pill {
@@ -966,3 +968,14 @@ body.privacy-hide-badges [class$="-badge"] { display: none !important; }
 /* The placeholder already carries the play icon; drop the tile overlay. */
 .tile:has(> .privacy-placeholder) .play,
 .lib-thumb:has(> .privacy-placeholder) .play { display: none !important; }
+
+/* 3.2.5: Now Playing open - the unmoved shield (and Live pill) lift
+   clear of the player footer/volume slider and controls row instead
+   of overlapping them bottom-left in landscape. A dragged shield is
+   lifted by avoidFabOverlap in privacy.js; both stay reachable and
+   the saved position is unchanged. */
+body.np-open .shotfab:not(.moved) { bottom: calc(148px + env(safe-area-inset-bottom)); }
+body.np-open .privacy-live-pill { bottom: calc(148px + env(safe-area-inset-bottom)); }
+/* The capture preview/FAB/panel are screenshot-hidden chrome, never masked. */
+html.privacy-live-ph [data-screenshot-hide="1"] img,
+html.privacy-live-ph [data-screenshot-hide="1"] video { visibility: visible !important; }

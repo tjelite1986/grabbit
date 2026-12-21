@@ -38,8 +38,9 @@
 // v47: 3.2.2 screenshot-icon restore (System card, clamped FAB, z-index).
 // v48: 3.2.3 capture distinct covers, Now Playing layout, back handling.
 // v49: 3.2.4 SW update reliability (update checks, version fallback).
+// v50: 3.2.5 capture topmost layer (Now Playing/sheets/viewers), shield lift.
 // v42: 3.1.7 full-page capture black-top fix (phone drawer spacer).
-const CACHE = 'grabbit-v49';
+const CACHE = 'grabbit-v50';
 const SHELL = [
   '/',
   '/share',

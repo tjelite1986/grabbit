@@ -1,5 +1,10 @@
 'use strict';
-// Grabbit 3.1.9: Privacy mode + screenshot studio + Live Show mode.
+// Grabbit 3.2.5: Privacy mode + screenshot studio + Live Show mode.
+// 3.2.5: capture renders the topmost visible layer (Now Playing, film/
+// feed viewers, sheets over them, the mini-bar over the page) instead of
+// always rendering .app/.main, which excluded every body-level player
+// overlay and captured the page behind it. The shield also lifts clear
+// of the Now Playing footer/volume slider while the player is open.
 // 3.2.3: capture keeps each distinct cover (includeQueryParams, below).
 // 3.2.4: cacheBust too, so repeated captures never reuse a cached picture.
 // 3.2.2: screenshot-icon restore (no panel force-close, clamped/reset
@@ -71,6 +76,71 @@
       x: Math.min(Math.max(Math.min(margin, maxX), pos.x), maxX),
       y: Math.min(Math.max(Math.min(margin, maxY), pos.y), maxY),
     };
+  }
+
+  // 3.2.5 capture layer selection. The players and sheets are fixed
+  // siblings of .app on <body> (.np z70, .audio-sheet-wrap z85,
+  // .audio-bar z60, .viewer z40 for the film/feed/media players,
+  // .sg-viewer/.sg-reels, .tik-sheet over the TikShortis feed,
+  // .dm-overlay), so rendering .app/.main alone captured the page
+  // behind them. The plan is pure so tests can pin it: the topmost
+  // viewport-covering base layer wins over the page; sheets and the
+  // mini-bar above that base (higher z) are composited over it in
+  // z/DOM order; a layer under the base (the mini-bar under Now
+  // Playing) or inside it is not drawn twice. A feed that does not
+  // cover the viewport (TikShortis with its nav/bar showing) stays
+  // part of the page capture; immersive (inset 0) it is the base.
+  const CAPTURE_BASE_LAYERS = [
+    { kind: 'player', selector: '.np' },
+    { kind: 'viewer', selector: '.viewer' },
+    { kind: 'social-viewer', selector: '.sg-viewer' },
+    { kind: 'social-reels', selector: '.sg-reels' },
+    { kind: 'feed', selector: '.tik-root.is-feed' },
+  ];
+  const CAPTURE_OVERLAY_LAYERS = [
+    { kind: 'mini-bar', selector: '.audio-bar' },
+    { kind: 'sheet-scrim', selector: '.tik-scrim' },
+    { kind: 'sheet', selector: '.tik-sheet' },
+    { kind: 'social-sheet', selector: '.sg-sheet' },
+    { kind: 'audio-sheet', selector: '.audio-sheet-wrap' },
+    { kind: 'dupes-overlay', selector: '.dm-overlay' },
+  ];
+  function captureLayerPlan(layers) {
+    const visible = (layers || []).filter((l) => l && l.visible);
+    const bases = visible
+      .filter((l) => l.role === 'base' && l.coversViewport)
+      .sort((a, b) => (b.z - a.z) || (b.order - a.order));
+    const base = bases[0] || null;
+    const baseZ = base ? base.z : 0;
+    const overlays = visible
+      .filter((l) => l.role === 'overlay' && l.z > baseZ)
+      .sort((a, b) => (a.z - b.z) || (a.order - b.order));
+    return { base, overlays };
+  }
+
+  // 3.2.5: keep the shield off the Now Playing footer (queue / volume
+  // slider / speed-sleep) and its controls row. Pure: given the FAB's
+  // current top-left and the rects to avoid, lift it above the lowest
+  // rect it overlaps (repeating, so footer-then-controls clears both),
+  // or drop it below when there is no room above. The saved/dragged
+  // position is never rewritten by this - it is a visual lift while
+  // the player is open, and clampFabPos still bounds the result.
+  function avoidFabOverlap(pos, vw, vh, avoid, size = 38, margin = 8) {
+    let out = clampFabPos(pos, vw, vh, size, margin);
+    if (!out) return null;
+    const rects = (avoid || []).filter((r) => r
+      && Number.isFinite(r.left) && Number.isFinite(r.top)
+      && Number.isFinite(r.right) && Number.isFinite(r.bottom)
+      && r.right > r.left && r.bottom > r.top);
+    for (let pass = 0; pass < 4; pass += 1) {
+      const hit = rects.find((r) => out.x < r.right + margin && out.x + size > r.left - margin
+        && out.y < r.bottom + margin && out.y + size > r.top - margin);
+      if (!hit) break;
+      const above = hit.top - size - margin;
+      out = clampFabPos({ x: out.x, y: above >= margin ? above : hit.bottom + margin },
+        vw, vh, size, margin);
+    }
+    return out;
   }
 
   function settings(stored, legacy) {
@@ -311,7 +381,7 @@
       .trim();
   }
 
-  const api = { KEY_V2, KEY_V1, PRESETS, LIVE_PRESETS, MODES, STYLES, PH_KINDS, PH_STYLES, settings, applyPreset, liveTreatment, normalizeRegion, capturePlan, cropRect, filename, classify, mediaKind, tileKind, durationText, placeholderLabel, limitPlan, scrubText, dedupeRoots, createSwapRegistry, createScrubRegistry, clampFabPos };
+  const api = { KEY_V2, KEY_V1, PRESETS, LIVE_PRESETS, MODES, STYLES, PH_KINDS, PH_STYLES, settings, applyPreset, liveTreatment, normalizeRegion, capturePlan, cropRect, filename, classify, mediaKind, tileKind, durationText, placeholderLabel, limitPlan, scrubText, dedupeRoots, createSwapRegistry, createScrubRegistry, clampFabPos, CAPTURE_BASE_LAYERS, CAPTURE_OVERLAY_LAYERS, captureLayerPlan, avoidFabOverlap };
   // 3.2.2 restore API. Guarded stubs until init() wires the real ones, so
   // the System card (or any caller) can never throw on a half-loaded hub.
   api.openPanel = () => false;
@@ -354,7 +424,7 @@
       document.querySelectorAll('[data-privacy-auto]').forEach((n) => n.removeAttribute('data-privacy-auto'));
       if (!active() || (!e.blurNames && !e.blurCounts)) return;
     }
-    const scopes = roots && roots.length ? roots : [document.querySelector('.app') || document.body];
+    const scopes = roots && roots.length ? roots : [document.body];
     scopes.forEach((scope) => {
       if (!scope || !scope.querySelectorAll) return;
       const nodes = scope.matches && scope.matches('span,strong,b,small,p,h1,h2,h3,figcaption,td,li,a,div') ? [scope] : [];
@@ -425,7 +495,7 @@
     if (force) restorePlaceholders();
     if (!active() || !e.placeholder) { if (!force) restorePlaceholders(); return; }
     phRegistry.prune();
-    const scopes = roots && roots.length ? roots : [document.querySelector('.app') || document.body];
+    const scopes = roots && roots.length ? roots : [document.body];
     const seen = new Set();
     scopes.forEach((scope) => {
       if (!scope || !scope.querySelectorAll) return;
@@ -500,7 +570,7 @@
     const e = eff();
     if (force || !active() || !e.scrubIds) scrubRegistry.restore();
     if (!active() || !e.scrubIds) return;
-    const scopes = roots && roots.length ? roots : [document.querySelector('.app') || document.body];
+    const scopes = roots && roots.length ? roots : [document.body];
     scopes.forEach((scope) => {
       if (!scope || scope.nodeType !== 1) return;
       const walker = document.createTreeWalker(scope, NodeFilter.SHOW_TEXT);
@@ -618,18 +688,29 @@
     return () => swaps.forEach(([img, v]) => img.replaceWith(v));
   }
 
-  async function renderNode(node) {
+  async function renderNode(node, opts = {}) {
     const tool = await loadTool();
     const rect = node.getBoundingClientRect();
-    const width = Math.ceil(Math.max(node.scrollWidth, rect.width));
-    const height = Math.ceil(Math.max(node.scrollHeight, rect.height));
-    const plan = capturePlan(width, height, cfg.scale);
+    // A fixed layer (player, sheet, mini-bar) renders at exactly its
+    // visible box: its scroll size can exceed the viewport (a long
+    // sheet list) and must not stretch the composite.
+    const width = opts.exact ? Math.ceil(opts.exact.width)
+      : Math.ceil(Math.max(node.scrollWidth, rect.width));
+    const height = opts.exact ? Math.ceil(opts.exact.height)
+      : Math.ceil(Math.max(node.scrollHeight, rect.height));
+    // An overlay composited over the base renders at the base plan's
+    // scale (which may be reduced for a very long page), not its own.
+    const plan = Number.isFinite(opts.scale)
+      ? { width, height, scale: opts.scale,
+        canvasWidth: Math.round(width * opts.scale),
+        canvasHeight: Math.round(height * opts.scale), note: '' }
+      : capturePlan(width, height, cfg.scale);
     if (plan.note) deps.toast(plan.note);
     const placeholder = 'data:image/svg+xml,' + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="320" height="240"><rect width="100%" height="100%" fill="#241f3d"/></svg>');
     const canvas = await tool.toCanvas(node, {
       width: plan.width, height: plan.height,
       canvasWidth: plan.canvasWidth, canvasHeight: plan.canvasHeight,
-      pixelRatio: 1, backgroundColor: '#0b0a14', cacheBust: true,
+      pixelRatio: 1, backgroundColor: opts.transparent ? undefined : '#0b0a14', cacheBust: true,
       // 3.2.3: html-to-image's image cache key strips the query string
       // unless includeQueryParams is set, and every Grabbit picture is
       // distinct only in its query (/api/thumb?url=...&pt=...,
@@ -644,6 +725,13 @@
       // key differs on every capture as well as per picture - repeated
       // captures cannot collapse onto a picture cached by an earlier one.
       includeQueryParams: true,
+      // A fixed bottom-anchored overlay (mini-bar, TikShortis sheet)
+      // rendered on its own clones at its viewport offset and comes
+      // out blank; pin the clone to the canvas top-left instead. The
+      // composite draw puts it back at its on-screen position.
+      style: opts.pinTopLeft
+        ? { position: 'absolute', top: '0', left: '0', right: 'auto', bottom: 'auto', margin: '0', transform: 'none' }
+        : undefined,
       imagePlaceholder: placeholder,
       filter: (n) => !(n.dataset && n.dataset.screenshotHide === '1'),
     });
@@ -658,29 +746,126 @@
     return c;
   }
 
-  // The actual capture. Full/visible/region share one expanded-layout
-  // render; element renders just that element.
+  // Find the visible body-level layers (see captureLayerPlan). The
+  // shield FAB/panel and the Live pill carry data-screenshot-hide and
+  // match no layer selector, so they never enter a capture.
+  function captureLayers() {
+    const found = [];
+    const collect = (role, defs) => defs.forEach((d) => {
+      document.querySelectorAll(d.selector).forEach((node) => {
+        if (node.closest('[data-screenshot-hide="1"]')) return;
+        const rect = node.getBoundingClientRect();
+        const style = window.getComputedStyle(node);
+        const visible = !node.hidden && rect.width > 0 && rect.height > 0
+          && style.display !== 'none' && style.visibility !== 'hidden';
+        found.push({
+          kind: d.kind, role, el: node, rect, visible,
+          z: Number.parseInt(style.zIndex, 10) || 0,
+          coversViewport: rect.width >= window.innerWidth * 0.98
+            && rect.height >= window.innerHeight * 0.98,
+          order: 0,
+        });
+      });
+    });
+    collect('base', CAPTURE_BASE_LAYERS);
+    collect('overlay', CAPTURE_OVERLAY_LAYERS);
+    found.sort((a, b) => {
+      const pos = a.el.compareDocumentPosition(b.el);
+      if (pos & Node.DOCUMENT_POSITION_FOLLOWING) return -1;
+      if (pos & Node.DOCUMENT_POSITION_PRECEDING) return 1;
+      return 0;
+    });
+    found.forEach((l, i) => { l.order = i; });
+    return captureLayerPlan(found);
+  }
+
+  // The actual capture. Full/visible/region render the topmost layer:
+  // Now Playing (music/book, Up next panel included) or a film/feed/
+  // media viewer when one covers the viewport, else the expanded page
+  // with the mini-bar composited at the bottom of the visible area.
+  // Sheets/menus above that base are rendered separately and drawn
+  // over it at their on-screen position, so a track menu, queue or
+  // playlist picker captures over the player/page behind it. Element
+  // renders just that element. Privacy treatment (placeholders, blur,
+  // scrub, Live Show preset) is reflected over <body> first, so it
+  // applies inside the player and sheets exactly as on the page.
   async function capture(mode, extra) {
     const app = document.querySelector('.app');
     const view = document.getElementById('view');
-    let node = cfg.includeNav ? app : (document.querySelector('.main') || view);
-    if (mode === 'element') node = extra;
+    const pageNode = cfg.includeNav ? app : (document.querySelector('.main') || view);
+    let node = pageNode;
+    let overlays = [];
+    let layerBase = false;
+    if (mode === 'element') {
+      node = extra;
+    } else {
+      const plan = captureLayers();
+      if (plan.base) { node = plan.base.el; layerBase = true; }
+      overlays = plan.overlays.map((l) => l.el);
+    }
     if (!node) throw new Error('Nothing to capture here');
     const wasOn = on;
     on = true; // capture always honours the privacy settings (live preset while live)
     reflect(true);
-    document.body.classList.add('screenshotting', 'capture-expand');
+    document.body.classList.add('screenshotting');
+    // The expanded-page layout only makes sense for the page itself;
+    // a fixed player/viewer already is the viewport, and un-stickying
+    // its inner scrollers would break its layout in the clone.
+    if (!layerBase) document.body.classList.add('capture-expand');
     const unlimit = limitFeeds(node);
-    const unscrub = scrubScope(node);
-    const unfreeze = eff().placeholder ? () => {} : freezeVideos(node);
+    const unscrubs = [node, ...overlays].map((n) => scrubScope(n));
+    const unfreezes = eff().placeholder ? [] : [node, ...overlays].map((n) => freezeVideos(n));
+    // An overlay inside the base node (a social sheet inside its
+    // viewer) would otherwise render twice, once in place and once
+    // composited; hide it for the base render only.
+    const nested = overlays.filter((o) => node.contains(o))
+      .map((o) => [o, o.style.visibility]);
+    nested.forEach(([o]) => { o.style.visibility = 'hidden'; });
+    const restoreNested = () => nested.forEach(([o, v]) => { o.style.visibility = v; });
     try {
       await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
-      const { canvas, plan, pageX, pageY } = await renderNode(node);
-      let out = canvas;
+      const baseRect = node.getBoundingClientRect();
+      const { canvas, plan, pageX, pageY } = await renderNode(node, layerBase
+        ? { exact: { width: baseRect.width, height: baseRect.height } } : {});
+      restoreNested();
+      let base = canvas;
+      if (overlays.length && mode !== 'full') {
+        // A short page renders shorter than the viewport (capture-expand
+        // drops the min-height), but the mini-bar/sheet sit at the
+        // viewport bottom: extend the canvas so the composite and the
+        // visible/region crop have somewhere to land.
+        const needW = Math.ceil((window.scrollX + window.innerWidth - pageX) * plan.scale);
+        const needH = Math.ceil((window.scrollY + window.innerHeight - pageY) * plan.scale);
+        if (needW > base.width || needH > base.height) {
+          const grown = document.createElement('canvas');
+          grown.width = Math.max(base.width, needW);
+          grown.height = Math.max(base.height, needH);
+          const g = grown.getContext('2d');
+          g.fillStyle = '#0b0a14';
+          g.fillRect(0, 0, grown.width, grown.height);
+          g.drawImage(base, 0, 0);
+          base = grown;
+        }
+      }
+      if (overlays.length) {
+        const ctx = base.getContext('2d');
+        for (const overlay of overlays) {
+          const r = overlay.getBoundingClientRect();
+          if (!r.width || !r.height) continue;
+          const { canvas: over } = await renderNode(overlay, {
+            exact: { width: r.width, height: r.height },
+            scale: plan.scale, transparent: true, pinTopLeft: true,
+          });
+          ctx.drawImage(over,
+            Math.round((r.left + window.scrollX - pageX) * plan.scale),
+            Math.round((r.top + window.scrollY - pageY) * plan.scale));
+        }
+      }
+      let out = base;
       if (mode !== 'full' && mode !== 'element') {
         const viewRect = mode === 'region' ? extra
           : { x: window.scrollX, y: window.scrollY, width: window.innerWidth, height: window.innerHeight };
-        out = cropCanvas(canvas, cropRect(viewRect, { x: pageX, y: pageY }, plan.scale));
+        out = cropCanvas(base, cropRect(viewRect, { x: pageX, y: pageY }, plan.scale));
       }
       if (cfg.maxHeight && out.height > cfg.maxHeight * plan.scale) {
         out = cropCanvas(out, { x: 0, y: 0, width: out.width, height: Math.round(cfg.maxHeight * plan.scale) });
@@ -688,7 +873,10 @@
       }
       return drawWatermark(out);
     } finally {
-      unfreeze(); unscrub(); unlimit();
+      restoreNested();
+      unfreezes.forEach((f) => f());
+      unscrubs.forEach((f) => f());
+      unlimit();
       document.body.classList.remove('screenshotting', 'capture-expand');
       on = wasOn; reflect(true);
     }
@@ -933,20 +1121,43 @@
       if (!cfg.fabPos) {
         fab.classList.remove('moved');
         fab.style.left = ''; fab.style.top = ''; fab.style.bottom = '';
-        return;
+      } else {
+        const clamped = clampFabPos(cfg.fabPos, window.innerWidth, window.innerHeight);
+        if (!clamped) { cfg.fabPos = null; applyFabPos(); return; }
+        if (clamped.x !== cfg.fabPos.x || clamped.y !== cfg.fabPos.y) {
+          cfg.fabPos = clamped;
+          save();
+        }
+        fab.classList.add('moved');
+        fab.style.left = `${clamped.x}px`; fab.style.top = `${clamped.y}px`; fab.style.bottom = 'auto';
       }
-      const clamped = clampFabPos(cfg.fabPos, window.innerWidth, window.innerHeight);
-      if (!clamped) { cfg.fabPos = null; applyFabPos(); return; }
-      if (clamped.x !== cfg.fabPos.x || clamped.y !== cfg.fabPos.y) {
-        cfg.fabPos = clamped;
-        save();
+      // 3.2.5: while Now Playing is open the shield must not sit on
+      // the player footer (volume slider bottom-left in landscape).
+      // Lift it above the footer/controls rects visually only; the
+      // saved position is untouched and returns when the player
+      // closes. The CSS default corner already lifts (hub.css), this
+      // covers a dragged shield and short landscape heights.
+      if (fab.isConnected && document.body.classList.contains('np-open') && !fab.hidden) {
+        const avoid = [...document.querySelectorAll('.np .np-foot, .np .np-controls, .np .np-progress, .np .np-actions, .np .np-meta')]
+          .map((n) => n.getBoundingClientRect())
+          .filter((r) => r.width && r.height);
+        const r = fab.getBoundingClientRect();
+        const lifted = avoidFabOverlap({ x: r.left, y: r.top },
+          window.innerWidth, window.innerHeight, avoid);
+        if (lifted && (Math.round(lifted.x) !== Math.round(r.left)
+          || Math.round(lifted.y) !== Math.round(r.top))) {
+          fab.style.left = `${lifted.x}px`;
+          fab.style.top = `${lifted.y}px`;
+          fab.style.bottom = 'auto';
+        }
       }
-      fab.classList.add('moved');
-      fab.style.left = `${clamped.x}px`; fab.style.top = `${clamped.y}px`; fab.style.bottom = 'auto';
     };
     applyFabPos();
     window.addEventListener('resize', applyFabPos);
     window.addEventListener('orientationchange', applyFabPos);
+    // Opening/closing Now Playing toggles body.np-open; re-lift then.
+    new MutationObserver(() => applyFabPos())
+      .observe(document.body, { attributes: true, attributeFilter: ['class'] });
 
     const check = (label, get, set, sub) => {
       const box = el('input', { type: 'checkbox', 'aria-label': label });
@@ -1115,7 +1326,7 @@
     fab.addEventListener('pointerup', () => {
       if (!press) return;
       clearTimeout(press.timer);
-      if (press.moved) save();
+      if (press.moved) { save(); applyFabPos(); }
       else { panel.hidden = !panel.hidden; fab.classList.toggle('open', !panel.hidden); reflect(); lastPointerToggle = Date.now(); }
       press = null;
     });
@@ -1208,6 +1419,7 @@
     });
 
     document.body.append(fab, panel, pill);
+    applyFabPos(); // lift clear of the player footer if it is already open
     // 3.2.2 restore API for the System card: the panel, the show/hide
     // switch and the position reset must all work with no FAB on screen.
     api.openPanel = () => { panel.hidden = false; reflect(); return true; };

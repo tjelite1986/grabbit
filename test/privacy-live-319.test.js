@@ -135,9 +135,9 @@ test('live wiring: mask class, observer, pill, long-press, capture preset', () =
   assert.match(privacy, /setLive\(!live\)/); // long-press + Alt+Shift+L
   assert.match(privacy, /liveTreatment\(cfg\)/);
   assert.match(privacy, /describeMedia/);
-  assert.match(css, /html\.privacy-live-ph \.app img/);
+  assert.match(css, /html\.privacy-live-ph body img/);
   assert.match(css, /\.privacy-live-pill/);
   assert.match(html, /privacy-live-ph/); // early mask before first paint
   assert.match(hub, /'data-duration': it\.duration \? clock\(it\.duration\) : null/);
-  assert.match(sw, /grabbit-v49/);
+  assert.match(sw, /grabbit-v50/);
 });
