@@ -30,8 +30,8 @@
 // v34: 3.1.1 version labels stamped from version.js (hub shell + lead).
 // v35: 3.1.1 Universal Creator Experience profile component (U2-U6).
 // v38: 3.1.3 Adflix home/watch player/queue.
-// v39: 3.1.4 music + audiobook/Stories players (public/hub/audio.js).
-const CACHE = 'grabbit-v39';
+// v40: 3.1.5 combined-media fix + move-link UX.
+const CACHE = 'grabbit-v40';
 const SHELL = [
   '/',
   '/share',

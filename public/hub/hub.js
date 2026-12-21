@@ -5438,10 +5438,36 @@
       }
       await Promise.all(jobs);
       const linkedRefs = new Set(links.map((l) => `${l.app}:${l.kind}:${String(l.refId).toLowerCase()}`));
-      return out.filter((c) => !linkedRefs.has(`${c.app}:${c.kind}:${String(c.refId).toLowerCase()}`));
+      const fresh = out.filter((c) => !linkedRefs.has(`${c.app}:${c.kind}:${String(c.refId).toLowerCase()}`));
+      // Mark candidates already linked to a different hub profile, so the
+      // row offers move/open instead of a Link button that 409s.
+      try {
+        const d = await PL.linkApi('/api/hub/profile-links/lookup', {
+          refs: fresh.slice(0, 50).map((c) => ({ app: c.app, kind: c.kind, refId: c.refId, audience: c.audience })),
+        });
+        (d.owners || []).forEach((o, i) => {
+          if (o && o.profileId && o.profileId !== p.id && fresh[i]) {
+            fresh[i].owner = { linkId: o.linkId, profileId: o.profileId, name: o.profileName || `#${o.profileId}` };
+          }
+        });
+      } catch { /* marking is best-effort; the server still guards the write */ }
+      return fresh;
     }
+    const similarProfile = (name) => {
+      const a = exact(p.name); const b = exact(name);
+      return a && b && a !== b && (a.startsWith(b) || b.startsWith(a)
+        || a.slice(0, 6) === b.slice(0, 6));
+    };
     const asCandidate = (c) => ({
       label: c.label, detail: c.detail,
+      linkedTo: c.owner ? { profileId: c.owner.profileId, name: c.owner.name, href: `#/profiles?id=${c.owner.profileId}` } : null,
+      mergeHint: c.owner && similarProfile(c.owner.name)
+        ? 'These hub profiles look like duplicates — merging them (Profiles → merge suggestions) may be better than moving the link.'
+        : null,
+      onMove: c.owner ? async () => {
+        await PL.linkApi(`/api/hub/profile-links/${c.owner.linkId}/move`, { toProfileId: p.id, confirm: true });
+        render(false);
+      } : null,
       onLink: async () => {
         await PL.linkApi(`/api/hub/profiles/${p.id}/links`, { app: c.app, kind: c.kind, refId: c.refId, handle: c.handle, name: c.name, audience: c.audience, confirm: true });
         render(false);

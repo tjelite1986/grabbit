@@ -34,14 +34,27 @@ function externalLinkPanel(identity, opts = {}) {
   const q = new URLSearchParams(Object.entries(identity).filter(([, v]) => v != null && v !== ''));
   let links = [];
   let suggestions = [];
+  const owner = () => links[0] || null;
+  const asRow = (profileId, label, detail) => {
+    const o = owner();
+    const other = o && o.profileId !== profileId;
+    return {
+      label, detail,
+      linkedTo: other ? { profileId: o.profileId, name: o.profileName || `#${o.profileId}`, href: `#/profiles?id=${o.profileId}` } : null,
+      onMove: other ? async () => {
+        await linkApi(`/api/hub/profile-links/${o.id}/move`, { toProfileId: profileId, confirm: true });
+        await load();
+        if (opts.onChanged) opts.onChanged(links);
+      } : null,
+      onLink: () => doLink(profileId),
+    };
+  };
   const paint = () => {
     box.replaceChildren(CR.profileLinkPanel({
       links,
-      suggestions: suggestions.map((sg) => ({
-        label: `Manage Profiles: ${sg.name}`,
-        detail: `${sg.reason} (${CR.audienceLabel(sg.status)})`,
-        onLink: () => doLink(sg.profileId),
-      })),
+      suggestions: suggestions.map((sg) => asRow(sg.profileId,
+        `Manage Profiles: ${sg.name}`,
+        `${sg.reason} (${CR.audienceLabel(sg.status)})`)),
       emptyText: 'No verified link to a Manage Profiles profile yet. A matching name or handle is only a suggestion until you confirm it.',
       searchLabel: 'Search Manage Profiles to link',
       onSearch: async (term) => {
@@ -49,11 +62,9 @@ function externalLinkPanel(identity, opts = {}) {
         return (d.items || [])
           .filter((pr) => CR.linkAudienceOk(pr.status, identity.audience))
           .filter((pr) => !links.some((l) => l.profileId === pr.id))
-          .map((pr) => ({
-            label: `Manage Profiles: ${pr.name}`,
-            detail: `${CR.audienceLabel(pr.status)} · ${pr.files} downloaded`,
-            onLink: () => doLink(pr.id),
-          }));
+          .map((pr) => asRow(pr.id,
+            `Manage Profiles: ${pr.name}`,
+            `${CR.audienceLabel(pr.status)} · ${pr.files} downloaded`));
       },
       onUnlink: async (l) => {
         await linkApi(`/api/hub/profile-links/${l.id}/unlink`, { confirm: true });

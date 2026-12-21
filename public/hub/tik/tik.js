@@ -1470,14 +1470,14 @@
               + `${combined.deduped ? ` (${num(combined.deduped)} duplicate${combined.deduped === 1 ? '' : 's'} across sources shown once)` : ''}`
               + `${hubLink ? ' · verified-linked sources combined' : ' · TikShortis only — link in Accounts to combine other sources'}`
               + ' · first TikShortis page; Videos has the full list.';
-            CR.fillMediaGrid(gridEl, shownItems.map((it) => {
+            CR.fillMediaGrid(gridEl, shownItems, (it) => {
               const model = CR.mediaItemModel(it, { audience: 'general' });
               model.sources = it.sources || [it.sourceLabel].filter(Boolean);
               const tile = h('a', { class: 'tile', href: it.href },
                 it.thumbnail ? h('img', { src: it.thumbnail, alt: '', loading: 'lazy', 'data-media-bg': '1', onerror: (e) => e.currentTarget.remove() }) : null,
                 h('span', { class: 'tik-tile-cap' }, h('span', { class: 'tik-tile-t' }, model.title)));
               return CR.universalMediaCard(tile, model);
-            }), h('p', { class: 'empty' }, 'No clips yet.'));
+            }, h('p', { class: 'empty' }, 'No clips yet.'));
           };
           const sources = CR.mediaSources(combined.items.map((it) => ({
             source: (it.sources || [])[0], sourceLabel: (it.sources || [])[0],

@@ -209,3 +209,68 @@ test('link endpoints over HTTP: auth, suggestions no-auto, link, unlink', async 
   assert.equal(unlinked.status, 200);
   assert.deepEqual((await req(`/api/hub/profile-links?${q}`)).body.links, []);
 });
+
+test('moveLink: atomic move with confirm, audience re-check and audit; linkOwners marks rows', () => {
+  const s = storeWith();
+  const linked = profiles.linkProfile(s, 1, { ...tikPerson, confirm: true }, NOW);
+  const id = linked.link.id;
+  // Ownership lookup (suggestion marking) names the owning profile.
+  const owners = profiles.linkOwners(linked.store, [
+    { app: 'tikshortis', kind: 'person', refId: 'synthetic.creator', audience: 'general' },
+    { app: 'social', kind: 'creator', refId: 'nobody.synthetic', audience: 'general' },
+  ]);
+  assert.equal(owners[0].profileId, 1);
+  assert.equal(owners[0].linkId, id);
+  assert.equal(owners[1].profileId, null);
+  // No confirm, no move; adult target refused for a general ref.
+  assert.throws(() => profiles.moveLink(linked.store, id, { toProfileId: 3 }, NOW), /confirm/);
+  assert.throws(() => profiles.moveLink(linked.store, id, { toProfileId: 2, confirm: true }, NOW), /18\+ only/);
+  assert.throws(() => profiles.moveLink(linked.store, 999, { toProfileId: 3, confirm: true }, NOW), /No such link/);
+  // Same-profile move is an idempotent no-op.
+  const same = profiles.moveLink(linked.store, id, { toProfileId: 1, confirm: true }, NOW);
+  assert.equal(same.already, true);
+  // Real move: one row, new owner, audit entry, old profile empty.
+  const moved = profiles.moveLink(linked.store, id, { toProfileId: 3, confirm: true }, NOW);
+  assert.equal(moved.link.profileId, 3);
+  assert.equal(moved.store.links.length, 1, 'moved, not duplicated');
+  assert.deepEqual(profiles.linksOfProfile(moved.store, 1), []);
+  assert.equal(profiles.linksOfProfile(moved.store, 3).length, 1);
+  assert.equal(moved.store.log.at(-1).action, 'move-link');
+  assert.equal(moved.store.log.at(-1).from, 1);
+});
+
+test('fillMediaGrid wiring: TikShortis All tab passes items + tileFn (3.1.4 crash regression)', () => {
+  // The live crash: tik.js passed prebuilt tiles as items and the empty
+  // node as tileFn, so items.map(tileFn) called a DOM node. Pin the call
+  // shape in the real source and execute the real shared function both
+  // ways with a minimal fake DOM.
+  const tik = fs.readFileSync(path.join(__dirname, '..', 'public/hub/tik/tik.js'), 'utf8');
+  assert.match(tik, /CR\.fillMediaGrid\(gridEl, shownItems, \(it\) => \{/);
+  assert.doesNotMatch(tik, /fillMediaGrid\(gridEl, shownItems\.map/);
+  class FakeNode {
+    constructor(tag) { this.tag = tag; this.children = []; }
+    replaceChildren(...kids) { this.children = kids; }
+  }
+  global.Node = FakeNode;
+  global.document = {
+    createElement: (t) => new FakeNode(t),
+    createTextNode: (t) => ({ text: t }),
+  };
+  const grid = new FakeNode('div');
+  const items = [{ id: 1 }, { id: 2 }];
+  CR.fillMediaGrid(grid, items, (it) => ({ tile: it.id }), { empty: true });
+  assert.deepEqual(grid.children, [{ tile: 1 }, { tile: 2 }]);
+  // Old (broken) shape no longer throws: prebuilt nodes + empty node.
+  const tiles = [new FakeNode('a'), new FakeNode('a')];
+  CR.fillMediaGrid(grid, tiles, new FakeNode('p'));
+  assert.deepEqual(grid.children, tiles);
+  CR.fillMediaGrid(grid, [], (it) => it, { empty: true });
+  assert.deepEqual(grid.children, [{ empty: true }]);
+  // Panel + routes for already-linked rows are wired.
+  const creators = fs.readFileSync(path.join(__dirname, '..', 'public/hub/shared/creators.js'), 'utf8');
+  assert.match(creators, /already linked to profile/);
+  assert.match(creators, /Move link here/);
+  const server = fs.readFileSync(path.join(__dirname, '..', 'server.js'), 'utf8');
+  assert.match(server, /profile-links\/:linkId\/move/);
+  assert.match(server, /profile-links\/lookup/);
+});

@@ -4870,6 +4870,29 @@ app.post('/api/hub/profiles/:id/links', (req, res) => {
     profileError(res, e);
   }
 });
+// POST /api/hub/profile-links/lookup { refs: [{app,kind,refId,audience}] }
+//   -> which hub profile (if any) each candidate ref is already linked to,
+//   so suggestion rows can be marked instead of dead-ending in a 409.
+app.post('/api/hub/profile-links/lookup', (req, res) => {
+  try {
+    const { store } = readProfiles();
+    res.json({ ok: true, owners: profiles.linkOwners(store, (req.body || {}).refs) });
+  } catch (e) {
+    profileError(res, e);
+  }
+});
+// POST /api/hub/profile-links/:linkId/move { toProfileId, confirm: true }
+//   -> move the verified link to another hub profile in one write.
+app.post('/api/hub/profile-links/:linkId/move', (req, res) => {
+  try {
+    const { store } = readProfiles();
+    const r = profiles.moveLink(store, req.params.linkId, req.body || {}, Date.now());
+    if (!r.already) saveProfiles(r.store);
+    res.json({ ok: true, link: r.link, already: r.already, links: profiles.linksOfProfile(r.store, r.link.profileId) });
+  } catch (e) {
+    profileError(res, e);
+  }
+});
 // POST /api/hub/profile-links/:linkId/unlink { confirm: true }
 app.post('/api/hub/profile-links/:linkId/unlink', (req, res) => {
   try {

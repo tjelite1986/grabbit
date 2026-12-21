@@ -511,6 +511,15 @@
   // routing, audience-scoped neighbour lists and exact-match resolution
   // pass through untouched.
   function fillMediaGrid(grid, items, tileFn, emptyNode) {
+    // Contract: (grid, items, tileFn, emptyNode). A caller that already
+    // built tile nodes may pass them as items with the empty node third;
+    // accept that shape instead of calling a DOM node as a function
+    // (the 3.1.4 TikShortis All-tab crash: "object is not a function").
+    if (typeof tileFn !== 'function') {
+      const empty = tileFn || emptyNode;
+      grid.replaceChildren(...(items.length ? items : [empty].filter(Boolean)));
+      return grid;
+    }
     grid.replaceChildren(...(items.length ? items.map(tileFn) : [emptyNode].filter(Boolean)));
     return grid;
   }
@@ -1268,16 +1277,39 @@
     const box = el('div', { class: 'u-link-panel' });
     const status = el('p', { class: 'muted small', role: 'status' });
     const resultBox = el('div', { class: 'u-link-results' });
-    const candidateRow = (c, verb) => el('div', { class: 'u-link-row' },
-      el('span', null, el('b', null, c.label), c.detail ? el('span', { class: 'muted small' }, ` — ${c.detail}`) : null),
-      el('button', {
-        type: 'button', class: 'btn small',
-        onclick: async (e) => {
-          if (!confirmFn(`${verb} ${c.label}? This records a verified link; no media is moved or merged.`)) return;
-          e.currentTarget.disabled = true;
-          try { await c.onLink(); } catch (err) { status.textContent = err.message; e.currentTarget.disabled = false; }
-        },
-      }, verb));
+    // A candidate already linked to a DIFFERENT hub profile is marked as
+    // such (c.linkedTo { profileId, name, href }) instead of offering a
+    // Link button that dead-ends in a 409: the owner can open the owning
+    // profile, or move the link here behind an explicit confirm
+    // (c.onMove). c.mergeHint flags likely duplicate hub profiles.
+    const candidateRow = (c, verb) => {
+      const linked = c.linkedTo || null;
+      const act = async (e, fn, text) => {
+        if (!confirmFn(text)) return;
+        e.currentTarget.disabled = true;
+        try { await fn(); } catch (err) { status.textContent = err.message; e.currentTarget.disabled = false; }
+      };
+      return el('div', { class: 'u-link-row' },
+        el('span', null,
+          el('b', null, c.label),
+          c.detail ? el('span', { class: 'muted small' }, ` — ${c.detail}`) : null,
+          linked ? el('span', { class: 'bad-t small' }, ` already linked to profile "${linked.name}"`) : null,
+          c.mergeHint ? el('span', { class: 'muted small' }, ` ${c.mergeHint}`) : null),
+        linked && linked.href
+          ? el('a', { class: 'btn small ghost', href: linked.href }, 'Open owning profile') : null,
+        linked && c.onMove
+          ? el('button', {
+            type: 'button', class: 'btn small',
+            onclick: (e) => act(e, c.onMove,
+              `Move the verified link for ${c.label} from profile "${linked.name}" to this profile? Only the link moves; no media is moved or merged.`),
+          }, 'Move link here')
+          : el('button', {
+            type: 'button', class: 'btn small', disabled: !!linked,
+            title: linked ? `Already linked to profile "${linked.name}"` : null,
+            onclick: (e) => act(e, c.onLink,
+              c.confirmText || `${verb} ${c.label}? This records a verified link; no media is moved or merged.`),
+          }, verb));
+    };
     const parts = [el('h3', { class: 'u-link-title' }, 'Verified profile links')];
     const links = opts.links || [];
     if (links.length) {

@@ -175,6 +175,44 @@ function linkProfile(store, profileId, raw, now) {
   if (problems.length) throw new Error(`link broke the store: ${problems.join('; ')}`);
   return { store: next, link: linkView(next, link), already: false };
 }
+// Move a verified link to another hub profile in one store write (the
+// owner confirmed; audit-logged). Used when a suggestion turns out to be
+// linked to a near-duplicate profile: no unlink-then-relink window where
+// the link is missing, and the audience rule is re-checked for the target.
+function moveLink(store, linkId, raw, now) {
+  if (!raw || raw.confirm !== true) throw bad('moving a link needs the owner\'s explicit confirm');
+  const next = clone(store);
+  next.links = Array.isArray(next.links) ? next.links : [];
+  const link = next.links.find((l) => l.id === Number(linkId));
+  if (!link) throw new ProfileError(404, 'No such link');
+  const target = findProfile(next, raw.toProfileId);
+  if (target.id === link.profileId) return { store, link: linkView(store, link), already: true };
+  if (!linkAudienceOk(effectiveAudience(target), link.audience)) {
+    throw new ProfileError(409,
+      `"${target.name}" is ${effectiveAudience(target) === 'adult' ? '18+' : effectiveAudience(target)} and this ${link.app} ${link.kind} is ${link.audience === 'adult' ? '18+' : link.audience}; 18+ only links to 18+`);
+  }
+  const from = link.profileId;
+  link.profileId = target.id;
+  logEntry(next, now, 'move-link', { id: target.id, from, linkId: link.id, app: link.app, kind: link.kind, refId: link.refId });
+  const problems = check(next);
+  if (problems.length) throw new Error(`move-link broke the store: ${problems.join('; ')}`);
+  return { store: next, link: linkView(next, link), already: false };
+}
+// Ownership of candidate refs, for marking already-linked suggestions
+// before the owner clicks into a 409. Read only; capped like suggestions.
+function linkOwners(store, rawRefs) {
+  const refs = (Array.isArray(rawRefs) ? rawRefs : []).slice(0, 50);
+  return refs.map((raw) => {
+    const ref = cleanLinkRef(raw);
+    const hit = linksOfRef(store, ref.app, ref.kind, ref.refId)[0] || null;
+    return {
+      app: ref.app, kind: ref.kind, refId: ref.refId,
+      linkId: hit ? hit.id : null,
+      profileId: hit ? hit.profileId : null,
+      profileName: hit ? hit.profileName : null,
+    };
+  });
+}
 function unlinkProfile(store, linkId, raw, now) {
   if (!raw || raw.confirm !== true) throw bad('unlinking needs the owner\'s explicit confirm');
   const next = clone(store);
@@ -1051,5 +1089,5 @@ module.exports = {
   effectiveAudience, classifyProfiles, matching, groups, groupKey, historyOf, CLASSIFY_MAX, CLASSIFY_REASONS, recentClassifyDecisions,
   mergeSuggestions, dismissMergeSuggestion, compactName, normalizeDismissals,
   MERGE_SUGGESTION_TTL_MS, MERGE_SUGGESTION_MAX,
-  LINK_APPS, LINK_AUDIENCES, linkAudienceOk, cleanLinkRef, linkView, linksOfProfile, linksOfRef, linkSuggestions, linkProfile, unlinkProfile,
+  LINK_APPS, LINK_AUDIENCES, linkAudienceOk, cleanLinkRef, linkView, linksOfProfile, linksOfRef, linkSuggestions, linkProfile, unlinkProfile, moveLink, linkOwners,
 };
