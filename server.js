@@ -2004,6 +2004,7 @@ const REVALIDATE = new Set([
   'system.js',
   'download.js',
   'entry.js',
+  'privacy.js',
   'adflix.js',
   'audio.js',
   'audio.css',

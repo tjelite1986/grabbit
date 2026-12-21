@@ -596,12 +596,19 @@
         cfg.fabPos = { x, y };
       }
     });
+    let lastPointerToggle = 0;
     fab.addEventListener('pointerup', () => {
       if (!press) return;
       clearTimeout(press.timer);
       if (press.moved) save();
-      else { panel.hidden = !panel.hidden; fab.classList.toggle('open', !panel.hidden); reflect(); }
+      else { panel.hidden = !panel.hidden; fab.classList.toggle('open', !panel.hidden); reflect(); lastPointerToggle = Date.now(); }
       press = null;
+    });
+    // Keyboard / assistive click (no pointer sequence): toggle too, but
+    // ignore the synthetic click that follows a real pointer tap.
+    fab.addEventListener('click', () => {
+      if (Date.now() - lastPointerToggle < 400) return;
+      panel.hidden = !panel.hidden; fab.classList.toggle('open', !panel.hidden); reflect();
     });
 
     document.addEventListener('keydown', (e) => {
