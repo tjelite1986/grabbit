@@ -34,8 +34,9 @@
 // v43: 3.1.8 share-safe placeholders + feed limiting.
 // v44: 3.1.9 privacy classification fix + Live Show mode.
 // v45: 3.2.0 music player (Now Playing, sheets, queue, mix).
+// v46: 3.2.1 music player hand-test fixes (cover drag, sheet, SVG icons).
 // v42: 3.1.7 full-page capture black-top fix (phone drawer spacer).
-const CACHE = 'grabbit-v45';
+const CACHE = 'grabbit-v46';
 const SHELL = [
   '/',
   '/share',

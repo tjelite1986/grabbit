@@ -1,5 +1,5 @@
 'use strict';
-// Grabbit music + audiobook/Stories player (3.1.4 engine, 3.2.0 player).
+// Grabbit music + audiobook/Stories player (3.1.4 engine, 3.2.1 player).
 //
 // One shared audio engine: a persistent mini bar and a full-screen Now
 // Playing view, both mounted OUTSIDE #view, so playback continues while
@@ -306,6 +306,50 @@
   };
   const SLEEP_OPTIONS = [0, 5, 15, 30, 45, 60, 90];
 
+  // --- Gesture model (3.2.1) ------------------------------------------------
+  // Track-change swipe lives ONLY on the cover (drag-follow, below) and the
+  // mini bar. Every interactive or scrollable zone is excluded, so dragging
+  // the action-chip row scrolls the chips and can never change the track,
+  // and seek/menu/queue drags never leak into a track change. Direction is
+  // locked by dominant axis, so a downward minimise never fights a
+  // horizontal track change.
+  const SWIPE_EXCLUDED = 'button, input, select, textarea, a, label, '
+    + '.np-actions, .audio-chip, .np-seek-wrap, .np-controls, .np-foot, '
+    + '.np-head, .np-lyrics, .audio-controls, .audio-sheet-wrap, [data-no-swipe]';
+  function swipeDirection(dx, dy) {
+    if (Math.abs(dx) > 56 && Math.abs(dx) > Math.abs(dy) * 1.4) {
+      return dx < 0 ? 'left' : 'right';
+    }
+    if (Math.abs(dy) > 64 && Math.abs(dy) > Math.abs(dx) * 1.4) {
+      return dy < 0 ? 'up' : 'down';
+    }
+    return null;
+  }
+  // Axis lock for the cover drag: null until the finger has clearly moved,
+  // then the dominant axis wins for the rest of the gesture.
+  function dragAxis(dx, dy, lock = 10) {
+    if (Math.max(Math.abs(dx), Math.abs(dy)) < lock) return null;
+    return Math.abs(dx) >= Math.abs(dy) ? 'x' : 'y';
+  }
+  // Cover release outcome: past the threshold (about a quarter of the cover,
+  // clamped) changes track, a clear downward drag minimises, anything
+  // shorter snaps back.
+  function coverDragOutcome(dx, dy, coverWidth = 300) {
+    const axis = dragAxis(dx, dy, 10);
+    if (axis === 'x') {
+      const threshold = Math.min(96, Math.max(56, coverWidth * 0.28));
+      if (Math.abs(dx) >= threshold) return dx < 0 ? 'next' : 'prev';
+    } else if (axis === 'y' && dy >= 90) return 'minimise';
+    return 'snap';
+  }
+  // Every player icon is an inline SVG (see ICON_PATHS in the DOM section);
+  // no emoji or text-glyph transport icons anywhere in the player.
+  const ICON_NAMES = ['play', 'pause', 'prev', 'next', 'shuffle', 'repeat',
+    'repeatOne', 'heart', 'heartFill', 'queue', 'listPlus', 'more', 'close',
+    'chevronDown', 'plus', 'minus', 'check', 'grip', 'music', 'book', 'disc',
+    'user', 'moon', 'mic', 'bookmark', 'share', 'download', 'sparkles',
+    'back30', 'fwd30', 'volume', 'sliders'];
+
   const model = {
     fold, fmtTime, trackItem, partItem, artistsFromTracks, albumsFromTracks,
     searchAudio, bookProgress, shuffledOrder, nextIndex, prevIndex,
@@ -313,6 +357,7 @@
     moveInQueue, clearQueueKeepingCurrent, similarityScore, buildMix,
     mixContinuation, homeMixes, recentlyPlayed, newAdditions,
     menuActionsFor, deepLinkFor, bufferedFraction, SLEEP_OPTIONS,
+    SWIPE_EXCLUDED, swipeDirection, dragAxis, coverDragOutcome, ICON_NAMES,
   };
   root.GrabbitAudioModel = model;
   if (typeof module !== 'undefined' && module.exports) module.exports = model;
@@ -403,29 +448,113 @@
   const btn = (label, title, onclick, cls = '') =>
     h('button', { class: `audio-btn ${cls}`, type: 'button', title, 'aria-label': title, onclick }, label);
 
+  // --- Inline SVG icons (3.2.1) ---------------------------------------------
+  // One consistent set: 24x24, stroke currentColor, width 2, round caps;
+  // play/pause/skip/heart-filled are filled shapes in the same geometry.
+  // Replaces every emoji/text glyph (the yellow pause emoji in a white
+  // circle was the hand-test complaint). Buttons keep their aria-labels;
+  // the svg itself is aria-hidden decoration.
+  const ICON_PATHS = {
+    play: '<path d="M8 5.14v13.72c0 .8.87 1.3 1.56.88l10.7-6.86a1.04 1.04 0 0 0 0-1.76L9.56 4.26A1.04 1.04 0 0 0 8 5.14z" fill="currentColor" stroke="none"/>',
+    pause: '<rect x="6" y="4.5" width="4" height="15" rx="1.2" fill="currentColor" stroke="none"/><rect x="14" y="4.5" width="4" height="15" rx="1.2" fill="currentColor" stroke="none"/>',
+    prev: '<path d="M19 20.14v-16.28c0-.8-.87-1.3-1.56-.88L9.2 8.24a1.04 1.04 0 0 0 0 1.76l8.24 5.26c.69.42 1.56-.08 1.56-.88z" fill="currentColor" stroke="none" transform="translate(1.5 0)"/><path d="M5.5 5v14"/>',
+    next: '<path d="M5 3.86v16.28c0 .8.87 1.3 1.56.88l8.24-5.26a1.04 1.04 0 0 0 0-1.76L6.56 4.74A1.04 1.04 0 0 0 5 3.86z" fill="currentColor" stroke="none" transform="translate(-1.5 0)"/><path d="M18.5 5v14"/>',
+    shuffle: '<path d="m18 14 4 4-4 4"/><path d="m18 2 4 4-4 4"/><path d="M2 18h1.97a4 4 0 0 0 3.3-1.7l5.45-7.6a4 4 0 0 1 3.3-1.7H22"/><path d="M2 6h1.97a4 4 0 0 1 3.27 1.7l.5.7"/><path d="M22 18h-6.04a4 4 0 0 1-3.3-1.8l-.36-.45"/>',
+    repeat: '<path d="m17 1.5 4 4-4 4"/><path d="M3 11V9.5a4 4 0 0 1 4-4h14"/><path d="m7 22.5-4-4 4-4"/><path d="M21 13v1.5a4 4 0 0 1-4 4H3"/>',
+    repeatOne: '<path d="m17 1.5 4 4-4 4"/><path d="M3 11V9.5a4 4 0 0 1 4-4h14"/><path d="m7 22.5-4-4 4-4"/><path d="M21 13v1.5a4 4 0 0 1-4 4H3"/><text x="12" y="15.6" text-anchor="middle" font-size="8.5" font-weight="700" fill="currentColor" stroke="none">1</text>',
+    heart: '<path d="M2 9.5a5.5 5.5 0 0 1 9.59-3.68.56.56 0 0 0 .82 0A5.49 5.49 0 0 1 22 9.5c0 2.29-1.5 4-3 5.5l-5.49 5.31a2 2 0 0 1-3 .02L5 15c-1.5-1.5-3-3.21-3-5.5"/>',
+    heartFill: '<path d="M2 9.5a5.5 5.5 0 0 1 9.59-3.68.56.56 0 0 0 .82 0A5.49 5.49 0 0 1 22 9.5c0 2.29-1.5 4-3 5.5l-5.49 5.31a2 2 0 0 1-3 .02L5 15c-1.5-1.5-3-3.21-3-5.5z" fill="currentColor"/>',
+    queue: '<path d="M3 5.5h11"/><path d="M3 10.5h11"/><path d="M3 15.5h7"/><path d="M15.5 13.2v7.6c0 .66.72 1.07 1.29.72l5.9-3.8a.86.86 0 0 0 0-1.44l-5.9-3.8a.86.86 0 0 0-1.29.72z" fill="currentColor" stroke="none"/>',
+    listPlus: '<path d="M3 5.5h12"/><path d="M3 10.5h12"/><path d="M3 15.5h7"/><path d="M17.5 14v7"/><path d="M14 17.5h7"/>',
+    more: '<circle cx="5" cy="12" r="1.7" fill="currentColor" stroke="none"/><circle cx="12" cy="12" r="1.7" fill="currentColor" stroke="none"/><circle cx="19" cy="12" r="1.7" fill="currentColor" stroke="none"/>',
+    close: '<path d="M18 6 6 18"/><path d="m6 6 12 12"/>',
+    chevronDown: '<path d="m5.5 9 6.5 6.5L18.5 9"/>',
+    plus: '<path d="M5 12h14"/><path d="M12 5v14"/>',
+    minus: '<path d="M5 12h14"/>',
+    check: '<path d="M20 6.5 9.5 17 4 11.5"/>',
+    grip: '<circle cx="9" cy="6" r="1.4" fill="currentColor" stroke="none"/><circle cx="15" cy="6" r="1.4" fill="currentColor" stroke="none"/><circle cx="9" cy="12" r="1.4" fill="currentColor" stroke="none"/><circle cx="15" cy="12" r="1.4" fill="currentColor" stroke="none"/><circle cx="9" cy="18" r="1.4" fill="currentColor" stroke="none"/><circle cx="15" cy="18" r="1.4" fill="currentColor" stroke="none"/>',
+    music: '<path d="M9 18.5V5.8L20 3.5v12.7"/><circle cx="6" cy="18.5" r="3"/><circle cx="17" cy="16.2" r="3"/>',
+    book: '<path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/>',
+    disc: '<circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="2.6"/>',
+    user: '<circle cx="12" cy="8" r="4.4"/><path d="M4.5 20.5a7.5 7.5 0 0 1 15 0"/>',
+    moon: '<path d="M20.6 13.2A8.6 8.6 0 1 1 10.8 3.4a7 7 0 0 0 9.8 9.8z"/>',
+    mic: '<rect x="9" y="2.5" width="6" height="11" rx="3"/><path d="M5.5 11.5a6.5 6.5 0 0 0 13 0"/><path d="M12 18v3.5"/>',
+    bookmark: '<path d="M17 3.5a2 2 0 0 1 2 2V20a1 1 0 0 1-1.5.87L12.9 18.2a2 2 0 0 0-1.8 0L6.5 20.87A1 1 0 0 1 5 20V5.5a2 2 0 0 1 2-2z"/>',
+    share: '<circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><path d="m8.6 13.5 6.8 4"/><path d="m15.4 6.5-6.8 4"/>',
+    download: '<path d="M12 15V3.5"/><path d="M20.5 15v3.5a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2V15"/><path d="m7 10.5 5 5 5-5"/>',
+    sparkles: '<path d="M11 3.5l1.7 4.8a2 2 0 0 0 1.3 1.3L18.8 11l-4.8 1.7a2 2 0 0 0-1.3 1.3L11 18.8l-1.7-4.8a2 2 0 0 0-1.3-1.3L3.2 11l4.8-1.4a2 2 0 0 0 1.3-1.3z"/><path d="M18.5 3v3"/><path d="M20 4.5h-3"/>',
+    back30: '<path d="M3.5 12a8.5 8.5 0 1 0 2.6-6.1L3.5 8.5"/><path d="M3.5 3.5v5h5"/><text x="12.4" y="15.4" text-anchor="middle" font-size="7" font-weight="700" fill="currentColor" stroke="none">30</text>',
+    fwd30: '<path d="M20.5 12a8.5 8.5 0 1 1-2.6-6.1l2.6 2.6"/><path d="M20.5 3.5v5h-5"/><text x="11.6" y="15.4" text-anchor="middle" font-size="7" font-weight="700" fill="currentColor" stroke="none">30</text>',
+    volume: '<path d="M11 4.7a.7.7 0 0 0-1.2-.5L6.4 7.6A1.4 1.4 0 0 1 5.4 8H3a1 1 0 0 0-1 1v6a1 1 0 0 0 1 1h2.4a1.4 1.4 0 0 1 1 .4l3.4 3.4a.7.7 0 0 0 1.2-.5z"/><path d="M15.5 9.5a3.8 3.8 0 0 1 0 5"/><path d="M18.4 7a7.4 7.4 0 0 1 0 10"/>',
+    sliders: '<path d="M4 7h9"/><path d="M17.5 7H20"/><circle cx="15" cy="7" r="2.3"/><path d="M4 17h3.5"/><path d="M12 17h8"/><circle cx="9.5" cy="17" r="2.3"/>',
+  };
+  const SVGNS = 'http://www.w3.org/2000/svg';
+  function icon(name, size = 22) {
+    const svg = document.createElementNS(SVGNS, 'svg');
+    svg.setAttribute('viewBox', '0 0 24 24');
+    svg.setAttribute('width', String(size));
+    svg.setAttribute('height', String(size));
+    // Inline size too: hub.css gives every svg 20px, which would flatten
+    // the transport hierarchy (34px play vs 23px shuffle) without this.
+    svg.style.width = `${size}px`;
+    svg.style.height = `${size}px`;
+    svg.setAttribute('fill', 'none');
+    svg.setAttribute('stroke', 'currentColor');
+    svg.setAttribute('stroke-width', '2');
+    svg.setAttribute('stroke-linecap', 'round');
+    svg.setAttribute('stroke-linejoin', 'round');
+    svg.setAttribute('aria-hidden', 'true');
+    svg.setAttribute('focusable', 'false');
+    svg.setAttribute('class', 'audio-icon');
+    svg.dataset.icon = name;
+    svg.innerHTML = ICON_PATHS[name] || ICON_PATHS.music;
+    return svg;
+  }
+  const iconLabel = (name, label, size = 17) =>
+    [icon(name, size), h('span', { class: 'audio-icon-text' }, label)];
+  function setIcon(button, name, size) {
+    if (!button) return;
+    button.replaceChildren(icon(name, size));
+    button.dataset.icon = name;
+  }
+  // A drag that ends in a swipe/long-press must not also fire the click
+  // underneath it (mini-bar open, row play).
+  let suppressClickUntil = 0;
+  const suppressClick = () => { suppressClickUntil = Date.now() + 400; };
+  const clickSuppressed = () => Date.now() < suppressClickUntil;
+  // Scrollable/interactive zones swallow their own touches: a chip-row,
+  // seek, controls or sheet drag can never bubble into a track change.
+  function shieldTouch(el) {
+    if (!el) return el;
+    for (const type of ['touchstart', 'touchmove', 'touchend', 'touchcancel']) {
+      el.addEventListener(type, (e) => e.stopPropagation(), { passive: true });
+    }
+    return el;
+  }
+
   let bar; let np; let sheetWrap; let els = {}; let npEls = {};
   function mountBar() {
     if (bar) return bar;
     els = {
       progressLine: h('div', { class: 'audio-mini-progress' }, h('span')),
       cover: h('img', { class: 'audio-cover', alt: '' }),
-      coverEmpty: h('span', { class: 'audio-cover audio-cover-empty' }, '♪'),
+      coverEmpty: h('span', { class: 'audio-cover audio-cover-empty' }, icon('music', 24)),
       title: h('div', { class: 'audio-title' }, h('span', { class: 'audio-marquee' }, 'Nothing playing')),
       sub: h('div', { class: 'audio-sub' }, ''),
-      play: btn('▶', 'Play or pause (space)', (e) => { e.stopPropagation(); toggle(); }, 'audio-mini-play'),
-      next: btn('⏭', 'Next (n)', (e) => { e.stopPropagation(); step(1); }),
-      queue: btn('☰', 'Queue', (e) => { e.stopPropagation(); openSheet('queue'); }),
-      close: btn('✕', 'Stop and close player', (e) => { e.stopPropagation(); stop(); }),
+      play: btn(icon('play', 22), 'Play (space)', (e) => { e.stopPropagation(); toggle(); }, 'audio-mini-play'),
+      next: btn(icon('next', 24), 'Next (n)', (e) => { e.stopPropagation(); step(1); }),
+      queue: btn(icon('queue', 22), 'Queue', (e) => { e.stopPropagation(); openSheet('queue'); }),
+      close: btn(icon('close', 20), 'Stop and close player', (e) => { e.stopPropagation(); stop(); }),
     };
     bar = h('section', {
       class: 'audio-bar', 'aria-label': 'Audio player — tap to open Now Playing', hidden: true,
-      onclick: () => openFull(true),
+      onclick: () => { if (!clickSuppressed()) openFull(true); },
     },
     els.progressLine,
     h('div', { class: 'audio-main' },
       els.cover, els.coverEmpty,
       h('div', { class: 'audio-meta' }, els.title, els.sub),
-      h('div', { class: 'audio-controls' }, els.play, els.next, els.queue, els.close)));
+      shieldTouch(h('div', { class: 'audio-controls' }, els.play, els.next, els.queue, els.close))));
     document.body.append(bar);
     document.body.classList.add('has-audio-bar');
     addSwipe(bar, {
@@ -456,101 +585,268 @@
     });
     return bar;
   }
-  // Touch swipe: horizontal = next/prev, vertical = open/minimise.
+  // Touch swipe on an intended zone only (mini bar; Now Playing body for
+  // minimise). A touch that starts on a button, input, chip row, seek bar,
+  // controls, lyrics or a sheet is excluded at touchstart and stopped from
+  // bubbling, so it can never become a track change. Direction comes from
+  // the pure swipeDirection model (dominant axis), and a fired swipe
+  // suppresses the click that follows it.
   function addSwipe(el, handlers) {
     let start = null;
     el.addEventListener('touchstart', (e) => {
+      if (e.target.closest && e.target.closest(SWIPE_EXCLUDED)) {
+        start = null;
+        e.stopPropagation();
+        return;
+      }
       const t = e.changedTouches[0];
       start = { x: t.clientX, y: t.clientY };
     }, { passive: true });
     el.addEventListener('touchend', (e) => {
       if (!start) return;
       const t = e.changedTouches[0];
-      const dx = t.clientX - start.x; const dy = t.clientY - start.y;
+      const dir = swipeDirection(t.clientX - start.x, t.clientY - start.y);
       start = null;
-      if (Math.abs(dx) > 56 && Math.abs(dx) > Math.abs(dy) * 1.4) {
-        if (dx < 0 && handlers.left) handlers.left();
-        else if (dx > 0 && handlers.right) handlers.right();
-      } else if (Math.abs(dy) > 64 && Math.abs(dy) > Math.abs(dx) * 1.4) {
-        if (dy < 0 && handlers.up) handlers.up();
-        else if (dy > 0 && handlers.down) handlers.down();
+      if (dir && handlers[dir]) {
+        suppressClick();
+        handlers[dir]();
       }
     }, { passive: true });
+    el.addEventListener('touchcancel', () => { start = null; }, { passive: true });
   }
 
   // --- Full-screen Now Playing ---------------------------------------------
   function mountFull() {
     if (np) return np;
-    const actionChip = (label, title, onclick, cls = '') => h('button', {
-      class: `audio-chip ${cls}`, type: 'button', title, onclick,
-    }, label);
+    const actionChip = (iconName, label, title, onclick, cls = '') => h('button', {
+      class: `audio-chip ${cls}`, type: 'button', title, 'aria-label': title, onclick,
+    }, iconLabel(iconName, label, 16));
     npEls = {
       backdrop: h('img', { class: 'audio-cover np-backdrop', alt: '', 'aria-hidden': 'true' }),
-      cover: h('img', { class: 'audio-cover np-cover', alt: '' }),
-      coverEmpty: h('div', { class: 'audio-cover np-cover audio-cover-empty' }, '♪'),
+      cover: h('img', { class: 'audio-cover np-cover', alt: '', draggable: 'false' }),
+      coverEmpty: h('div', { class: 'audio-cover np-cover audio-cover-empty' }, icon('music', 72)),
+      coverPeek: h('div', { class: 'np-cover-peek', 'aria-hidden': 'true', hidden: true },
+        h('img', { class: 'audio-cover np-cover-peek-img', alt: '', draggable: 'false' }),
+        h('span', { class: 'np-cover-peek-empty' }, icon('music', 56))),
       kind: h('div', { class: 'np-kind' }, 'Now playing'),
       title: h('div', { class: 'np-title' }, ''),
       sub: h('div', { class: 'np-sub' }, ''),
-      like: btn('♡', 'Like', () => toggleLike(current()), 'np-like'),
+      like: btn(icon('heart', 27), 'Like', () => toggleLike(current()), 'np-like'),
       seek: h('input', { class: 'np-seek', type: 'range', min: '0', max: '1000', value: '0', 'aria-label': 'Seek' }),
       buffered: h('div', { class: 'np-buffered' }, h('span')),
       elapsed: h('span', { class: 'audio-time' }, '0:00'),
       remaining: h('span', { class: 'audio-time' }, '-0:00'),
-      shuffle: btn('⇄', 'Shuffle', () => setShuffle(!player.shuffle)),
-      prev: btn('⏮', 'Previous', () => step(-1), 'np-step'),
-      back30: btn('−30', 'Back 30 seconds', () => seekBy(-30)),
-      play: btn('▶', 'Play or pause (space)', () => toggle(), 'np-play'),
-      fwd30: btn('+30', 'Forward 30 seconds', () => seekBy(30)),
-      next: btn('⏭', 'Next (n)', () => step(1), 'np-step'),
-      repeat: btn('↻', 'Repeat: off', () => cycleRepeat()),
-      bookmark: btn('⚑', 'Bookmark this position', () => addBookmark()),
-      lyricsBtn: actionChip('Lyrics', 'Lyrics', () => {
+      shuffle: btn(icon('shuffle', 23), 'Shuffle', () => setShuffle(!player.shuffle), 'np-toggle'),
+      prev: btn(icon('prev', 31), 'Previous', () => step(-1), 'np-step'),
+      back30: btn(icon('back30', 27), 'Back 30 seconds', () => seekBy(-30)),
+      play: btn(icon('play', 34), 'Play (space)', () => toggle(), 'np-play'),
+      fwd30: btn(icon('fwd30', 27), 'Forward 30 seconds', () => seekBy(30)),
+      next: btn(icon('next', 31), 'Next (n)', () => step(1), 'np-step'),
+      repeat: btn(icon('repeat', 23), 'Repeat: off', () => cycleRepeat(), 'np-toggle'),
+      bookmark: btn(icon('bookmark', 23), 'Bookmark this position', () => addBookmark()),
+      lyricsBtn: actionChip('mic', 'Lyrics', 'Lyrics', () => {
         npEls.lyrics.hidden = !npEls.lyrics.hidden;
         npEls.lyricsBtn.classList.toggle('on', !npEls.lyrics.hidden);
       }),
       lyrics: h('div', { class: 'np-lyrics', hidden: true }),
     };
-    npEls.chips = h('div', { class: 'np-actions' },
-      actionChip('♥ Like', 'Like', () => toggleLike(current()), 'np-chip-like'),
-      actionChip('＋ Save', 'Save to playlist', () => current() && openSheet('playlist', { item: current() })),
-      actionChip('Play next', 'Play next', () => current() && queueAction('play-next', current())),
-      actionChip('Add to queue', 'Add to queue', () => current() && queueAction('add-queue', current())),
-      actionChip('Start mix', 'Start mix from this track', () => current() && startMix(current())),
-      actionChip('Artist', 'Go to artist', () => goArtist(current()), 'np-chip-artist'),
-      actionChip('Album', 'Go to album', () => goAlbum(current()), 'np-chip-album'),
-      actionChip('Share', 'Share', () => current() && shareItem(current())),
-      actionChip('Download', 'Download file', () => current() && downloadItem(current())),
-      actionChip('Sleep', 'Sleep timer', () => openSheet('sleep')),
-      npEls.lyricsBtn);
+    npEls.likeChip = actionChip('heart', 'Like', 'Like',
+      () => toggleLike(current()), 'np-chip-like');
+    npEls.chips = shieldTouch(h('div', { class: 'np-actions', 'data-no-swipe': '' },
+      npEls.likeChip,
+      actionChip('plus', 'Save', 'Save to playlist', () => current() && openSheet('playlist', { item: current() })),
+      actionChip('next', 'Play next', 'Play next', () => current() && queueAction('play-next', current())),
+      actionChip('listPlus', 'Add to queue', 'Add to queue', () => current() && queueAction('add-queue', current())),
+      actionChip('sparkles', 'Start mix', 'Start mix from this track', () => current() && startMix(current())),
+      actionChip('user', 'Artist', 'Go to artist', () => goArtist(current()), 'np-chip-artist'),
+      actionChip('disc', 'Album', 'Go to album', () => goAlbum(current()), 'np-chip-album'),
+      actionChip('share', 'Share', 'Share', () => current() && shareItem(current())),
+      actionChip('download', 'Download', 'Download file', () => current() && downloadItem(current())),
+      actionChip('moon', 'Sleep', 'Sleep timer', () => openSheet('sleep')),
+      npEls.lyricsBtn));
     npEls.seek.addEventListener('input', () => {
       const a = player.audio;
       if (Number.isFinite(a.duration) && a.duration > 0) a.currentTime = (npEls.seek.value / 1000) * a.duration;
       paintProgress();
     });
-    const head = h('div', { class: 'np-head' },
-      btn('⌄', 'Minimise', () => openFull(false), 'np-min'),
+    const head = shieldTouch(h('div', { class: 'np-head' },
+      btn(icon('chevronDown', 27), 'Minimise', () => openFull(false), 'np-min'),
       npEls.kind,
-      btn('⋯', 'More actions', () => current() && openSheet('menu', { item: current(), context: { hasQueue: true } })));
+      btn(icon('more', 25), 'More actions', () => current() && openSheet('menu', { item: current(), context: { hasQueue: true } }))));
     np = h('section', { class: 'np', 'aria-label': 'Now playing', hidden: true },
       npEls.backdrop,
       h('div', { class: 'np-inner' },
         head,
-        h('div', { class: 'np-cover-wrap' }, npEls.cover, npEls.coverEmpty),
+        npEls.coverWrap = h('div', {
+          class: 'np-cover-wrap', 'data-swipe-zone': 'cover',
+          'aria-label': 'Cover — swipe sideways for next or previous track, down to minimise',
+        }, npEls.coverPeek, npEls.cover, npEls.coverEmpty),
         h('div', { class: 'np-meta' },
           h('div', { class: 'np-meta-text' }, npEls.title, npEls.sub), npEls.like),
         npEls.chips,
-        npEls.lyrics,
+        shieldTouch(npEls.lyrics),
         h('div', { class: 'np-progress' },
-          h('div', { class: 'np-seek-wrap' }, npEls.buffered, npEls.seek),
+          shieldTouch(h('div', { class: 'np-seek-wrap', 'data-no-swipe': '' },
+            npEls.buffered, npEls.seek)),
           h('div', { class: 'np-times' }, npEls.elapsed, npEls.remaining)),
-        h('div', { class: 'np-controls' },
-          npEls.shuffle, npEls.back30, npEls.prev, npEls.play, npEls.next, npEls.fwd30, npEls.repeat, npEls.bookmark),
-        h('div', { class: 'np-foot' },
-          h('button', { class: 'audio-chip', type: 'button', onclick: () => openSheet('queue') }, '☰ Queue'),
-          h('button', { class: 'audio-chip', type: 'button', onclick: () => openSheet('overflow') }, 'Volume · Speed · Sleep'))));
+        shieldTouch(h('div', { class: 'np-controls', 'data-no-swipe': '' },
+          npEls.shuffle, npEls.back30, npEls.prev, npEls.play, npEls.next,
+          npEls.fwd30, npEls.repeat, npEls.bookmark)),
+        shieldTouch(h('div', { class: 'np-foot', 'data-no-swipe': '' },
+          h('button', {
+            class: 'audio-chip', type: 'button', 'aria-label': 'Queue',
+            onclick: () => openSheet('queue'),
+          }, iconLabel('queue', 'Queue', 16)),
+          h('button', {
+            class: 'audio-chip', type: 'button', 'aria-label': 'Volume, speed and sleep',
+            onclick: () => openSheet('overflow'),
+          }, iconLabel('sliders', 'Volume · Speed · Sleep', 16))))));
     document.body.append(np);
-    addSwipe(np, { down: () => openFull(false), left: () => step(1), right: () => step(-1) });
+    // Track change by swipe lives on the cover only (drag-follow below).
+    // The rest of Now Playing keeps swipe-down-to-minimise and nothing
+    // horizontal, so chips/seek/menus can never change the track.
+    attachCoverDrag(npEls.coverWrap);
+    addSwipe(np, { down: () => openFull(false) });
     return np;
+  }
+  // Cover drag-follow: the cover follows the finger sideways, the next or
+  // previous cover peeks in from the edge it will come from, a short drag
+  // snaps back, and a clear downward drag minimises. Axis is locked by
+  // dominant direction (dragAxis), so horizontal and minimise never fight.
+  // This is the ONLY horizontal track-change zone in Now Playing.
+  function attachCoverDrag(wrap) {
+    let drag = null;
+    const coverEl = () => (npEls.cover.hidden ? npEls.coverEmpty : npEls.cover);
+    const adjacent = (dir) => {
+      // dir -1 = dragging left (next), +1 = dragging right (previous).
+      // Previous past 5 s restarts the track from the button, so the cover
+      // does not preview a previous cover it would not actually show.
+      const idx = dir < 0
+        ? nextIndex(player.queue, player.index, {
+          repeat: player.repeat, shuffle: player.shuffle, order: player.order, manual: true,
+        })
+        : (player.audio.currentTime > 5 ? -1
+          : prevIndex(player.queue, player.index,
+            { shuffle: player.shuffle, order: player.order }));
+      return idx >= 0 ? player.queue[idx] : null;
+    };
+    const paintPeek = (item, dir, dx, width) => {
+      const peek = npEls.coverPeek;
+      if (!item) { peek.hidden = true; return; }
+      const img = peek.querySelector('.np-cover-peek-img');
+      const empty = peek.querySelector('.np-cover-peek-empty');
+      if (item.cover) { img.src = item.cover; img.hidden = false; empty.hidden = true; }
+      else { img.hidden = true; empty.hidden = false; }
+      peek.hidden = false;
+      const pull = Math.min(Math.abs(dx), 96) * 0.35;
+      const offset = -dir * (width + 28 - pull) + dx;
+      peek.style.transform = `translateX(${offset}px) scale(0.96)`;
+      peek.style.opacity = String(Math.min(1, Math.abs(dx) / 90));
+    };
+    const reset = (animate) => {
+      for (const el of [npEls.cover, npEls.coverEmpty, npEls.coverPeek]) {
+        el.classList.toggle('np-cover-settle', !!animate);
+        el.style.transform = '';
+        el.style.opacity = '';
+      }
+      if (animate) {
+        setTimeout(() => {
+          npEls.coverPeek.hidden = true;
+          for (const el of [npEls.cover, npEls.coverEmpty, npEls.coverPeek]) {
+            el.classList.remove('np-cover-settle');
+          }
+        }, 260);
+      } else {
+        npEls.coverPeek.hidden = true;
+      }
+    };
+    const begin = (x, y) => {
+      drag = { x, y, axis: null, dx: 0, dy: 0, item: null, dir: 0 };
+      for (const el of [npEls.cover, npEls.coverEmpty, npEls.coverPeek]) {
+        el.classList.remove('np-cover-settle');
+      }
+    };
+    const move = (x, y) => {
+      if (!drag) return false;
+      drag.dx = x - drag.x; drag.dy = y - drag.y;
+      if (!drag.axis) drag.axis = dragAxis(drag.dx, drag.dy);
+      if (!drag.axis) return false;
+      const el = coverEl();
+      const width = el.offsetWidth || 300;
+      if (drag.axis === 'x') {
+        drag.dir = drag.dx < 0 ? -1 : 1;
+        drag.item = adjacent(drag.dir);
+        const shown = drag.item ? drag.dx : drag.dx * 0.35; // resistance at the ends
+        const scale = 1 - Math.min(Math.abs(shown) / width, 1) * 0.04;
+        el.style.transform = `translateX(${shown}px) scale(${scale})`;
+        paintPeek(drag.item, drag.dir, shown, width);
+        return true;
+      }
+      if (drag.dy > 0) {
+        el.style.transform = `translateY(${drag.dy * 0.55}px) scale(${1 - Math.min(drag.dy / 900, 0.06)})`;
+        return true;
+      }
+      return false; // upward: leave it to page scroll
+    };
+    const end = () => {
+      if (!drag) return;
+      const { dx, dy, item } = drag;
+      const width = coverEl().offsetWidth || 300;
+      drag = null;
+      const outcome = coverDragOutcome(dx, dy, width);
+      if ((outcome === 'next' || outcome === 'prev') && item) {
+        suppressClick();
+        reset(false);
+        step(outcome === 'next' ? 1 : -1);
+        // The new cover settles in from the side it was previewed on.
+        const el = coverEl();
+        el.style.transform = `translateX(${outcome === 'next' ? 44 : -44}px)`;
+        requestAnimationFrame(() => {
+          el.classList.add('np-cover-settle');
+          el.style.transform = '';
+          setTimeout(() => el.classList.remove('np-cover-settle'), 260);
+        });
+      } else if (outcome === 'minimise') {
+        suppressClick();
+        reset(false);
+        openFull(false);
+      } else {
+        reset(true); // short drag: snap back
+      }
+    };
+    const cancel = () => { if (drag) { drag = null; reset(true); } };
+    wrap.addEventListener('touchstart', (e) => {
+      e.stopPropagation();
+      const t = e.changedTouches[0];
+      begin(t.clientX, t.clientY);
+    }, { passive: true });
+    wrap.addEventListener('touchmove', (e) => {
+      e.stopPropagation();
+      const t = e.changedTouches[0];
+      if (move(t.clientX, t.clientY)) e.preventDefault();
+    }, { passive: false });
+    wrap.addEventListener('touchend', (e) => {
+      e.stopPropagation();
+      end();
+    }, { passive: true });
+    wrap.addEventListener('touchcancel', (e) => {
+      e.stopPropagation();
+      cancel();
+    }, { passive: true });
+    // Mouse drag on desktop follows the same rules.
+    wrap.addEventListener('pointerdown', (e) => {
+      if (e.pointerType !== 'mouse' || e.button !== 0) return;
+      e.preventDefault();
+      wrap.setPointerCapture(e.pointerId);
+      begin(e.clientX, e.clientY);
+    });
+    wrap.addEventListener('pointermove', (e) => {
+      if (e.pointerType === 'mouse' && drag) move(e.clientX, e.clientY);
+    });
+    wrap.addEventListener('pointerup', (e) => {
+      if (e.pointerType === 'mouse' && drag) end();
+    });
+    wrap.addEventListener('pointercancel', cancel);
   }
   function openFull(open) {
     mountBar();
@@ -564,9 +860,12 @@
   let sheetState = {};
   function mountSheet() {
     if (sheetWrap) return sheetWrap;
-    sheetWrap = h('div', { class: 'audio-sheet-wrap', hidden: true },
+    sheetWrap = shieldTouch(h('div', { class: 'audio-sheet-wrap', hidden: true },
       h('div', { class: 'audio-sheet-backdrop', onclick: () => closeSheet() }),
-      h('div', { class: 'audio-sheet', role: 'dialog', 'aria-modal': 'true' }));
+      h('div', {
+        class: 'audio-sheet', role: 'dialog', 'aria-modal': 'true',
+        onclick: (e) => e.stopPropagation(),
+      })));
     document.body.append(sheetWrap);
     return sheetWrap;
   }
@@ -574,9 +873,12 @@
     mountBar();
     player.sheet = kind;
     sheetState = state;
+    // Paint the full, opaque sheet BEFORE unhiding it, so the first frame
+    // shown is the finished sheet — no empty/translucent frame with the
+    // cover flashing through as it pops up (3.2.1 hand-test fault).
+    paintSheet();
     sheetWrap.hidden = false;
     document.body.classList.add('audio-sheet-open');
-    paintSheet();
   }
   function closeSheet() {
     player.sheet = null;
@@ -587,7 +889,7 @@
   const sheetHead = (title, sub) => h('div', { class: 'audio-sheet-head' },
     h('div', null, h('div', { class: 'audio-sheet-title' }, title),
       sub ? h('div', { class: 'audio-sub' }, sub) : null),
-    btn('✕', 'Close', () => closeSheet()));
+    btn(icon('close', 21), 'Close', () => closeSheet()));
   function paintSheet() {
     if (!player.sheet || !sheetWrap) return;
     const box = sheetBox();
@@ -599,32 +901,37 @@
   }
 
   const MENU_LABELS = {
-    play: '▶ Play', 'play-next': '⏭ Play next', 'add-queue': '＋ Add to queue',
-    'save-playlist': '＋ Save to playlist', like: '♥ Like', 'start-mix': '◉ Start mix',
-    share: '↗ Share', download: '↓ Download', 'go-artist': '♪ Go to artist',
-    'go-album': '▦ Go to album', 'go-book': '▦ Go to book',
-    'remove-playlist': '− Remove from this playlist', bookmark: '⚑ Bookmark position',
-    sleep: '☾ Sleep timer', 'dismiss-queue': '✕ Dismiss queue',
+    play: ['play', 'Play'], 'play-next': ['next', 'Play next'],
+    'add-queue': ['listPlus', 'Add to queue'],
+    'save-playlist': ['plus', 'Save to playlist'], like: ['heart', 'Like'],
+    'start-mix': ['sparkles', 'Start mix'], share: ['share', 'Share'],
+    download: ['download', 'Download'], 'go-artist': ['user', 'Go to artist'],
+    'go-album': ['disc', 'Go to album'], 'go-book': ['book', 'Go to book'],
+    'remove-playlist': ['minus', 'Remove from this playlist'],
+    bookmark: ['bookmark', 'Bookmark position'], sleep: ['moon', 'Sleep timer'],
+    'dismiss-queue': ['close', 'Dismiss queue'],
   };
   function menuSheet(item, context) {
     if (!item) return [sheetHead('Nothing selected')];
     const liked = !!(data && data.state[item.id] && data.state[item.id].liked);
     const rows = menuActionsFor(item, context).map((action) => {
-      const label = action === 'like' ? (liked ? '♥ Liked — tap to unlike' : '♡ Like')
+      const [iconName, label] = action === 'like'
+        ? [liked ? 'heartFill' : 'heart', liked ? 'Liked — tap to unlike' : 'Like']
         : MENU_LABELS[action];
       return h('button', {
         class: 'audio-sheet-row', type: 'button',
         onclick: () => runMenuAction(action, item, context),
-      }, label);
+      }, iconLabel(iconName, label, 20));
     });
     return [
       h('div', { class: 'audio-sheet-track' },
         item.cover ? h('img', { class: 'audio-cover audio-row-cover', src: item.cover, alt: '' })
-          : h('span', { class: 'audio-cover audio-row-cover audio-cover-empty' }, '♪'),
+          : h('span', { class: 'audio-cover audio-row-cover audio-cover-empty' },
+            icon(item.kind === 'book' ? 'book' : 'music', 22)),
         h('div', { class: 'audio-meta' },
           h('div', { class: 'audio-title' }, item.title),
           h('div', { class: 'audio-sub' }, item.sub || '')),
-        btn('✕', 'Close', () => closeSheet())),
+        btn(icon('close', 21), 'Close', () => closeSheet())),
       h('div', { class: 'audio-sheet-list' }, rows),
     ];
   }
@@ -661,7 +968,9 @@
           if (d) { toast(inside ? `Removed from ${p.name}` : `Saved to ${p.name}`); paintSheet(); }
           else toast('Could not update playlist');
         },
-      }, h('span', null, inside ? '✓ ' : '', p.name),
+      }, h('span', { class: 'audio-sheet-row-label' },
+        inside ? icon('check', 18) : h('span', { class: 'audio-icon-spacer' }),
+        h('span', null, p.name)),
       h('span', { class: 'audio-sub' }, `${p.trackIds.length} songs`));
     });
     const nameInput = h('input', {
@@ -732,16 +1041,18 @@
     },
     h('button', {
       class: 'audio-drag', type: 'button', title: 'Drag to reorder', 'aria-label': 'Drag to reorder',
-    }, '⠿'),
+    }, icon('grip', 20)),
     q.cover ? h('img', { class: 'audio-cover audio-row-cover', src: q.cover, alt: '', loading: 'lazy' })
-      : h('span', { class: 'audio-cover audio-row-cover audio-cover-empty' }, '♪'),
+      : h('span', { class: 'audio-cover audio-row-cover audio-cover-empty' },
+        icon(q.kind === 'book' ? 'book' : 'music', 22)),
     h('button', {
-      class: 'audio-row-main', type: 'button', onclick: () => { playAt(i); paintSheet(); },
+      class: 'audio-row-main', type: 'button',
+      onclick: () => { if (!clickSuppressed()) { playAt(i); paintSheet(); } },
     }, h('span', { class: 'audio-row-title' }, q.title),
     h('span', { class: 'audio-sub' }, q.sub || '')),
     isCurrent ? eqBars() : null,
     q.duration ? h('span', { class: 'audio-sub' }, fmtTime(q.duration)) : null,
-    btn('✕', 'Remove from queue', () => removeQueueAt(i)));
+    btn(icon('close', 19), 'Remove from queue', () => removeQueueAt(i)));
     attachQueueDrag(row, i);
     attachRowSwipeRemove(row, i);
     return row;
@@ -762,6 +1073,7 @@
     const handle = row.querySelector('.audio-drag');
     handle.addEventListener('pointerdown', (e) => {
       e.preventDefault();
+      e.stopPropagation();
       const list = row.parentElement;
       const rows = [...list.children];
       const height = row.offsetHeight || 56;
@@ -791,15 +1103,32 @@
       document.addEventListener('pointerup', up);
     });
   }
+  // Queue swipe-remove: a clear leftward, horizontally dominant drag on the
+  // row body only — never from the drag handle or the remove button, never
+  // on a vertical scroll, and it suppresses the row click that follows.
   function attachRowSwipeRemove(row, i) {
-    let startX = null;
-    row.addEventListener('touchstart', (e) => { startX = e.changedTouches[0].clientX; }, { passive: true });
-    row.addEventListener('touchend', (e) => {
-      if (startX === null) return;
-      const dx = e.changedTouches[0].clientX - startX;
-      startX = null;
-      if (dx < -72) removeQueueAt(i);
+    let start = null;
+    row.addEventListener('touchstart', (e) => {
+      e.stopPropagation();
+      if (e.target.closest && e.target.closest('.audio-drag, .audio-btn')) {
+        start = null;
+        return;
+      }
+      const t = e.changedTouches[0];
+      start = { x: t.clientX, y: t.clientY };
     }, { passive: true });
+    row.addEventListener('touchend', (e) => {
+      e.stopPropagation();
+      if (!start) return;
+      const t = e.changedTouches[0];
+      const dx = t.clientX - start.x; const dy = t.clientY - start.y;
+      start = null;
+      if (dx < -72 && Math.abs(dx) > Math.abs(dy) * 1.4) {
+        suppressClick();
+        removeQueueAt(i);
+      }
+    }, { passive: true });
+    row.addEventListener('touchcancel', () => { start = null; }, { passive: true });
   }
   function sleepSheet() {
     const remaining = player.sleepAt ? Math.max(0, Math.round((player.sleepAt - Date.now()) / 60000)) : 0;
@@ -844,14 +1173,16 @@
     });
     return [sheetHead('Player settings'),
       h('div', { class: 'audio-sheet-list' },
-        h('label', { class: 'audio-setting' }, 'Volume', volume),
-        h('label', { class: 'audio-setting' }, 'Speed', speed),
+        h('label', { class: 'audio-setting' },
+          h('span', { class: 'audio-sheet-row-label' }, iconLabel('volume', 'Volume', 19)), volume),
+        h('label', { class: 'audio-setting' },
+          h('span', { class: 'audio-sheet-row-label' }, iconLabel('sliders', 'Speed', 19)), speed),
         h('button', {
           class: 'audio-sheet-row', type: 'button', onclick: () => openSheet('sleep'),
-        }, '☾ Sleep timer'),
+        }, iconLabel('moon', 'Sleep timer', 20)),
         h('button', {
           class: 'audio-sheet-row', type: 'button', onclick: () => openSheet('queue'),
-        }, '☰ Queue'))];
+        }, iconLabel('queue', 'Queue', 20)))];
   }
 
   // --- Actions ---------------------------------------------------------------
@@ -924,7 +1255,9 @@
     els.sub.textContent = item.sub || '';
     if (item.cover) { els.cover.src = item.cover; els.cover.hidden = false; els.coverEmpty.hidden = true; }
     else { els.cover.hidden = true; els.coverEmpty.hidden = false; }
-    els.play.textContent = player.audio.paused ? '▶' : '⏸';
+    setIcon(els.play, player.audio.paused ? 'play' : 'pause', 22);
+    els.play.title = player.audio.paused ? 'Play (space)' : 'Pause (space)';
+    els.play.setAttribute('aria-label', els.play.title);
     // Marquee only when the title actually overflows the mini bar.
     requestAnimationFrame(() => {
       const overflow = marquee.scrollWidth > els.title.clientWidth + 4;
@@ -947,25 +1280,36 @@
       npEls.backdrop.src = item.cover; npEls.backdrop.hidden = false;
     } else {
       npEls.cover.hidden = true; npEls.coverEmpty.hidden = false; npEls.backdrop.hidden = true;
+      npEls.coverEmpty.replaceChildren(icon(isBook ? 'book' : 'music', 72));
     }
-    npEls.play.textContent = player.audio.paused ? '▶' : '⏸';
+    setIcon(npEls.play, player.audio.paused ? 'play' : 'pause', 34);
+    npEls.play.title = player.audio.paused ? 'Play (space)' : 'Pause (space)';
+    npEls.play.setAttribute('aria-label', npEls.play.title);
     npEls.shuffle.classList.toggle('on', player.shuffle);
+    npEls.shuffle.setAttribute('aria-pressed', String(player.shuffle));
     npEls.shuffle.hidden = isBook;
     npEls.repeat.classList.toggle('on', player.repeat !== 'off');
-    npEls.repeat.textContent = player.repeat === 'one' ? '↻¹' : '↻';
+    setIcon(npEls.repeat, player.repeat === 'one' ? 'repeatOne' : 'repeat', 23);
     npEls.repeat.title = `Repeat: ${player.repeat}`;
+    npEls.repeat.setAttribute('aria-label', npEls.repeat.title);
+    npEls.repeat.setAttribute('aria-pressed', String(player.repeat !== 'off'));
     npEls.repeat.hidden = isBook;
     npEls.back30.hidden = !isBook;
     npEls.fwd30.hidden = !isBook;
     npEls.bookmark.hidden = !isBook;
     const st = data && data.state[item.id];
     const liked = !!(st && st.liked);
-    npEls.like.textContent = liked ? '♥' : '♡';
+    setIcon(npEls.like, liked ? 'heartFill' : 'heart', 27);
     npEls.like.classList.toggle('on', liked);
+    npEls.like.setAttribute('aria-pressed', String(liked));
+    npEls.like.title = liked ? 'Liked — tap to unlike' : 'Like';
+    npEls.like.setAttribute('aria-label', npEls.like.title);
     npEls.like.hidden = isBook;
     const chips = npEls.chips;
-    chips.querySelector('.np-chip-like').textContent = liked ? '♥ Liked' : '♡ Like';
-    chips.querySelector('.np-chip-like').classList.toggle('on', liked);
+    npEls.likeChip.replaceChildren(...iconLabel(
+      liked ? 'heartFill' : 'heart', liked ? 'Liked' : 'Like', 16));
+    npEls.likeChip.classList.toggle('on', liked);
+    npEls.likeChip.setAttribute('aria-pressed', String(liked));
     chips.querySelector('.np-chip-artist').hidden = isBook || !(item.artists || []).length;
     chips.querySelector('.np-chip-album').hidden = isBook || !item.album;
     chips.hidden = isBook;
@@ -1129,14 +1473,18 @@
       'aria-current': id === currentTab ? 'page' : null,
     }, label)));
   const playButtons = (items) => h('span', { class: 'audio-play-btns' },
-    h('button', { class: 'btn small', type: 'button', disabled: !items.length || null, onclick: () => playQueue(items) }, '▶ Play all'),
+    h('button', {
+      class: 'btn small', type: 'button', disabled: !items.length || null,
+      onclick: () => playQueue(items),
+    }, iconLabel('play', 'Play all', 15)),
     h('button', {
       class: 'btn small ghost', type: 'button', disabled: !items.length || null,
       onclick: () => playQueue(items, Math.floor(Math.random() * items.length), { shuffle: true }),
-    }, '⇄ Shuffle'));
-  const coverImg = (src, cls) => (src
+    }, iconLabel('shuffle', 'Shuffle', 15)));
+  const coverImg = (src, cls, kind = 'music') => (src
     ? h('img', { class: cls, src, alt: '', loading: 'lazy', onerror: (e) => e.currentTarget.remove() })
-    : h('span', { class: `${cls} audio-cover-empty` }, '♪'));
+    : h('span', { class: `${cls} audio-cover-empty` },
+      icon(kind === 'book' ? 'book' : 'music', cls.includes('big') ? 56 : 24)));
 
   function trackRow(t, list, context = {}) {
     const st = (data.state || {})[t.id] || {};
@@ -1149,6 +1497,7 @@
     h('button', {
       class: 'audio-row-main', type: 'button',
       onclick: () => {
+        if (clickSuppressed()) return;
         if (isCurrent) { openFull(true); return; }
         playQueue(list.map(trackItem), list.indexOf(t));
       },
@@ -1158,13 +1507,15 @@
       h('span'), h('span'), h('span'), h('span')),
     t.duration ? h('span', { class: 'audio-sub' }, fmtTime(t.duration)) : null,
     h('button', {
-      class: `audio-btn ${st.liked ? 'on' : ''}`, type: 'button', title: 'Like', 'aria-label': 'Like',
+      class: `audio-btn ${st.liked ? 'on' : ''}`, type: 'button', title: 'Like',
+      'aria-label': 'Like', 'aria-pressed': String(!!st.liked),
       onclick: (e) => postState(t.id, { liked: !st.liked }).then(() => {
         const liked = data.state[t.id] && data.state[t.id].liked;
-        e.currentTarget.textContent = liked ? '♥' : '♡';
+        setIcon(e.currentTarget, liked ? 'heartFill' : 'heart', 21);
         e.currentTarget.classList.toggle('on', !!liked);
+        e.currentTarget.setAttribute('aria-pressed', String(!!liked));
       }),
-    }, st.liked ? '♥' : '♡'),
+    }, icon(st.liked ? 'heartFill' : 'heart', 21)),
     h('button', {
       class: 'audio-btn', type: 'button', title: 'More actions', 'aria-label': 'More actions',
       onclick: () => openSheet('menu', {
@@ -1174,7 +1525,7 @@
           rerender: context.rerender, hasQueue: player.queue.length > 0,
         },
       }),
-    }, '⋯'));
+    }, icon('more', 22)));
     attachLongPress(row, () => openSheet('menu', {
       item,
       context: {
@@ -1188,7 +1539,7 @@
     let timer = 0; let start = null;
     el.addEventListener('pointerdown', (e) => {
       start = { x: e.clientX, y: e.clientY };
-      timer = setTimeout(() => { timer = 0; fn(); }, 520);
+      timer = setTimeout(() => { timer = 0; suppressClick(); fn(); }, 520);
     });
     const cancel = () => { clearTimeout(timer); timer = 0; };
     el.addEventListener('pointermove', (e) => {
@@ -1196,7 +1547,8 @@
     });
     el.addEventListener('pointerup', cancel);
     el.addEventListener('pointercancel', cancel);
-    el.addEventListener('contextmenu', (e) => { e.preventDefault(); fn(); });
+    el.addEventListener('pointerleave', cancel);
+    el.addEventListener('contextmenu', (e) => { e.preventDefault(); suppressClick(); fn(); });
   }
   const card = (href, cover, title, sub) => h('a', { class: 'tile audio-card', href },
     coverImg(cover, 'audio-cover audio-card-cover'),
@@ -1257,14 +1609,14 @@
                 h('button', {
                   class: 'btn', type: 'button',
                   onclick: () => { playQueue([item]); openFull(true); },
-                }, '▶ Play'),
+                }, iconLabel('play', 'Play', 16)),
                 h('button', {
                   class: 'btn ghost', type: 'button', onclick: () => startMix(item),
-                }, '◉ Start mix'),
+                }, iconLabel('sparkles', 'Start mix', 16)),
                 h('button', {
                   class: 'btn ghost', type: 'button',
                   onclick: () => openSheet('menu', { item, context: { hasQueue: player.queue.length > 0 } }),
-                }, '⋯ More')))),
+                }, iconLabel('more', 'More', 16))))),
           similar.length ? h('h2', { class: 'film-row-h' }, 'More like this') : null,
           similar.length ? h('div', { class: 'audio-list' },
             similar.map((s) => trackRow(s, [t, ...similar]))) : null];
@@ -1286,7 +1638,7 @@
           mine.length ? h('button', {
             class: 'btn small ghost', type: 'button',
             onclick: () => startMix(trackItem(mine[0])),
-          }, '◉ Artist mix') : null),
+          }, iconLabel('sparkles', 'Artist mix', 15)) : null),
         h('div', { class: 'media-grid audio-grid' },
           albumsFromTracks(mine).map((a) => card(
             `#/music/album/${encodeURIComponent(a.artist)}/${encodeURIComponent(a.name)}${libQ}`,
@@ -1321,7 +1673,7 @@
                 const r = await playlistApi({ action: 'create', name });
                 if (r) rerender();
               },
-            }, '＋ New playlist')),
+            }, iconLabel('plus', 'New playlist', 15))),
           h('div', { class: 'media-grid audio-grid' },
             (d.playlists || []).map((p) => card(`#/music/playlist/${encodeURIComponent(p.id)}`,
               (d.tracks.find((t) => t.id === p.trackIds[0]) || {}).cover, p.name, `${p.trackIds.length} songs`)))];
@@ -1374,7 +1726,9 @@
             class: 'tile audio-card audio-mix-card', type: 'button',
             onclick: () => { const seed = trackById(m.seedId); if (seed) startMix(trackItem(seed)); },
           }, coverImg(m.cover, 'audio-cover audio-card-cover'),
-          h('span', { class: 'cap' }, h('span', { class: 'film-cap-title' }, `◉ ${m.label}`),
+          h('span', { class: 'cap' },
+            h('span', { class: 'film-cap-title audio-icon-line' },
+              icon('sparkles', 15), h('span', null, m.label)),
             h('span', { class: 'film-cap-sub' }, 'Tap to play'))))) : null,
         row('Recently played', played),
         row('Liked', liked),
@@ -1391,7 +1745,7 @@
   function bookCard(b) {
     const prog = bookProgress(b, data.state || {});
     return h('a', { class: 'tile audio-card', href: `#/books/book/${encodeURIComponent(b.id)}` },
-      coverImg(b.cover, 'audio-cover audio-card-cover audio-book-cover'),
+      coverImg(b.cover, 'audio-cover audio-card-cover audio-book-cover', 'book'),
       h('span', { class: 'cap' }, h('span', { class: 'film-cap-title' }, b.title),
         h('span', { class: 'film-cap-sub' },
           `${b.author} · ${b.parts.length} part${b.parts.length === 1 ? '' : 's'}${prog.finished ? ' · Finished' : ''}`)),
@@ -1416,7 +1770,7 @@
         const items = book.parts.map((p) => partItem(book, p));
         const resumeAt = prog.resumePart ? book.parts.indexOf(prog.resumePart) : 0;
         return [...head,
-          h('div', { class: 'audio-book-head' }, coverImg(book.cover, 'audio-cover audio-book-big'),
+          h('div', { class: 'audio-book-head' }, coverImg(book.cover, 'audio-cover audio-book-big', 'book'),
             h('div', null, h('h2', null, book.title),
               h('p', { class: 'lead' }, [book.author, book.narrator && `read by ${book.narrator}`,
                 book.series && book.kind !== 'stories' && `Series: ${book.series}`, book.year]
@@ -1427,7 +1781,8 @@
               h('button', {
                 class: 'btn', type: 'button',
                 onclick: () => { playQueue(items, resumeAt); openFull(true); },
-              }, prog.resumePart ? `▶ Continue: ${prog.resumePart.title}` : '▶ Play'),
+              }, iconLabel('play',
+                prog.resumePart ? `Continue: ${prog.resumePart.title}` : 'Play', 16)),
               ' ', playButtons(items))),
           h('h3', null, 'Chapters'),
           h('div', { class: 'audio-list' }, book.parts.map((p, i) => {
@@ -1438,7 +1793,7 @@
             },
             h('button', {
               class: 'audio-row-main', type: 'button',
-              onclick: () => playQueue(items, i),
+              onclick: () => { if (!clickSuppressed()) playQueue(items, i); },
             }, h('span', { class: 'audio-row-title' }, `${i + 1}. ${p.title}`),
             h('span', { class: 'audio-sub' },
               st.finished ? 'Finished' : st.position ? `Resume at ${fmtTime(st.position)}` : '')),
@@ -1454,7 +1809,8 @@
                 };
                 player.audio.addEventListener('loadedmetadata', seek);
               },
-            }, `⚑ ${fmtTime(bm.at)}${bm.label ? ` ${bm.label}` : ''}`)),
+            }, iconLabel('bookmark',
+              `${fmtTime(bm.at)}${bm.label ? ` ${bm.label}` : ''}`, 14))),
             h('button', {
               class: 'btn small ghost', type: 'button',
               onclick: () => postState(p.id, { finished: !st.finished }).then(rerender),
@@ -1464,7 +1820,7 @@
               onclick: () => openSheet('menu', {
                 item: items[i], context: { hasQueue: player.queue.length > 0 },
               }),
-            }, '⋯'));
+            }, icon('more', 22)));
           }))];
       }
       if (tab === 'search') {
