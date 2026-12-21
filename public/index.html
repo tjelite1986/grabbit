@@ -5380,9 +5380,25 @@
       reflectPrivacy();
 
       if ('serviceWorker' in navigator) {
+        // 3.2.4: same update discipline as the Hub - never let an old
+        // shell persist silently. updateViaCache bypasses the HTTP cache
+        // for sw.js; explicit update() on load/focus/visibility return.
+        const hadController = !!navigator.serviceWorker.controller;
+        navigator.serviceWorker.addEventListener('controllerchange', () => {
+          if (hadController) toast('Grabbit was updated - reload to use the new version', 'good');
+        });
         navigator.serviceWorker
-          .register('/sw.js')
-          .then((reg) => { swReg = reg; return initPushToggle(); })
+          .register('/sw.js', { updateViaCache: 'none' })
+          .then((reg) => {
+            swReg = reg;
+            const ask = () => reg.update().catch(() => {});
+            ask();
+            window.addEventListener('focus', ask);
+            document.addEventListener('visibilitychange', () => {
+              if (document.visibilityState === 'visible') ask();
+            });
+            return initPushToggle();
+          })
           .catch(() => {});
       }
     </script>

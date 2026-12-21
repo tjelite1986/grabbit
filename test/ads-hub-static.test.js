@@ -39,7 +39,7 @@ test('SHELL: ads.js and ads.css load after the shared files and before hub.js', 
 
 test('SHELL: the service worker caches the module and the server revalidates it', () => {
   const sw = read('public/sw.js');
-  assert.match(sw, /const CACHE = 'grabbit-v48';/);
+  assert.match(sw, /const CACHE = 'grabbit-v49';/);
   assert.match(sw, /'\/hub\/ads\/ads\.js'/);
   assert.match(sw, /'\/hub\/ads\/ads\.css'/);
   // The worker still leaves the API and the login alone.
@@ -136,12 +136,12 @@ test('STORE/SEARCH: only the six grabbit.ads.* keys, through one store; no histo
   assert.match(map, /call\('creators\/lookup', \{ method: 'POST', body: \{ name \} \}\)/);
 });
 
-test('BANNER: role=status, checked on boot and visibilitychange, null build disables it', () => {
+test('BANNER: role=status, checked on boot and visibilitychange, version fallback (3.2.4)', () => {
   assert.match(hubJs, /h\('div', \{ class: 'build-banner', role: 'status', 'aria-live': 'polite' \},/);
   assert.match(hubJs, /h\('span', null, 'Grabbit was updated\.'\)/);
-  assert.match(hubJs, /if \(!PAGE_BUILD \|\| !srv \|\| srv === PAGE_BUILD\) return;/);
+  assert.match(hubJs, /if \(!buildChanged && !versionChanged\) return;/);
   assert.match(hubJs, /document\.addEventListener\('visibilitychange', \(\) => \{/);
-  assert.match(hubJs, /if \(state\.config\) checkBuild\(state\.config\.build\);/);
+  assert.match(hubJs, /if \(state\.config\) checkBuild\(state\.config\.build, state\.config\.version\);/);
   // Idle needs the module's empty store (H75).
   assert.match(hubJs, /if \(adsNative && !adsNative\.idle\(\)\) return false;/);
   assert.match(adsJs, /const idle = \(\) => !open\.player && open\.sheets === 0 && SH\.count\(\) === 0 && storeEmpty\(\);/);

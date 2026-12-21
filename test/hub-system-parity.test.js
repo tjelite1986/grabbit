@@ -149,7 +149,7 @@ test('hub.js wires every parity tab to the existing endpoints', () => {
   assert.match(hubJs, /jsonPost\('\/api\/push\/subscribe'/);
   assert.match(hubJs, /jsonPost\('\/api\/push\/unsubscribe'/);
   assert.match(hubJs, /jsonPost\('\/api\/push\/test', \{\}\)/);
-  assert.match(hubJs, /navigator\.serviceWorker\.register\('\/sw\.js'\)/);
+  assert.match(hubJs, /navigator\.serviceWorker\.register\('\/sw\.js', \{ updateViaCache: 'none' \}\)/);
   // Retry: list, add, cancel, retry now, sweep.
   assert.match(hubJs, /api\('\/api\/retry'\)/);
   assert.match(hubJs, /\/api\/retry\/add\?channel=/);
@@ -166,7 +166,7 @@ test('push payloads and the service worker land in the Hub', () => {
   assert.doesNotMatch(swJs, /\/classic\/\?tab=queue/);
   assert.match(swJs, /function hubUrl\(url\)/);
   assert.match(swJs, /win\.navigate\(url\)/, 'a click navigates the open window, not just focuses it');
-  assert.match(swJs, /const CACHE = 'grabbit-v48';/);
+  assert.match(swJs, /const CACHE = 'grabbit-v49';/);
 });
 
 function freePort() {

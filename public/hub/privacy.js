@@ -1,6 +1,7 @@
 'use strict';
 // Grabbit 3.1.9: Privacy mode + screenshot studio + Live Show mode.
 // 3.2.3: capture keeps each distinct cover (includeQueryParams, below).
+// 3.2.4: cacheBust too, so repeated captures never reuse a cached picture.
 // 3.2.2: screenshot-icon restore (no panel force-close, clamped/reset
 // position, System card API, z-index above the audio player).
 //
@@ -628,7 +629,7 @@
     const canvas = await tool.toCanvas(node, {
       width: plan.width, height: plan.height,
       canvasWidth: plan.canvasWidth, canvasHeight: plan.canvasHeight,
-      pixelRatio: 1, backgroundColor: '#0b0a14', cacheBust: false,
+      pixelRatio: 1, backgroundColor: '#0b0a14', cacheBust: true,
       // 3.2.3: html-to-image's image cache key strips the query string
       // unless includeQueryParams is set, and every Grabbit picture is
       // distinct only in its query (/api/thumb?url=...&pt=...,
@@ -639,6 +640,9 @@
       // while the live page stayed varied. The library cache persists
       // across captures, so a first parallel capture can look fine and
       // the next one collapses to the one cached picture.
+      // 3.2.4: cacheBust appends a per-capture timestamp, so the cache
+      // key differs on every capture as well as per picture - repeated
+      // captures cannot collapse onto a picture cached by an earlier one.
       includeQueryParams: true,
       imagePlaceholder: placeholder,
       filter: (n) => !(n.dataset && n.dataset.screenshotHide === '1'),

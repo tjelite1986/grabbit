@@ -151,10 +151,10 @@ test('icons: inline SVG everywhere, no emoji or text glyphs in the player', () =
   assert.match(css, /\.audio-icon\{flex:none;display:block\}/);
 });
 
-test('version 3.2.3 and service-worker cache v48 are pinned together', () => {
-  assert.equal(require('../version.js').VERSION, '3.2.3');
-  assert.equal(JSON.parse(read('package.json')).version, '3.2.3');
-  assert.match(read('README.md'), /version-3\.2\.3/);
-  assert.match(read('public/sw.js'), /const CACHE = 'grabbit-v48';/);
+test('version 3.2.4 and service-worker cache v49 are pinned together', () => {
+  assert.equal(require('../version.js').VERSION, '3.2.4');
+  assert.equal(JSON.parse(read('package.json')).version, '3.2.4');
+  assert.match(read('README.md'), /version-3\.2\.4/);
+  assert.match(read('public/sw.js'), /const CACHE = 'grabbit-v49';/);
   assert.match(read('public/sw.js'), /v46: 3\.2\.1 music player/);
 });

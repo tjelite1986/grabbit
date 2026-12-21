@@ -221,7 +221,7 @@ test('hub.js loads the counters once at boot and on the existing refresh cadence
   assert.match(hubJs, /counters: \(\) => api\('\/api\/hub\/nav-counters'\)/);
   assert.doesNotMatch(hubJs, /nav-counters\?audience=adult/);
   assert.match(hubJs, /load\(\['config', 'summary', 'history', 'media', 'jobs', 'review', 'inbox', 'playlists', 'counters'\]\)/);
-  assert.match(hubJs, /setInterval\(\(\) => load\(\['health', 'summary', 'counters'\]\)/);
+  assert.match(hubJs, /setInterval\(\(\) => \{ load\(\['health', 'summary', 'counters'\]\)/);
   // No polling loop of its own and no fetch per dashboard render: the
   // counters endpoint loads every duplicate group, so it must stay cheap.
   assert.equal((hubJs.match(/nav-counters/g) || []).length, 1);

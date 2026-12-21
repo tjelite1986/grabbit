@@ -37,8 +37,9 @@
 // v46: 3.2.1 music player hand-test fixes (cover drag, sheet, SVG icons).
 // v47: 3.2.2 screenshot-icon restore (System card, clamped FAB, z-index).
 // v48: 3.2.3 capture distinct covers, Now Playing layout, back handling.
+// v49: 3.2.4 SW update reliability (update checks, version fallback).
 // v42: 3.1.7 full-page capture black-top fix (phone drawer spacer).
-const CACHE = 'grabbit-v48';
+const CACHE = 'grabbit-v49';
 const SHELL = [
   '/',
   '/share',
@@ -88,6 +89,13 @@ self.addEventListener('install', (event) => {
       .then((cache) => cache.addAll(SHELL.map((u) => new Request(u, { cache: 'reload' }))))
       .then(() => self.skipWaiting())
   );
+});
+
+// A waiting worker can be told to take over at once (the page sends this
+// when it spots an update); install already skipWaiting()s, this covers a
+// worker that somehow reached waiting anyway.
+self.addEventListener('message', (event) => {
+  if (event.data && event.data.type === 'SKIP_WAITING') self.skipWaiting();
 });
 
 self.addEventListener('activate', (event) => {
@@ -156,8 +164,13 @@ self.addEventListener('fetch', (event) => {
   if (url.pathname.startsWith('/api/') || url.pathname === '/login') return;
 
   // Network-first so the UI is always fresh; fall back to cache offline.
+  // Shell code revalidates against the network (cache: 'no-cache'), never
+  // a stale HTTP-cache copy: an old shell must not silently persist after
+  // an install (3.2.4 - the tablet kept v3.2.2 while 3.2.3 was live).
+  const shellCode = req.mode === 'navigate'
+    || ['script', 'style', 'worker', 'manifest'].includes(req.destination);
   event.respondWith(
-    fetch(req)
+    fetch(req, shellCode ? { cache: 'no-cache' } : undefined)
       .then((res) => {
         // res.redirected guards the shell: an expired session 302s '/' to
         // /login, and caching that followed response would replace the offline

@@ -130,7 +130,7 @@ test('server: /share and deep links serve the Hub shell, Classic stays', () => {
 });
 
 test('service worker shell covers the Hub share route and entry model', () => {
-  assert.match(swJs, /const CACHE = 'grabbit-v48';/);
+  assert.match(swJs, /const CACHE = 'grabbit-v49';/);
   assert.match(swJs, /'\/share',/);
   assert.match(swJs, /'\/hub\/entry\.js',/);
   assert.match(swJs, /'\/classic\/',/);
@@ -146,7 +146,7 @@ test('hub shell links the manifest and registers the service worker', () => {
   assert.ok(at > 0 && at < html.indexOf('<script src="/hub/hub.js">'));
   assert.match(html, /href="\/classic\/"/);
   assert.match(html, /id="privacyOpen"/);
-  assert.match(hubJs, /navigator\.serviceWorker\.register\('\/sw\.js'\)/);
+  assert.match(hubJs, /navigator\.serviceWorker\.register\('\/sw\.js', \{ updateViaCache: 'none' \}\)/);
 });
 
 test('hub.js wires share entry, auto rule with 18+ confirm, and privacy', () => {

@@ -7836,7 +7836,7 @@
           key = d.key || null;
         } catch { configured = false; }
         try {
-          reg = await navigator.serviceWorker.register('/sw.js');
+          reg = await registerServiceWorker();
           subscribed = !!(await reg.pushManager.getSubscription());
         } catch { subscribed = false; }
       }
@@ -8243,6 +8243,17 @@
     const v = m ? m.getAttribute('content') : null;
     return BUILD_RE.test(v || '') ? v : null;
   })();
+  // 3.2.4: the release version is the fallback identity. Images built
+  // without a stamped RELEASE_SHA report build: null, which used to turn
+  // this whole check off - an old shell then persisted silently after an
+  // install (tablet on v3.2.2 while 3.2.3 was live). The version meta is
+  // always stamped (version.js, the one source; the footer reads it too).
+  const VERSION_RE = /^\d+\.\d+\.\d+$/;
+  const PAGE_VERSION = (() => {
+    const m = document.querySelector('meta[name="grabbit-version"]');
+    const v = m ? m.getAttribute('content') : null;
+    return VERSION_RE.test(v || '') ? v : null;
+  })();
   // One automatic reload per new build: if the page still carries the old id
   // afterwards, the banner shows instead of a reload loop.
   const BUILD_RELOAD_KEY = 'grabbit.hub.buildReload';
@@ -8278,9 +8289,13 @@
     }
     placeBuildBanner();
   }
-  function checkBuild(serverBuild) {
-    const srv = BUILD_RE.test(serverBuild || '') ? serverBuild : null;
-    if (!PAGE_BUILD || !srv || srv === PAGE_BUILD) return;
+  function checkBuild(serverBuild, serverVersion) {
+    const srvBuild = BUILD_RE.test(serverBuild || '') ? serverBuild : null;
+    const srvVersion = VERSION_RE.test(serverVersion || '') ? serverVersion : null;
+    const buildChanged = !!(PAGE_BUILD && srvBuild && srvBuild !== PAGE_BUILD);
+    const versionChanged = !!(PAGE_VERSION && srvVersion && srvVersion !== PAGE_VERSION);
+    if (!buildChanged && !versionChanged) return;
+    const srv = srvBuild || srvVersion;
     if (buildIdle()) {
       let done = null;
       try { done = sessionStorage.getItem(BUILD_RELOAD_KEY); } catch { /* storage blocked */ }
@@ -8292,10 +8307,58 @@
     }
     showBuildBanner();
   }
+
+  // --- Service-worker update checks (3.2.4) -------------------------------
+  // Registration alone does not make a browser look for a new worker
+  // promptly on a long-lived tablet tab. Ask explicitly on load, focus,
+  // visibility return and reconnect (throttled), bypassing the HTTP cache
+  // for sw.js itself (updateViaCache: 'none'). A new worker taking over
+  // (controllerchange) or finishing install while this page is controlled
+  // means the shell under the page changed: reload when idle (one guarded
+  // attempt per identity, via checkBuild), else the Reload banner.
+  let swReg = null;
+  let lastUpdateCheck = 0;
+  function checkForUpdate() {
+    const now = Date.now();
+    if (now - lastUpdateCheck < 30000) return;
+    lastUpdateCheck = now;
+    if (swReg) swReg.update().catch(() => { /* offline: next trigger retries */ });
+    api('/api/config').then((d) => checkBuild(d && d.build, d && d.version)).catch(() => {});
+  }
+  function registerServiceWorker() {
+    if (!('serviceWorker' in navigator)) return Promise.resolve(null);
+    const hadController = !!navigator.serviceWorker.controller;
+    navigator.serviceWorker.addEventListener('controllerchange', () => {
+      // First install claiming the page is not an update.
+      if (hadController) { checkForUpdate(); showBuildBanner(); }
+    });
+    return navigator.serviceWorker.register('/sw.js', { updateViaCache: 'none' })
+      .then((reg) => {
+        swReg = reg;
+        if (reg.waiting && hadController) {
+          reg.waiting.postMessage({ type: 'SKIP_WAITING' });
+          showBuildBanner();
+        }
+        reg.addEventListener('updatefound', () => {
+          const worker = reg.installing;
+          if (!worker) return;
+          worker.addEventListener('statechange', () => {
+            if (worker.state === 'installed' && navigator.serviceWorker.controller) {
+              showBuildBanner();
+            }
+          });
+        });
+        reg.update().catch(() => {});
+        return reg;
+      })
+      .catch(() => null /* install is a bonus, never a blocker */);
+  }
   document.addEventListener('visibilitychange', () => {
-    if (document.visibilityState !== 'visible' || !PAGE_BUILD) return;
-    api('/api/config').then((d) => checkBuild(d && d.build)).catch(() => {});
+    if (document.visibilityState === 'visible') checkForUpdate();
   });
+  window.addEventListener('focus', checkForUpdate);
+  window.addEventListener('pageshow', checkForUpdate);
+  window.addEventListener('online', checkForUpdate);
 
   async function boot() {
     buildNav();
@@ -8303,9 +8366,7 @@
     // PWA: the Hub shell registers the service worker itself (installable
     // from the start page, share route in the shell cache). Push reuses
     // the same registration.
-    if ('serviceWorker' in navigator) {
-      navigator.serviceWorker.register('/sw.js').catch(() => { /* install is a bonus, never a blocker */ });
-    }
+    registerServiceWorker();
     render();
     await load(['config', 'summary', 'history', 'media', 'jobs', 'review', 'inbox', 'playlists', 'counters']);
     const apps = (state.summary && state.summary.apps) || [];
@@ -8318,13 +8379,13 @@
     syncViewer();
     // Share/paste/tab entries act once destinations are known.
     handleEntry().catch(() => { /* the prefilled form stays for the owner */ });
-    if (state.config) checkBuild(state.config.build);
+    if (state.config) checkBuild(state.config.build, state.config.version);
     connectStream();
     // The health probe touches every mount; it can take a moment.
     await load(['health']);
     settle();
     // Refresh the numbers; repaint only pages without inputs of their own.
-    setInterval(() => load(['health', 'summary', 'counters']).then(() => { updateNav(); if (route().live) render(false); }), 60000);
+    setInterval(() => { load(['health', 'summary', 'counters']).then(() => { updateNav(); if (route().live) render(false); }); checkForUpdate(); }, 60000);
   }
   boot();
 })();
