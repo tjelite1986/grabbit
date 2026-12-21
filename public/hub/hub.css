@@ -817,8 +817,8 @@ body.screenshotting *, body.screenshotting { animation: none !important; transit
 .adflix-tabs { flex-wrap: wrap; }
 .film-cap-title, .film-cap-sub { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .film-cap-sub { font-size: 11px; opacity: .85; }
-.film-tile .film-dur { position: absolute; right: 6px; bottom: 34px; background: rgba(0,0,0,.65); color: #fff; }
-.film-tile .adflix-fav { position: absolute; left: 6px; bottom: 34px; background: #b45309; color: #fff; }
+.film-tile .film-dur { position: absolute; right: 6px; bottom: 50px; background: rgba(0,0,0,.65); color: #fff; }
+.film-tile .adflix-fav { position: absolute; left: 6px; bottom: 50px; background: #b45309; color: #fff; }
 .film-tile .adflix-seen { position: absolute; left: 6px; top: 34px; background: rgba(0,0,0,.65); color: #fff; }
 .adflix-play-btns { display: inline-flex; gap: 6px; vertical-align: middle; }
 .adflix-watch { display: grid; grid-template-columns: minmax(0, 1fr) 340px; gap: 18px; align-items: start; }
