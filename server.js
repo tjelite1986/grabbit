@@ -7390,6 +7390,7 @@ app.get('/api/hub/audio', (req, res) => {
     id: musicItemId(t), trackId: t.id, lib: t.lib, title: t.title || t.filename,
     artists: t.artists || [], album: t.album || null, year: t.year || null,
     genres: t.genres || [], duration: t.duration || null, addedAt: t.time || null,
+    lyrics: typeof t.lyrics === "string" && t.lyrics.trim() ? t.lyrics.slice(0, 20000) : null,
     cover: `/api/music/cover?id=${encodeURIComponent(t.id)}`,
     src: `/api/hub/audio/file?id=${encodeURIComponent(musicItemId(t))}`,
   }));
@@ -7450,12 +7451,17 @@ app.post('/api/hub/audio/state', (req, res) => {
   res.json({ ok: true, id, state: row });
 });
 
-// POST /api/hub/audio/playlists { action: create|rename|add|remove|delete,
+// POST /api/hub/audio/playlists { action: create|rename|add|remove|delete, trackIds? (create),
 // id?, name?, trackId? } -> owner playlists of music tracks.
 app.post('/api/hub/audio/playlists', (req, res) => {
   const body = req.body && typeof req.body === 'object' ? req.body : {};
   let result = null;
-  if (body.action === 'create') result = AUDIO_STATE.createPlaylist(body.name);
+  if (body.action === 'create') {
+    const known = audioKnownIds();
+    const trackIds = (Array.isArray(body.trackIds) ? body.trackIds : [])
+      .filter((id) => typeof id === 'string' && known.has(id));
+    result = AUDIO_STATE.createPlaylist(body.name, trackIds);
+  }
   else if (['rename', 'add', 'remove', 'delete'].includes(body.action)) {
     if (body.action === 'add' && !audioKnownIds().has(String(body.trackId || ''))) {
       return res.status(404).json({ ok: false, error: 'That track is not in the library' });

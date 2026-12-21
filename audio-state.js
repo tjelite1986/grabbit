@@ -156,10 +156,10 @@ function createStore(file, { now = () => Date.now() } = {}) {
       save();
       return data.items[id] || sanitiseRow(null);
     },
-    createPlaylist(name) {
+    createPlaylist(name, trackIds = []) {
       load();
       if (data.playlists.length >= MAX_PLAYLISTS) return null;
-      const pl = sanitisePlaylist({ name, trackIds: [], createdAt: now() });
+      const pl = sanitisePlaylist({ name, trackIds, createdAt: now() });
       if (!pl) return null;
       data.playlists.push(pl);
       save();
