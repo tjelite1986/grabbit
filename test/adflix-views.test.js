@@ -194,7 +194,7 @@ test('shell: model loads before hub.js, service worker and revalidate carry it',
   const at = html.indexOf('<script src="/hub/adflix.js"></script>');
   assert.ok(at > 0 && at < html.indexOf('<script src="/hub/hub.js"></script>'));
   const sw = read('public/sw.js');
-  assert.match(sw, /const CACHE = 'grabbit-v40';/);
+  assert.match(sw, /const CACHE = 'grabbit-v41';/);
   assert.match(sw, /'\/hub\/adflix\.js',/);
   assert.match(read('server.js'), /'adflix\.js',/, 'the model file is revalidated like its neighbours');
 });

@@ -130,7 +130,7 @@ test('server: /share and deep links serve the Hub shell, Classic stays', () => {
 });
 
 test('service worker shell covers the Hub share route and entry model', () => {
-  assert.match(swJs, /const CACHE = 'grabbit-v40';/);
+  assert.match(swJs, /const CACHE = 'grabbit-v41';/);
   assert.match(swJs, /'\/share',/);
   assert.match(swJs, /'\/hub\/entry\.js',/);
   assert.match(swJs, /'\/classic\/',/);
@@ -156,13 +156,9 @@ test('hub.js wires share entry, auto rule with 18+ confirm, and privacy', () => 
   assert.match(hubJs, /wants the 18\+ destination - confirm it is 18\+ content/);
   assert.match(hubJs, /ctl\.form\.requestSubmit\(\)/);
   assert.match(hubJs, /navigator\.clipboard\.readText\(\)/);
-  // Privacy: Classic storage key via the model, one body blur class.
-  assert.match(hubJs, /localStorage\.getItem\(ENTRY\.PRIVACY_KEY\)/);
-  assert.match(hubJs, /classList\.toggle\('privacy-blur-media', privacyOn && privacy\.blurMedia\)/);
-  assert.match(hubJs, /data-manual-blur/);
-  assert.match(hubJs, /\/vendor\/html-to-image\.js/);
+  // Privacy studio (3.1.6) lives in privacy.js; hub.js injects helpers.
+  assert.match(hubJs, /GrabbitPrivacy\.init/);
   assert.match(hubCss, /body\.privacy-blur-media img:not\(\[data-no-blur\]\)/);
-  assert.match(hubCss, /\[data-manual-blur\] \{ filter: blur\(8px\) !important;/);
 });
 
 test('hub.js wires the music library on the existing endpoints only', () => {
