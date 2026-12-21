@@ -7211,9 +7211,13 @@ function rememberCandidateImages(candidates) {
     if (expiry <= now) adflixCandidateImages.delete(url);
   }
   for (const c of candidates) {
-    if (c.imageUrl) adflixCandidateImages.set(c.imageUrl, now + 60 * 60000);
+    const urls = typeof c === 'string' ? [c]
+      : [c && c.imageUrl, c && c.backdropUrl, c && c.posterUrl];
+    for (const url of urls) {
+      if (url) adflixCandidateImages.set(url, now + 60 * 60000);
+    }
   }
-  while (adflixCandidateImages.size > 1000) {
+  while (adflixCandidateImages.size > 2000) {
     adflixCandidateImages.delete(adflixCandidateImages.keys().next().value);
   }
 }
@@ -7247,6 +7251,12 @@ function adflixDisplayedFilms() {
     return {
       id: i.id,
       title: (o && o.title) || i.title,
+      // Every title spelling the library/override knows, for exact
+      // owned matching against TPDB filmography rows (3.2.7).
+      titles: [...new Set([i.title, o && o.title,
+        i.id.split('/').pop().replace(/\.[a-z0-9]+$/i, '').replace(/[._]+/g, ' ')].filter(Boolean))],
+      studio: i.studio,
+      date: (o && o.date) || i.date,
       year: (o && o.year) || i.year,
       actors: o && o.actors.length ? o.actors : i.actors,
       override: o ? { providerId: o.providerId, kind: o.kind } : null,
@@ -7302,6 +7312,8 @@ function adflixPerformerSummary(name) {
     detail: detail ? {
       rating: detail.rating, gender: detail.gender, birthday: detail.birthday,
       nationality: detail.nationality, birthplace: detail.birthplace,
+      birthplaceCode: detail.birthplaceCode || null,
+      uuid: detail.uuid || null, numericId: detail.numericId || null, slug: detail.slug || null,
       aliases: detail.aliases, counts: detail.counts,
       fetchedAt: cached.fetchedAt,
       stale: !ADFLIX_PERFORMERS.isFresh(name, o.providerId),
@@ -7346,10 +7358,12 @@ function adflixPerformerPayload(name, warning = null) {
     }));
   const scenes = detail ? filmography(detail.scenes) : [];
   const movies = detail ? filmography(detail.movies) : [];
-  const share = (rows, total) => adflixPerformers.collectionShare(
-    rows.filter((r) => r.ownedFilmId).length, total);
-  const scenesShare = detail ? share(scenes, detail.counts.scenes ?? (scenes.length || null)) : null;
-  const moviesShare = detail ? share(movies, detail.counts.movies ?? (movies.length || null)) : null;
+  const ownedIds = new Set(ownedFilms.map((f) => f.id));
+  const share = (rows, total, proven) => adflixPerformers.collectionShare(
+    Math.max(rows.filter((r) => r.ownedFilmId).length,
+      (proven || []).filter((id) => ownedIds.has(id)).length), total);
+  const scenesShare = detail ? share(scenes, detail.counts.scenes ?? (scenes.length || null), detail.owned?.scenes) : null;
+  const moviesShare = detail ? share(movies, detail.counts.movies ?? (movies.length || null), detail.owned?.movies) : null;
   const allShare = scenesShare && moviesShare
     ? adflixPerformers.collectionShare(
       scenesShare.owned + moviesShare.owned, scenesShare.total + moviesShare.total)
@@ -7390,8 +7404,47 @@ async function adflixRefreshPerformer(name) {
   if (String(detail.providerId) !== String(o.providerId)) {
     throw new tpdb.TpdbError('bad-response', 'TPDB answered with a different performer record');
   }
+  // Owned membership (3.2.7): the first filmography page rarely
+  // contains the owned films, so prove each library film of this
+  // performer against TPDB with a server-side title search per kind
+  // (exact variant match only -- adflix-performers.js documents the
+  // normalisation). Capped; a 429 stops the checks, keeps the detail.
+  const films = adflixDisplayedFilms();
+  const own = films.filter((f) => f.actors.includes(name)).slice(0, 30);
+  const owned = { scenes: [], movies: [] };
+  let warning = null;
+  const proven = (kind, film) => {
+    const key = kind === 'scene' ? 'scenes' : 'movies';
+    if (!owned[key].includes(film.id)) owned[key].push(film.id);
+  };
+  for (const film of own) {
+    if (film.override && film.override.providerId) {
+      proven(film.override.kind === 'movie' ? 'movie' : 'scene', film);
+      continue;
+    }
+    for (const kind of ['scene', 'movie']) {
+      const key = kind === 'scene' ? 'scenes' : 'movies';
+      if (adflixPerformers.matchOwned(detail[key], [film]).some((r) => r.ownedFilmId)) {
+        proven(kind, film);
+        continue;
+      }
+      try {
+        const page = await TPDB_PROVIDER.performerFilmography({
+          providerId: o.providerId, numericId: detail.numericId, kind, page: 1, q: film.title,
+        });
+        if (adflixPerformers.matchOwned(page.rows, [film]).some((r) => r.ownedFilmId)) {
+          proven(kind, film);
+        }
+      } catch (e) {
+        warning = String(e.message || e);
+        if (e instanceof tpdb.TpdbError && e.code === 'rate-limited') break;
+      }
+    }
+    if (warning && /rate limit/i.test(warning)) break;
+  }
+  detail.owned = owned;
   ADFLIX_PERFORMERS.putDetail(name, detail);
-  return adflixPerformerPayload(name);
+  return adflixPerformerPayload(name, warning);
 }
 const adflixTpdbErrorStatus = (e) => (e && e.code === 'not-linked' ? 400
   : e instanceof tpdb.TpdbError && e.code === 'not-configured' ? 503
@@ -7425,6 +7478,7 @@ app.get('/api/hub/adflix', (req, res) => {
       bytes: i.bytes,
       mtime: i.mtime,
       metaSource: o ? 'tpdb' : null,
+      rating: o ? o.rating : null,
       overrideImage: !!(o && o.imageUrl),
       override: o ? {
         provider: o.provider, kind: o.kind, providerId: o.providerId,
@@ -7593,6 +7647,305 @@ app.post('/api/hub/adflix/performer/prefs', (req, res) => {
   res.json({ ok: true, name, prefs, performer: adflixPerformerPayload(name) });
 });
 
+// GET /api/hub/adflix/performer/filmography?name=&kind=scenes|movies
+// &page=&q= -> one TPDB filmography page (3.2.7): distinct scenes vs
+// movies endpoints, server-side title search, true total, exact owned
+// matches. Rows merge into the cached detail (fetchedAt kept) so the
+// performer-image allowlist and collection share stay true.
+app.get('/api/hub/adflix/performer/filmography', async (req, res) => {
+  if (!ADFLIX_LIBRARY) return adflixNotConfigured(res);
+  const name = String(req.query.name || '');
+  const kind = req.query.kind === 'movies' ? 'movie' : 'scene';
+  const key = kind === 'movie' ? 'movies' : 'scenes';
+  // Either a linked library performer (name) or a TPDB performer id
+  // from a video detail card (providerId + numericId).
+  let providerId = String(req.query.providerId || '');
+  let numericId = Number(req.query.numericId) || null;
+  let detail = null;
+  if (name) {
+    if (!adflixNamedPerformers().has(name)) {
+      return res.status(404).json({ ok: false, error: 'That performer is not named in the Adflix library' });
+    }
+    const o = ADFLIX_OVERRIDES.performer(name);
+    if (!o) return res.status(400).json({ ok: false, error: 'That performer is not linked to TPDB yet' });
+    providerId = o.providerId;
+    const cached = ADFLIX_PERFORMERS.detail(name);
+    detail = cached && cached.providerId === o.providerId ? cached.detail : null;
+    if (detail) numericId = detail.numericId;
+  }
+  if (!providerId) return res.status(400).json({ ok: false, error: 'No performer named' });
+  try {
+    const page = await TPDB_PROVIDER.performerFilmography({
+      providerId,
+      numericId,
+      kind,
+      page: Number(req.query.page) || 1,
+      q: String(req.query.q || ''),
+    });
+    const films = adflixDisplayedFilms();
+    const rows = adflixPerformers.matchOwned(page.rows, films).map((row) => {
+      if (!name && row.imageUrl) rememberCandidateImages([row.imageUrl]);
+      return {
+        ...row,
+        imageUrl: undefined,
+        image: row.imageUrl
+          ? (name ? adflixPerformerImageSrc(name, 'filmography', row.imageUrl)
+            : adflixProxyImage(row.imageUrl))
+          : null,
+      };
+    });
+    if (detail) {
+      const merged = [...detail[key]];
+      for (const row of page.rows) {
+        if (!merged.some((r) => r.providerId && row.providerId && r.providerId === row.providerId)) {
+          merged.push(row);
+        }
+      }
+      const owned = {
+        scenes: [...(detail.owned?.scenes || [])],
+        movies: [...(detail.owned?.movies || [])],
+      };
+      for (const row of rows) {
+        if (row.ownedFilmId && !owned[key].includes(row.ownedFilmId)) owned[key].push(row.ownedFilmId);
+      }
+      ADFLIX_PERFORMERS.putDetail(name, {
+        ...detail,
+        [key]: merged.slice(0, adflixPerformers.MAX_FILMOGRAPHY),
+        counts: { ...detail.counts, [key]: page.total ?? detail.counts[key] },
+        owned,
+      }, { keepFetchedAt: true });
+    }
+    res.setHeader('Cache-Control', 'private, no-store');
+    res.json({
+      ok: true, name, kind: key, rows,
+      total: page.total, page: page.page, perPage: page.perPage,
+      hasMore: page.hasMore, searchMode: page.searchMode,
+    });
+  } catch (e) {
+    res.status(adflixTpdbErrorStatus(e)).json({
+      ok: false, code: e.code || 'http', error: String(e.message || e),
+    });
+  }
+});
+
+// --- Adflix video detail (3.2.7) --------------------------------------
+// TPDB-style detail for any video: an owned library film (merged with
+// its confirmed TPDB record when linked) or a TPDB scene/movie the
+// owner may not own. Pictures ride the remembered-image allowlist
+// through the candidate-image route; nothing is hotlinked and a
+// not-owned video gets no download action, only the external TPDB
+// link. Performer cards name the library cast member when the exact
+// name (or a confirmed alias) is in the library, else the TPDB
+// performer page below.
+const adflixVideoCache = new Map(); // kind:id -> { at, detail }
+async function adflixTpdbVideo(kind, providerId) {
+  const cacheKey = `${kind}:${providerId}`;
+  const hit = adflixVideoCache.get(cacheKey);
+  if (hit && Date.now() - hit.at < 60 * 60000) return hit.detail;
+  const detail = await TPDB_PROVIDER.videoDetail(kind, providerId);
+  adflixVideoCache.set(cacheKey, { at: Date.now(), detail });
+  while (adflixVideoCache.size > 200) adflixVideoCache.delete(adflixVideoCache.keys().next().value);
+  return detail;
+}
+const adflixProxyImage = (url) => (url
+  ? `/api/hub/adflix/meta/candidate-image?url=${encodeURIComponent(url)}` : null);
+function adflixVideoPayload(detail, ownedFilm) {
+  const named = adflixNamedPerformers();
+  const aliasToName = new Map();
+  for (const name of named) {
+    const o = ADFLIX_OVERRIDES.performer(name);
+    if (o) {
+      aliasToName.set(o.name.toLowerCase(), name);
+      for (const alias of o.aliases || []) aliasToName.set(alias.toLowerCase(), name);
+    }
+  }
+  const performers = (detail.performers || []).map((perf) => {
+    const libraryName = named.has(perf.name) ? perf.name
+      : aliasToName.get(String(perf.name).toLowerCase())
+        || (perf.creditedAs && named.has(perf.creditedAs) ? perf.creditedAs : null);
+    if (perf.imageUrl) rememberCandidateImages([perf.imageUrl]);
+    const prefs = libraryName ? ADFLIX_PERFORMERS.prefs(libraryName) : null;
+    return {
+      ...perf,
+      imageUrl: undefined,
+      image: libraryName && adflixPerformerImage(libraryName).resolved.tier
+        ? `/api/hub/adflix/performer-image?name=${encodeURIComponent(libraryName)}`
+        : adflixProxyImage(perf.imageUrl),
+      libraryName,
+      userRating: prefs ? prefs.userRating : null,
+      favourite: prefs ? prefs.favourite : false,
+    };
+  });
+  rememberCandidateImages([detail.backdropUrl, detail.posterUrl, detail.imageUrl].filter(Boolean));
+  const state = ownedFilm ? ADFLIX_STATE.get(ownedFilm.id) : null;
+  return {
+    ok: true,
+    video: {
+      ...detail,
+      backdropUrl: undefined,
+      posterUrl: undefined,
+      imageUrl: undefined,
+      backdrop: adflixProxyImage(detail.backdropUrl || detail.imageUrl),
+      poster: adflixProxyImage(detail.posterUrl || detail.imageUrl),
+      performers,
+    },
+    owned: ownedFilm ? {
+      filmId: ownedFilm.id,
+      favourite: !!(state && state.favourite),
+      seen: !!(state && state.seen),
+      position: state ? state.position : null,
+      duration: state ? state.duration : null,
+      userRating: state ? state.userRating : null,
+      plays: state ? state.plays : 0,
+    } : null,
+  };
+}
+function adflixLibraryVideoDetail(film) {
+  const i = ADFLIX_LIBRARY.get(film.id);
+  const o = ADFLIX_OVERRIDES.film(film.id);
+  return {
+    provider: o ? 'tpdb' : 'library',
+    kind: o ? o.kind : 'scene',
+    providerId: o ? o.providerId : null,
+    uuid: null,
+    numericId: o ? o.numericId : null,
+    slug: o ? o.slug : null,
+    type: o && o.kind === 'movie' ? 'Movie' : 'Scene',
+    title: film.title,
+    date: film.date,
+    year: film.year,
+    studio: (o && o.studio) || i.studio,
+    studioParent: null,
+    studioNetwork: null,
+    studioCode: null,
+    plot: (o && o.plot) || i.plot,
+    durationSec: ((o && o.runtime) || i.runtime) ? ((o && o.runtime) || i.runtime) * 60 : null,
+    durationMin: (o && o.runtime) || i.runtime,
+    rating: o ? o.rating : null,
+    genres: o && o.genres.length ? o.genres : i.genres,
+    directors: [],
+    performers: film.actors.map((name) => ({ name, providerId: null })),
+    backdropUrl: null,
+    posterUrl: null,
+    imageUrl: o ? o.imageUrl : null,
+    added: null,
+    sourceUrl: null,
+    tpdbUrl: o ? `https://theporndb.net/${o.kind === 'movie' ? 'movies' : 'scenes'}/${encodeURIComponent(o.slug || o.providerId)}` : null,
+    libraryImage: i.thumb || i.poster
+      ? `/api/hub/adflix/file?id=${encodeURIComponent(i.id)}&v=${i.thumb ? 'thumb' : 'poster'}` : null,
+  };
+}
+// GET /api/hub/adflix/video?filmId= | ?kind=scene|movie&providerId=
+app.get('/api/hub/adflix/video', async (req, res) => {
+  if (!ADFLIX_LIBRARY) return adflixNotConfigured(res);
+  const films = adflixDisplayedFilms();
+  const filmId = String(req.query.filmId || '');
+  try {
+    if (filmId) {
+      const film = films.find((f) => f.id === filmId);
+      if (!film) return res.status(404).json({ ok: false, error: 'That film is not in the Adflix library' });
+      let detail = adflixLibraryVideoDetail(film);
+      let warning = null;
+      if (film.override && TPDB_PROVIDER.isConfigured()) {
+        try {
+          const tpdbDetail = await adflixTpdbVideo(film.override.kind, film.override.providerId);
+          detail = {
+            ...tpdbDetail,
+            // The library title/studio grouping stays the owner's.
+            title: film.title,
+            studio: tpdbDetail.studio || detail.studio,
+            libraryImage: detail.libraryImage,
+          };
+        } catch (e) {
+          warning = String(e.message || e);
+        }
+      }
+      const payload = adflixVideoPayload(detail, film);
+      if (!payload.video.backdrop && detail.libraryImage) payload.video.backdrop = detail.libraryImage;
+      if (!payload.video.poster && detail.libraryImage) payload.video.poster = detail.libraryImage;
+      res.setHeader('Cache-Control', 'private, no-store');
+      return res.json({ ...payload, warning });
+    }
+    const kind = req.query.kind === 'movie' ? 'movie' : 'scene';
+    const providerId = String(req.query.providerId || '');
+    if (!providerId) return res.status(400).json({ ok: false, error: 'No video named' });
+    const detail = await adflixTpdbVideo(kind, providerId);
+    const matched = adflixPerformers.matchOwned(
+      [{ kind, providerId: detail.providerId, title: detail.title, year: detail.year, date: detail.date, studio: detail.studio }],
+      films)[0];
+    const ownedFilm = matched && matched.ownedFilmId
+      ? films.find((f) => f.id === matched.ownedFilmId) : null;
+    res.setHeader('Cache-Control', 'private, no-store');
+    return res.json(adflixVideoPayload(detail, ownedFilm));
+  } catch (e) {
+    return res.status(adflixTpdbErrorStatus(e)).json({
+      ok: false, code: e.code || 'http', error: String(e.message || e),
+    });
+  }
+});
+
+// GET /api/hub/adflix/tpdb-performer?id=<provider id> -> TPDB performer
+// detail for someone not (yet) in the library cast: info, gallery,
+// first filmography pages with owned matches, and the library cast
+// name to link to when an exact name/alias match exists.
+const adflixTpdbPerformerCache = new Map();
+app.get('/api/hub/adflix/tpdb-performer', async (req, res) => {
+  if (!ADFLIX_LIBRARY) return adflixNotConfigured(res);
+  const id = String(req.query.id || '');
+  if (!id) return res.status(400).json({ ok: false, error: 'No performer named' });
+  try {
+    let detail = null;
+    const hit = adflixTpdbPerformerCache.get(id);
+    if (hit && Date.now() - hit.at < 60 * 60000) detail = hit.detail;
+    else {
+      detail = await TPDB_PROVIDER.performerDetail(id);
+      adflixTpdbPerformerCache.set(id, { at: Date.now(), detail });
+      while (adflixTpdbPerformerCache.size > 100) {
+        adflixTpdbPerformerCache.delete(adflixTpdbPerformerCache.keys().next().value);
+      }
+    }
+    const films = adflixDisplayedFilms();
+    const named = adflixNamedPerformers();
+    const libraryName = named.has(detail.name) ? detail.name
+      : (detail.aliases || []).find((a) => named.has(a)) || null;
+    rememberCandidateImages(detail.images);
+    const filmography = (rows) => adflixPerformers.matchOwned(rows || [], films).map((row) => {
+      if (row.imageUrl) rememberCandidateImages([row.imageUrl]);
+      return { ...row, imageUrl: undefined, image: adflixProxyImage(row.imageUrl) };
+    });
+    const scenes = filmography(detail.scenes);
+    const movies = filmography(detail.movies);
+    const share = (rows, total) => adflixPerformers.collectionShare(
+      rows.filter((r) => r.ownedFilmId).length, total);
+    res.setHeader('Cache-Control', 'private, no-store');
+    res.json({
+      ok: true,
+      name: detail.name,
+      providerId: detail.providerId,
+      numericId: detail.numericId,
+      slug: detail.slug,
+      bio: detail.bio,
+      rating: detail.rating,
+      infoRows: adflixPerformers.infoRows(detail),
+      sites: detail.sites,
+      gallery: detail.images.map((url) => ({ key: `tpdb:${url}`, source: 'TPDB', src: adflixProxyImage(url) })),
+      scenes,
+      movies,
+      counts: detail.counts,
+      collection: {
+        scenes: share(scenes, detail.counts.scenes ?? (scenes.length || null)),
+        movies: share(movies, detail.counts.movies ?? (movies.length || null)),
+      },
+      libraryName,
+      tpdbUrl: `https://theporndb.net/performers/${encodeURIComponent(detail.slug || detail.providerId)}`,
+    });
+  } catch (e) {
+    res.status(adflixTpdbErrorStatus(e)).json({
+      ok: false, code: e.code || 'http', error: String(e.message || e),
+    });
+  }
+});
+
 // GET /api/hub/adflix/film-image?id=<film id> -> the confirmed TPDB
 // override's image for a film, through the cache. 404 without one;
 // the tile keeps its library frame/poster.
@@ -7618,6 +7971,10 @@ app.post('/api/hub/adflix/state', (req, res) => {
   const id = typeof body.id === 'string' ? body.id : '';
   if (!ADFLIX_LIBRARY.get(id)) {
     return res.status(404).json({ ok: false, error: 'That film is not in the Adflix library' });
+  }
+  if ('userRating' in body && body.userRating !== null
+    && !(Number.isInteger(Number(body.userRating)) && Number(body.userRating) >= 1 && Number(body.userRating) <= 5)) {
+    return res.status(400).json({ ok: false, error: 'userRating must be 1-5 or null' });
   }
   const row = ADFLIX_STATE.update(id, body);
   res.setHeader('Cache-Control', 'private, no-store');

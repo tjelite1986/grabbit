@@ -32,7 +32,7 @@ const stateFile = require('./state-file');
 
 const VERSION = 1;
 const DETAIL_TTL_MS = 7 * 24 * 60 * 60000; // a week; manual refresh beats it
-const MAX_IMAGES = 40;
+const MAX_IMAGES = 500; // 3.2.7: all reported pictures, sanity cap only
 const MAX_SITES = 60;
 const MAX_FILMOGRAPHY = 500;
 
@@ -118,15 +118,28 @@ function sanitiseFilmography(list, kind) {
     if (seen.has(key)) continue;
     seen.add(key);
     const date = dateOf(row.date || row.release_date);
+    const bg = row.background && typeof row.background === 'object' ? row.background : {};
+    const posters = row.posters && typeof row.posters === 'object' && !Array.isArray(row.posters) ? row.posters : {};
+    const duration = Number(row.durationMin ?? row.duration);
     out.push({
       kind,
       providerId,
+      numericId: Number.isInteger(Number(row.numericId ?? row._id)) && Number(row.numericId ?? row._id) > 0
+        ? Number(row.numericId ?? row._id) : null,
+      slug: clean(row.slug, 200),
       title,
       year: yearOf(row.year) || yearOf(date),
       date,
       studio: clean(row.studio && (row.studio.name || row.studio), 200)
         || clean(row.site && (row.site.name || row.site), 200),
-      imageUrl: httpsUrl(row.imageUrl || row.image || row.poster || row.background),
+      rating: ratingOf(row.rating),
+      durationMin: Number.isFinite(duration) && duration > 0
+        ? Math.round(duration > 600 ? duration / 60 : duration) : null,
+      // Blank-thumb fix (3.2.7): every poster/backdrop spelling TPDB
+      // uses, in backdrop-first order for the wide tile.
+      imageUrl: httpsUrl(row.imageUrl || row.backdropUrl || row.back_image || row.background_back?.full
+        || bg.full || bg.large || bg.medium || row.image || row.poster_image || row.poster
+        || posters.full || posters.large || posters.medium || row.thumb || row.thumbnail),
     });
     if (out.length >= MAX_FILMOGRAPHY) break;
   }
@@ -134,9 +147,10 @@ function sanitiseFilmography(list, kind) {
 }
 
 const INFO_FIELDS = [
-  'gender', 'birthday', 'birthplace', 'nationality', 'ethnicity',
-  'career', 'height', 'weight', 'measurements', 'hair', 'eyes',
-  'tattoos', 'piercings',
+  'gender', 'birthday', 'deathday', 'astrology', 'career', 'birthplace',
+  'birthplaceCode', 'ethnicity', 'nationality', 'cupsize', 'hair', 'eyes',
+  'height', 'weight', 'measurements', 'tattoos', 'piercings',
+  'fakeBoobs', 'sameSexOnly', 'added',
 ];
 
 // One performer detail (tpdb.js output or a stored row) -> the stored
@@ -151,6 +165,10 @@ function sanitiseDetail(detail) {
   const out = {
     provider: 'tpdb',
     providerId,
+    uuid: clean(d.uuid, 100) || (/^[0-9a-f]{8}-[0-9a-f-]{27}$/i.test(providerId) ? providerId : null),
+    numericId: Number.isInteger(Number(d.numericId ?? d._id)) && Number(d.numericId ?? d._id) > 0
+      ? Number(d.numericId ?? d._id) : null,
+    slug: clean(d.slug, 200),
     name,
     bio: cleanText(d.bio || d.description),
     rating: ratingOf(d.rating),
@@ -163,9 +181,19 @@ function sanitiseDetail(detail) {
       scenes: countOf(d.counts && d.counts.scenes),
       movies: countOf(d.counts && d.counts.movies),
     },
+    // Owned membership proven by the server-side title search during
+    // refresh (3.2.7): library film ids per kind, so the collection
+    // share uses true totals even when the owned film is not on the
+    // first filmography page.
+    owned: {
+      scenes: [...new Set((Array.isArray(d.owned?.scenes) ? d.owned.scenes : [])
+        .filter((x) => typeof x === 'string' && x).slice(0, 500))],
+      movies: [...new Set((Array.isArray(d.owned?.movies) ? d.owned.movies : [])
+        .filter((x) => typeof x === 'string' && x).slice(0, 500))],
+    },
   };
   for (const f of INFO_FIELDS) {
-    out[f] = f === 'birthday' ? dateOf(d[f]) : clean(d[f], 300);
+    out[f] = ['birthday', 'deathday', 'added'].includes(f) ? dateOf(d[f]) : clean(d[f], 300);
   }
   const seen = new Set();
   for (const raw of Array.isArray(d.images) ? d.images : []) {
@@ -241,12 +269,14 @@ function createStore(file, {
       const fetched = Date.parse(row.fetchedAt || '');
       return Number.isFinite(fetched) && at - fetched < DETAIL_TTL_MS;
     },
-    putDetail(name, detail) {
+    putDetail(name, detail, { keepFetchedAt = false } = {}) {
       const cleanDetail = sanitiseDetail(detail);
       if (!name || !cleanDetail) return null;
+      const previous = load().details[name];
       const row = {
         providerId: cleanDetail.providerId,
-        fetchedAt: new Date(now()).toISOString(),
+        fetchedAt: keepFetchedAt && previous && previous.fetchedAt
+          ? previous.fetchedAt : new Date(now()).toISOString(),
         detail: cleanDetail,
       };
       load().details[name] = row;
@@ -308,44 +338,90 @@ function resolveImageTier(sources, primaryImage) {
   return { tier: null, source: null };
 }
 
-// Exact-title normalisation for owned matching: case, accents and
-// punctuation folded, whitespace collapsed. Equality after this is
-// the whole rule -- no containment, no edit distance.
+// Exact-title normalisation for owned matching (3.2.7, documented):
+// case, accents and punctuation folded, whitespace collapsed. Title
+// VARIANTS additionally strip only known library decorations, each
+// deterministically: bracketed segments, a leading studio name, a
+// leading/trailing date or year, quality/codec/release tokens
+// (1080p, xxx, web-dl, ...), a trailing part/disc marker is KEPT
+// (part 1 is not part 2), and leading/trailing cast names. Equality
+// of any variant pair is the whole title rule -- no containment, no
+// edit distance, no fuzzy guess. Studio/date corroborate: an exact
+// variant match is refused only when both years are known and differ
+// by more than one year, or differ by one year without an exact
+// folded studio match; an exact date match always corroborates.
 const foldTitle = (v) => String(v || '').toLowerCase().normalize('NFKD')
-  .replace(/[\u0300-\u036f]+/g, '').replace(/[^a-z0-9]+/g, ' ').trim();
+  .replace(/[\u0300-\u036f]+/g, '').replace(/&/g, ' and ')
+  .replace(/[^a-z0-9]+/g, ' ').trim();
+const DECOR_TOKENS = new Set(['xxx', '1080p', '720p', '2160p', '4k', 'uhd', 'hd', 'sd',
+  'web', 'webdl', 'webrip', 'bluray', 'blu', 'ray', 'dvdrip', 'x264', 'x265', 'hevc',
+  'h264', 'h265', 'mp4', 'mkv', 'avi', 'wmv', 'mov', 'remux', 'repack', 'proper',
+  'internal', 'limited', 'uncut', 'unrated']);
+function titleVariants(title, { studio = null, actors = [] } = {}) {
+  const raw = String(title || '');
+  const out = new Set();
+  const add = (v) => { const f = foldTitle(v); if (f) out.add(f); };
+  add(raw);
+  add(raw.replace(/\[[^\]]*\]|\([^)]*\)/g, ' '));
+  for (const base of [...out]) {
+    let t = ` ${base} `;
+    const studioFold = foldTitle(studio);
+    if (studioFold && t.startsWith(` ${studioFold} `)) t = ` ${t.slice(studioFold.length + 2)}`;
+    for (const actor of Array.isArray(actors) ? actors : []) {
+      const a = foldTitle(actor);
+      if (!a) continue;
+      if (t.startsWith(` ${a} `)) t = ` ${t.slice(a.length + 2)}`;
+      if (t.endsWith(` ${a} `)) t = `${t.slice(0, -(a.length + 1))} `;
+    }
+    t = t.replace(/^\s*(?:19|20)\d{2}(?:\s+\d{1,2}\s+\d{1,2})?\s+/, ' ')
+      .replace(/\s+(?:19|20)\d{2}(?:\s+\d{1,2}\s+\d{1,2})?\s*$/, ' ');
+    const words = t.trim().split(/\s+/).filter((w) => w && !DECOR_TOKENS.has(w));
+    add(words.join(' '));
+    if (words[0] === 'the') add(words.slice(1).join(' '));
+  }
+  return [...out];
+}
+function titleMatch(row, film) {
+  const filmTitles = [film.title, ...(Array.isArray(film.titles) ? film.titles : [])].filter(Boolean);
+  const rowVariants = new Set(titleVariants(row.title, { studio: row.studio }));
+  let matched = false;
+  for (const t of filmTitles) {
+    for (const v of titleVariants(t, { studio: film.studio, actors: film.actors })) {
+      if (rowVariants.has(v)) { matched = true; break; }
+    }
+    if (matched) break;
+  }
+  if (!matched) return false;
+  if (row.date && film.date && row.date === film.date) return true;
+  const rowYear = row.year || yearOf(row.date);
+  const filmYear = film.year || yearOf(film.date);
+  if (!rowYear || !filmYear || rowYear === filmYear) return true;
+  if (Math.abs(rowYear - filmYear) === 1
+    && row.studio && film.studio && foldTitle(row.studio) === foldTitle(film.studio)) return true;
+  return false;
+}
 
-// Filmography rows + the owned films (each { id, title, year,
-// override: { providerId, kind } | null }) -> rows annotated with
-// `ownedFilmId` (the library film to jump to) or null.
+// Filmography rows + the owned films (each { id, title, titles, year,
+// date, studio, actors, override: { providerId, kind } | null }) ->
+// rows annotated with `ownedFilmId` (the library film) or null.
 function matchOwned(rows, ownedFilms) {
   const films = (Array.isArray(ownedFilms) ? ownedFilms : [])
     .filter((f) => f && typeof f.id === 'string');
   const byProvider = new Map();
-  const byTitle = new Map();
   for (const f of films) {
     const o = f.override;
     if (o && o.providerId) {
       byProvider.set(`${o.kind || ''}:${o.providerId}`, f);
       if (!byProvider.has(`:${o.providerId}`)) byProvider.set(`:${o.providerId}`, f);
     }
-    const key = foldTitle(f.title);
-    if (key && !byTitle.has(key)) byTitle.set(key, []);
-    if (key) byTitle.get(key).push(f);
   }
   return (Array.isArray(rows) ? rows : []).map((row) => {
     let owned = null;
     if (row.providerId) {
       owned = byProvider.get(`${row.kind || ''}:${row.providerId}`)
         || byProvider.get(`:${row.providerId}`) || null;
-      // A provider id that matched a film confirmed as the other kind
-      // is still the same provider record; kinds only disambiguate
-      // when both sides carry one and they differ AND an exact-kind
-      // row exists -- handled by trying the exact key first.
     }
-    if (!owned) {
-      const candidates = byTitle.get(foldTitle(row.title)) || [];
-      owned = candidates.find((f) => !row.year || !f.year || row.year === f.year) || null;
-    }
+    if (!owned) owned = films.find((f) => titleMatch(row, f)) || null;
     return { ...row, ownedFilmId: owned ? owned.id : null };
   });
 }
@@ -369,25 +445,46 @@ const ageOf = (birthday, at = new Date()) => {
   return age >= 0 && age <= 130 ? age : null;
 };
 
-// The info table rows: only fields with real data, in a stable order.
-// `detail` is a sanitised detail (or an override-shaped subset).
+// Age at a date (birthday -> scene date for "age in scene", or today).
+function ageAt(birthday, at = new Date()) {
+  const date = dateOf(birthday);
+  if (!date) return null;
+  const when = at instanceof Date ? at : new Date(at);
+  if (Number.isNaN(when.getTime())) return null;
+  const [y, m, d] = date.split('-').map(Number);
+  let age = when.getFullYear() - y;
+  if (when.getMonth() + 1 < m || (when.getMonth() + 1 === m && when.getDate() < d)) age -= 1;
+  return age >= 0 && age <= 130 ? age : null;
+}
+
+// The info table rows (3.2.7): every field TPDB reports, in the
+// reference order, only when real data is present. `detail` is a
+// sanitised detail (or an override-shaped subset).
 function infoRows(detail, at = new Date()) {
   const d = detail || {};
-  const age = ageOf(d.birthday, at);
+  const age = ageAt(d.birthday, at);
   const rows = [
+    ['UUID', d.uuid || (/^[0-9a-f-]{36}$/i.test(String(d.providerId || '')) ? d.providerId : null)],
+    ['ID', d.numericId !== null && d.numericId !== undefined ? String(d.numericId) : null],
     ['Gender', d.gender],
     ['Birthday', d.birthday ? (age !== null ? `${d.birthday} (age ${age})` : d.birthday) : null],
-    ['Birthplace', d.birthplace],
-    ['Nationality', d.nationality],
-    ['Ethnicity', d.ethnicity],
+    ['Date of death', d.deathday],
+    ['Astrology', d.astrology],
     ['Career', d.career],
+    ['Birthplace', d.birthplace],
+    ['Ethnicity', d.ethnicity],
+    ['Nationality', d.nationality],
+    ['Cupsize', d.cupsize],
+    ['Hair', d.hair],
+    ['Eye', d.eyes],
     ['Height', d.height],
     ['Weight', d.weight],
     ['Measurements', d.measurements],
-    ['Hair', d.hair],
-    ['Eyes', d.eyes],
     ['Tattoos', d.tattoos],
     ['Piercings', d.piercings],
+    ['Fake boobs', d.fakeBoobs],
+    ['Same-sex only', d.sameSexOnly],
+    ['Added', d.added],
     ['Aliases', Array.isArray(d.aliases) && d.aliases.length ? d.aliases.join(', ') : null],
   ];
   return rows.filter(([, v]) => clean(v, 500)).map(([label, value]) => ({ label, value: clean(value, 500) }));
@@ -409,8 +506,11 @@ module.exports = {
   createStore,
   resolveImageTier,
   foldTitle,
+  titleVariants,
+  titleMatch,
   matchOwned,
   collectionShare,
   ageOf,
+  ageAt,
   infoRows,
 };

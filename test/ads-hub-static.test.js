@@ -39,7 +39,7 @@ test('SHELL: ads.js and ads.css load after the shared files and before hub.js', 
 
 test('SHELL: the service worker caches the module and the server revalidates it', () => {
   const sw = read('public/sw.js');
-  assert.match(sw, /const CACHE = 'grabbit-v51';/);
+  assert.match(sw, /const CACHE = 'grabbit-v52';/);
   assert.match(sw, /'\/hub\/ads\/ads\.js'/);
   assert.match(sw, /'\/hub\/ads\/ads\.css'/);
   // The worker still leaves the API and the login alone.

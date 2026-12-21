@@ -191,6 +191,19 @@
   // The watch page (3.1.3): the film id is one encoded segment; context
   // params (studio/actor/genre/q/seed/from) ride along so Up next and
   // Back keep the list the owner came from.
+  // Video detail (3.2.7): owned films by library id, TPDB rows by
+  // kind + provider id. Play from the detail keeps watchHref.
+  function videoHref(target, context = {}) {
+    const params = new URLSearchParams();
+    for (const k of ['studio', 'actor', 'genre', 'q', 'sort', 'seed', 'from']) {
+      if (context[k]) params.set(k, context[k]);
+    }
+    const base = target && target.filmId
+      ? `#/adflix/film/${encodeURIComponent(target.filmId)}`
+      : `#/adflix/video/${target && target.kind === 'movie' ? 'movie' : 'scene'}/${encodeURIComponent(target ? target.providerId : '')}`;
+    return `${base}${params.toString() ? `?${params}` : ''}`;
+  }
+  const tpdbPerformerHref = (providerId) => `#/adflix/tpdb-performer/${encodeURIComponent(providerId)}`;
   function watchHref(id, context = {}) {
     const params = new URLSearchParams();
     for (const k of ['studio', 'actor', 'genre', 'q', 'sort', 'seed', 'from', 'queue']) {
@@ -281,6 +294,14 @@
     if (head === 'performer' && cleanName(name)) return { view: 'performer', name: cleanName(name) };
     if (head === 'genre' && cleanName(name)) return { view: 'genre', name: cleanName(name) };
     if (head === 'watch' && typeof name === 'string' && name) return { view: 'watch', id: name };
+    if (head === 'film' && typeof name === 'string' && name) return { view: 'video', filmId: name };
+    if (head === 'video' && (name === 'scene' || name === 'movie')
+      && typeof sub[2] === 'string' && sub[2]) {
+      return { view: 'video', kind: name, providerId: sub[2] };
+    }
+    if (head === 'tpdb-performer' && typeof name === 'string' && name) {
+      return { view: 'tpdb-performer', providerId: name };
+    }
     // No sub path is Home (3.1.3); hub.js still routes a bare
     // #/adflix?studio=/open= link to Films/the legacy player so old
     // bookmarks keep working. Unknown sub paths are Home too.
@@ -510,27 +531,110 @@
     };
   }
 
-  // Info table rows from a detail/override summary: real data only.
+  // Info table rows from a detail/override summary (3.2.7): every
+  // reported field in reference order, real data only.
   function infoRows(detail, at = new Date()) {
     const d = detail || {};
     const age = ageOf(d.birthday, at);
     const rows = [
+      ['UUID', d.uuid || (/^[0-9a-f-]{36}$/i.test(String(d.providerId || '')) ? d.providerId : null)],
+      ['ID', d.numericId !== null && d.numericId !== undefined ? String(d.numericId) : null],
       ['Gender', d.gender],
       ['Birthday', d.birthday ? (age !== null ? `${d.birthday} (age ${age})` : d.birthday) : null],
-      ['Birthplace', d.birthplace],
-      ['Nationality', d.nationality],
-      ['Ethnicity', d.ethnicity],
+      ['Date of death', d.deathday],
+      ['Astrology', d.astrology],
       ['Career', d.career],
+      ['Birthplace', d.birthplace],
+      ['Ethnicity', d.ethnicity],
+      ['Nationality', d.nationality],
+      ['Cupsize', d.cupsize],
+      ['Hair', d.hair],
+      ['Eye', d.eyes],
       ['Height', d.height],
       ['Weight', d.weight],
       ['Measurements', d.measurements],
-      ['Hair', d.hair],
-      ['Eyes', d.eyes],
       ['Tattoos', d.tattoos],
       ['Piercings', d.piercings],
+      ['Fake boobs', d.fakeBoobs],
+      ['Same-sex only', d.sameSexOnly],
+      ['Added', d.added],
       ['Aliases', Array.isArray(d.aliases) && d.aliases.length ? d.aliases.join(', ') : null],
     ];
     return rows.filter(([, v]) => cleanName(v)).map(([label, value]) => ({ label, value: cleanName(value) }));
+  }
+
+  // Gallery stepper (3.2.7): one image/step at a time. Pure decisions
+  // hub.js wires to wheel/touch/drag/arrows: a gesture must pass the
+  // threshold, then exactly one step, then a cooldown swallows the
+  // momentum tail so a flick never skips images.
+  const GALLERY_STEP = { wheelThreshold: 24, dragThreshold: 48, cooldownMs: 350 };
+  function galleryStep(state, delta, now = Date.now(), force = false) {
+    const st = state || { index: 0, count: 0, lastAt: 0 };
+    if (!st.count || (!force && now - (st.lastAt || 0) < GALLERY_STEP.cooldownMs)) {
+      return { index: st.index || 0, moved: false, lastAt: st.lastAt || 0 };
+    }
+    const dir = delta > 0 ? 1 : delta < 0 ? -1 : 0;
+    if (!dir) return { index: st.index || 0, moved: false, lastAt: st.lastAt || 0 };
+    const index = Math.max(0, Math.min(st.count - 1, (st.index || 0) + dir));
+    return { index, moved: index !== (st.index || 0), lastAt: index !== (st.index || 0) ? now : (st.lastAt || 0) };
+  }
+  // Wheel: accumulate small deltas until the threshold, one step per
+  // gesture; the accumulator resets on direction change and after a step.
+  function galleryWheel(state, deltaY, deltaX, now = Date.now()) {
+    const st = state || { index: 0, count: 0, lastAt: 0, acc: 0 };
+    const delta = Math.abs(deltaX || 0) > Math.abs(deltaY || 0) ? deltaX : deltaY;
+    if (!delta) return { ...st, moved: false };
+    const acc = (Math.sign(delta) === Math.sign(st.acc || 0) ? (st.acc || 0) : 0) + delta;
+    if (Math.abs(acc) < GALLERY_STEP.wheelThreshold) return { ...st, acc, moved: false };
+    const stepped = galleryStep(st, acc, now);
+    return { ...st, ...stepped, acc: stepped.moved ? 0 : acc };
+  }
+  // Drag/swipe: below the threshold nothing moves (snap back); past
+  // it exactly one step in the swipe direction.
+  function galleryDrag(state, dx, now = Date.now()) {
+    const st = state || { index: 0, count: 0, lastAt: 0 };
+    if (Math.abs(dx || 0) < GALLERY_STEP.dragThreshold) return { ...st, moved: false };
+    const stepped = galleryStep(st, dx < 0 ? 1 : -1, now);
+    return { ...st, ...stepped };
+  }
+
+  // Video detail helpers (3.2.7).
+  const countryFlag = (code) => (/^[A-Za-z]{2}$/.test(String(code || ''))
+    ? String(code).toUpperCase().replace(/./g, (c) => String.fromCodePoint(0x1f1e6 + c.charCodeAt(0) - 65))
+    : null);
+  function durationText(sec) {
+    const n = Math.round(Number(sec));
+    if (!Number.isFinite(n) || n <= 0) return null;
+    const h = Math.floor(n / 3600);
+    const m = Math.floor((n % 3600) / 60);
+    const s = n % 60;
+    return h ? `${h}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`
+      : `${m}:${String(s).padStart(2, '0')}`;
+  }
+  function videoInfoRows(video) {
+    const v = video || {};
+    const rows = [
+      ['UUID', v.uuid],
+      ['ID', v.numericId !== null && v.numericId !== undefined ? String(v.numericId) : null],
+      ['Studio', v.studio],
+      ['Studio code', v.studioCode],
+      ['Director', Array.isArray(v.directors) && v.directors.length ? v.directors.join(', ') : null],
+      ['Date', v.date],
+      ['Duration', durationText(v.durationSec)],
+      ['Added', v.added],
+    ];
+    return rows.filter(([, val]) => cleanName(val)).map(([label, value]) => ({ label, value: cleanName(value) }));
+  }
+  // Merge a fetched filmography page into the loaded rows (dedupe by
+  // provider id, else title+year), keeping order.
+  function mergeFilmography(rows, pageRows) {
+    const out = (Array.isArray(rows) ? rows : []).slice();
+    const keyOf = (r) => (r.providerId ? `id:${r.providerId}` : `t:${foldText(r.title)}:${r.year || ''}`);
+    const seen = new Set(out.map(keyOf));
+    for (const row of Array.isArray(pageRows) ? pageRows : []) {
+      if (!seen.has(keyOf(row))) { seen.add(keyOf(row)); out.push(row); }
+    }
+    return out;
   }
 
   // Performer page tabs. Scenes/Movies exist only with a confirmed
@@ -558,6 +662,8 @@
     upNext, searchAll, makeQueue, queueCurrent, queueStep, queueMove,
     queueRemove, queueAdd, shuffled,
     ageOf, stars, starText, performerCard, performerListView,
+    videoHref, tpdbPerformerHref, GALLERY_STEP, galleryStep, galleryWheel, galleryDrag,
+    countryFlag, durationText, videoInfoRows, mergeFilmography,
     PERFORMER_SORTS, PERFORMER_FILTERS, filmographyView, sitesView,
     infoRows, performerTabs,
   };

@@ -1046,3 +1046,63 @@ html.privacy-live-ph [data-screenshot-hide="1"] video { visibility: visible !imp
 .adflix-performer-portrait .privacy-placeholder,
 .adflix-gallery-item .privacy-placeholder { position: absolute; inset: 0; }
 .adflix-lightbox .privacy-placeholder { width: min(92vw, 520px); aspect-ratio: 3 / 4; max-height: 78vh; border-radius: 12px; }
+
+/* 3.2.7 Adflix fixes: TPDB gallery strip (4 across on tablet,
+   responsive fewer on phone, one-step snap), nowrap tabs/actions,
+   video detail page, filmography placeholders. */
+kbd { white-space: nowrap; flex: none; }
+.adflix-performer-hero { grid-template-columns: minmax(0, 1fr); }
+.adflix-gallery-wrap { position: relative; min-width: 0; }
+.adflix-gallery { scroll-snap-type: x mandatory; scrollbar-width: thin; touch-action: pan-y; overscroll-behavior-x: contain; }
+.adflix-gallery-item { flex: 0 0 calc((100% - 30px) / 4); scroll-snap-align: start; scroll-snap-stop: always; }
+.adflix-gallery-arrow {
+  position: absolute; top: 42%; z-index: 3; width: 38px; height: 38px; border-radius: 50%;
+  border: 1px solid var(--line); background: rgba(10, 8, 24, .72); color: #fff;
+  font-size: 24px; line-height: 1; cursor: pointer; display: grid; place-items: center;
+}
+.adflix-gallery-arrow.prev { left: 6px; }
+.adflix-gallery-arrow.next { right: 6px; }
+.adflix-gallery-pos { display: flex; align-items: center; justify-content: center; gap: 10px; padding: 4px 0 2px; }
+.adflix-gallery-dots { display: inline-flex; gap: 5px; }
+.adflix-gallery-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--line); }
+.adflix-gallery-dot.on { background: var(--accent); }
+.adflix-gallery-counter { color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.adflix-performer-tabs, .adflix-tabs {
+  flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; padding-bottom: 4px;
+}
+.adflix-performer-tabs::-webkit-scrollbar, .adflix-tabs::-webkit-scrollbar { display: none; }
+.adflix-performer-tabs .btn, .adflix-tabs .btn,
+.adflix-performer-actions .btn, .adflix-video-actions .btn { white-space: nowrap; flex: none; }
+.adflix-performer-actions, .adflix-video-actions { flex-wrap: wrap; }
+.adflix-collection-row { display: grid; gap: 4px; }
+.adflix-filmography-initial {
+  font-size: 34px; font-weight: 700; color: #8f86b8; display: grid; place-items: center;
+}
+.adflix-filmography-poster .adflix-filmography-initial { position: absolute; inset: 0; }
+.adflix-filmography-poster img { z-index: 1; }
+.adflix-video-hero { position: relative; border-radius: 16px; overflow: hidden; background: #241f3d; }
+.adflix-video-backdrop { display: block; width: 100%; aspect-ratio: 16 / 7; object-fit: cover; }
+.adflix-video-noimg { display: grid; place-items: center; font-size: 64px; font-weight: 700; color: #8f86b8; }
+.adflix-video-bar {
+  position: absolute; inset: auto 0 0 0; display: flex; gap: 8px 14px; flex-wrap: wrap; align-items: center;
+  padding: 26px 14px 10px; color: #fff; font-weight: 600;
+  background: linear-gradient(transparent, rgba(0, 0, 0, .82));
+}
+.adflix-video-title { margin: 14px 0 4px; font-size: 28px; overflow-wrap: anywhere; }
+.adflix-video-plot { line-height: 1.55; max-width: 860px; overflow-wrap: anywhere; }
+.adflix-video-performers {
+  display: grid; grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); gap: 16px 12px; margin-bottom: 14px;
+}
+.chip.adflix-not-owned-big { font-size: 14px; padding: 7px 14px; align-self: center; }
+@media (max-width: 900px) {
+  .adflix-gallery-item { flex-basis: calc((100% - 30px) / 4); }
+}
+@media (max-width: 699px) {
+  .adflix-gallery-item { flex-basis: calc((100% - 20px) / 3.25); }
+  .adflix-video-backdrop { aspect-ratio: 16 / 9; }
+  .adflix-video-title { font-size: 22px; }
+}
+@media (max-width: 479px) {
+  .adflix-gallery-item { flex-basis: calc((100% - 14px) / 2.35); }
+  .adflix-video-performers { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}

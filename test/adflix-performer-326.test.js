@@ -133,7 +133,8 @@ test('provider detail fetch: envelope shapes, filmography sub-resources, 429 sto
   assert.equal(detail.scenes.length, 1);
   assert.deepEqual(detail.movies, []);
   assert.equal(calls.length, 3);
-  // Detail with filmography spends no extra requests.
+  // Detail with embedded filmography still fetches both first pages
+  // (3.2.7: true totals + distinct scenes/movies endpoints).
   calls.length = 0;
   p = tpdb.createProvider({
     env,
@@ -148,7 +149,7 @@ test('provider detail fetch: envelope shapes, filmography sub-resources, 429 sto
     }),
   });
   await p.performerDetail('perf-syn-1');
-  assert.equal(calls.length, 1);
+  assert.equal(calls.length, 3);
   // A 429 on a sub-resource stops everything (no retry loop).
   calls.length = 0;
   p = tpdb.createProvider({
@@ -328,7 +329,8 @@ test('static UI: portrait cards, gallery/lightbox, tabs, privacy classes, no hot
   assert.match(hub, /Refresh from TPDB/);
   assert.match(hub, /Find on TPDB/);
   assert.match(hub, /'data-kind': 'avatar'/);
-  assert.ok(!/download/i.test(hub.slice(hub.indexOf('filmographyPanel'), hub.indexOf('libraryPanel'))),
+  assert.ok(!/download/i.test(hub.slice(hub.indexOf('function filmographyPanelFor'),
+    hub.indexOf('Adflix performer page'))),
     'filmography offers no download automation');
   assert.match(css, /\.adflix-performer-portrait \{[^}]*aspect-ratio: 3 \/ 4/);
   assert.match(css, /\.adflix-performer-portrait img \{[^}]*object-fit: cover/);
@@ -342,13 +344,13 @@ test('static UI: portrait cards, gallery/lightbox, tabs, privacy classes, no hot
   assert.match(server, /adflix-performer-cache\.json/);
 });
 
-test('version 3.2.6 and service-worker cache v51 are pinned together', () => {
-  assert.equal(require('../version.js').VERSION, '3.2.6');
-  assert.equal(JSON.parse(read('package.json')).version, '3.2.6');
+test('version 3.2.7 and service-worker cache v52 are pinned together', () => {
+  assert.equal(require('../version.js').VERSION, '3.2.7');
+  assert.equal(JSON.parse(read('package.json')).version, '3.2.7');
   const lock = JSON.parse(read('package-lock.json'));
-  assert.equal(lock.version, '3.2.6');
-  assert.equal(lock.packages[''].version, '3.2.6');
-  assert.match(read('public/sw.js'), /const CACHE = 'grabbit-v51';/);
+  assert.equal(lock.version, '3.2.7');
+  assert.equal(lock.packages[''].version, '3.2.7');
+  assert.match(read('public/sw.js'), /const CACHE = 'grabbit-v52';/);
   assert.match(read('public/sw.js'), /v51: 3\.2\.6 Adflix performers/);
 });
 

@@ -38,9 +38,12 @@ function sanitiseRow(row) {
     updatedAt: num(r.updatedAt, Number.MAX_SAFE_INTEGER) || 0,
     watchedAt: num(r.watchedAt, Number.MAX_SAFE_INTEGER),
     plays: Math.min(100000, Math.max(0, Math.floor(Number(r.plays) || 0))),
+    // 3.2.7: the owner's own 1-5 star rating on the video page.
+    userRating: Number.isInteger(Number(r.userRating))
+      && Number(r.userRating) >= 1 && Number(r.userRating) <= 5 ? Number(r.userRating) : null,
   };
 }
-const isEmpty = (r) => !r.favourite && !r.seen && !r.position && !r.watchedAt && !r.plays;
+const isEmpty = (r) => !r.favourite && !r.seen && !r.position && !r.watchedAt && !r.plays && !r.userRating;
 
 function normalise(parsed) {
   const out = { version: VERSION, films: {} };
@@ -98,6 +101,7 @@ function createStore(file, { now = () => Date.now() } = {}) {
       load();
       const row = sanitiseRow(data.films[id]);
       if (typeof p.favourite === 'boolean') row.favourite = p.favourite;
+      if ('userRating' in p) row.userRating = sanitiseRow(p).userRating;
       if (typeof p.seen === 'boolean') row.seen = p.seen;
       if ('duration' in p) row.duration = sanitiseRow(p).duration;
       if ('position' in p) {

@@ -18,16 +18,19 @@
 // treated as optional and untrusted: strings are capped, image URLs
 // must be https, ids are stringified.
 //
-// 3.2.6 adds the performer detail: GET /performers/<id> for a record
-// the owner already confirmed, parsed just as defensively (the detail
-// shape is the least certain part of the API: fields may sit at the
-// top level or in `extra`, pictures under image/posters/gallery,
-// sites under sites/links, filmography as scenes/movies arrays or
-// only counts). When the detail carries no filmography arrays, the
-// /performers/<id>/scenes and /movies sub-resources are tried once
-// each; a 404 there is simply "no filmography", while a 429 or auth
-// failure stops everything. The parsed detail is re-sanitised by
-// adflix-performers.js before it is cached or shown.
+// 3.2.6 added the performer detail; 3.2.7 fixes it against the live
+// shape (OpenAPI PerformerResource/SceneResource): the info bag is
+// `extras` (plural -- reading `extra` left every info field null),
+// external sites are the `extras.links` object, pictures are `image`
+// plus the full `posters` array, and ids are a uuid `id` plus a
+// numeric `_id`. Filmography: scenes come from the dedicated
+// GET /performers/<uuid>/scenes; movies from GET /movies filtered by
+// the numeric performer_id (the /performers/<uuid>/movies route
+// answered with the same scene list live, so it is only a fallback
+// and its rows are type-filtered). Both paginate with meta.total and
+// accept a server-side `q` title search. Video detail is
+// GET /scenes/<id> or /movies/<id>. A 429 or auth failure stops
+// everything; other filmography failures keep the embedded rows.
 //
 // Rate limits are respected by stopping: a 429 is surfaced as
 // `rate-limited` and never retried in a loop. One search is at most
@@ -94,6 +97,36 @@ const namesOf = (list, pick) => {
   return out;
 };
 
+const extrasOf = (row) => {
+  const e = row && (row.extras || row.extra);
+  return e && typeof e === 'object' ? e : {};
+};
+// SceneResource artwork: background/background_back {full,large,...},
+// back_image, image (wide) and posters {...}, poster_image, poster
+// (portrait). Blank thumbs came from reading only image/poster.
+function backdropOf(row) {
+  if (!row || typeof row !== 'object') return null;
+  const bg = row.background && typeof row.background === 'object' ? row.background : {};
+  const bb = row.background_back && typeof row.background_back === 'object' ? row.background_back : {};
+  return httpsUrl(row.backdropUrl || row.back_image || bb.full || bb.large || bg.full || bg.large
+    || bg.medium || row.image || row.backdrop);
+}
+function posterOf(row) {
+  if (!row || typeof row !== 'object') return null;
+  const posters = row.posters && typeof row.posters === 'object' && !Array.isArray(row.posters)
+    ? row.posters : {};
+  return httpsUrl(row.posterUrl || row.poster_image || posters.full || posters.large
+    || posters.medium || row.poster || row.thumb || row.thumbnail);
+}
+// Enum-ish values (FEMALE, TRANSGENDER_FEMALE, CAUCASIAN) read as words.
+const prettyEnum = (v) => {
+  const t = asText(v, 80);
+  if (!t) return null;
+  return /^[A-Z][A-Z_ ]+$/.test(t)
+    ? t.toLowerCase().replace(/_/g, ' ').replace(/^./, (c) => c.toUpperCase()) : t;
+};
+const yesNo = (v) => (v === true ? 'Yes' : v === false ? 'No' : asText(v, 40));
+
 // One scene/movie row -> a picker candidate, or null when it has no
 // usable id or title. `kind` is 'scene' or 'movie'.
 function sceneCandidate(row, kind) {
@@ -107,6 +140,9 @@ function sceneCandidate(row, kind) {
     provider: 'tpdb',
     kind,
     providerId,
+    numericId: Number.isInteger(Number(row._id)) && Number(row._id) > 0 ? Number(row._id) : null,
+    slug: clean(row.slug, 200),
+    type: clean(row.type, 40),
     title,
     year: yearOf(date),
     date,
@@ -116,9 +152,14 @@ function sceneCandidate(row, kind) {
     runtime: Number.isFinite(duration) && duration > 0
       ? Math.round(duration > 600 ? duration / 60 : duration)
       : null,
+    durationSec: Number.isFinite(duration) && duration > 0
+      ? Math.round(duration > 600 ? duration : duration * 60) : null,
+    rating: performers.ratingOf(row.rating ?? row.score),
     genres: namesOf(row.tags, (t) => t && (t.name || t)),
     actors: namesOf(row.performers, (p) => p && (p.name || (p.parent && p.parent.name))),
-    imageUrl: httpsUrl(row.image || row.poster || row.background || row.backdrop),
+    imageUrl: backdropOf(row) || posterOf(row),
+    backdropUrl: backdropOf(row),
+    posterUrl: posterOf(row),
   };
 }
 
@@ -128,7 +169,7 @@ function performerCandidate(row) {
   const providerId = row.id === undefined || row.id === null ? null : String(row.id).slice(0, 100);
   const name = clean(row.name, 200);
   if (!providerId || !name) return null;
-  const extra = row.extra && typeof row.extra === 'object' ? row.extra : {};
+  const extra = extrasOf(row);
   return {
     provider: 'tpdb',
     kind: 'performer',
@@ -141,7 +182,8 @@ function performerCandidate(row) {
     birthplace: clean(row.birthplace || row.birth_place || extra.birthplace || extra.birth_place, 200),
     rating: performers.ratingOf(row.rating ?? row.score ?? extra.rating ?? extra.score),
     bio: cleanText(row.bio || row.description || extra.bio || extra.description),
-    imageUrl: httpsUrl(row.image || row.poster || row.photo),
+    imageUrl: httpsUrl(row.image || row.poster || row.photo)
+      || httpsUrl(Array.isArray(row.posters) && row.posters[0] && row.posters[0].url),
   };
 }
 
@@ -171,12 +213,22 @@ function imageUrlsOf(row, extra) {
       : v && (v.url || v.src || v.image || v.poster || v.full || v.large || v.medium));
     if (url && !out.includes(url)) out.push(url);
   };
+  const pushList = (list) => {
+    const rows = (Array.isArray(list) ? list : []).slice()
+      .sort((a, b) => (Number(a && a.order) || 0) - (Number(b && b.order) || 0));
+    for (const v of rows) push(v);
+  };
   for (const src of [row, extra]) {
     if (!src) continue;
     push(src.image); push(src.poster); push(src.photo); push(src.avatar);
-    for (const k of ['images', 'posters', 'gallery', 'photos', 'pictures']) {
-      for (const v of Array.isArray(src[k]) ? src[k] : []) push(v);
-    }
+    for (const k of ['posters', 'images', 'gallery', 'photos', 'pictures']) pushList(src[k]);
+  }
+  // Site-performer pictures too (3.2.7 "all performer images"),
+  // after the main gallery, deduped by exact URL.
+  for (const sp of Array.isArray(row && row.site_performers) ? row.site_performers : []) {
+    if (!sp || typeof sp !== 'object') continue;
+    push(sp.image); push(sp.poster);
+    pushList(sp.posters); pushList(sp.images);
   }
   return out.slice(0, performers.MAX_IMAGES);
 }
@@ -185,21 +237,28 @@ function filmographyRows(row, extra, kind) {
   const list = (row && row[kind === 'scene' ? 'scenes' : 'movies'])
     || filmography[kind === 'scene' ? 'scenes' : 'movies']
     || (extra && extra[kind === 'scene' ? 'scenes' : 'movies']);
-  // Reuse the scene/movie candidate shaping, then keep the filmography
-  // fields; rows without a title are dropped there.
   const seen = new Set();
   return (Array.isArray(list) ? list : [])
+    // Type guard (3.2.7): a scenes list must not carry Movie rows and
+    // a movies list must not carry Scene rows -- the live identical
+    // tabs came from an unfiltered route answering both.
+    .filter((r) => {
+      const type = clean(r && r.type, 40);
+      if (!type) return true;
+      return kind === 'scene' ? /^scene$/i.test(type) : /^movie$/i.test(type);
+    })
     .map((r) => {
       const c = sceneCandidate(
         r && r.id === undefined && r.providerId !== undefined ? { ...r, id: r.providerId } : r, kind);
       return c ? {
-        kind, providerId: c.providerId, title: c.title, year: c.year,
-        date: c.date, studio: c.studio, imageUrl: c.imageUrl,
+        kind, providerId: c.providerId, numericId: c.numericId, slug: c.slug,
+        title: c.title, year: c.year, date: c.date, studio: c.studio,
+        rating: c.rating, durationMin: c.runtime, imageUrl: c.imageUrl,
       } : (r && clean(r.title || r.name, 300) ? {
         kind, providerId: null, title: clean(r.title || r.name, 300),
         year: yearOf(r.year) || yearOf(dateOf(r.date)), date: dateOf(r.date),
         studio: clean(r.site && r.site.name, 200) || clean(r.studio, 200),
-        imageUrl: httpsUrl(r.image || r.poster),
+        imageUrl: backdropOf(r) || posterOf(r),
       } : null);
     })
     .filter(Boolean)
@@ -211,6 +270,33 @@ function filmographyRows(row, extra, kind) {
       return true;
     })
     .slice(0, performers.MAX_FILMOGRAPHY);
+}
+// External sites: extras.links is an object { label: url|null };
+// older shapes carry sites/links arrays. Both normalise to rows.
+function sitesOf(row, extra) {
+  const out = [];
+  const push = (name, url) => {
+    const u = httpsUrl(url);
+    if (u && !out.some((x) => x.url === u)) out.push({ name: clean(name, 120) || new URL(u).hostname, url: u });
+  };
+  for (const src of [extra, row]) {
+    const links = src && src.links;
+    if (links && typeof links === 'object' && !Array.isArray(links)) {
+      for (const [name, url] of Object.entries(links)) push(name, url);
+    }
+  }
+  const listed = pick(row, extra, ['sites', 'urls', 'socials', 'external_links', 'websites']);
+  for (const item of Array.isArray(listed) ? listed : []) {
+    if (typeof item === 'string') push(null, item);
+    else if (item) push(item.name || item.label || item.site, item.url || item.href || item.link);
+  }
+  const linksArr = (extra && Array.isArray(extra.links) && extra.links)
+    || (row && Array.isArray(row.links) && row.links) || [];
+  for (const item of linksArr) {
+    if (typeof item === 'string') push(null, item);
+    else if (item) push(item.name || item.label, item.url || item.href);
+  }
+  return out;
 }
 const countPick = (row, extra, keys) => {
   const v = pick(row, extra, keys);
@@ -224,7 +310,7 @@ const countPick = (row, extra, keys) => {
 // a field the API did not send stays null, never a guess.
 function performerDetail(row) {
   if (!row || typeof row !== 'object') return null;
-  const extra = row.extra && typeof row.extra === 'object' ? row.extra : {};
+  const extra = extrasOf(row);
   const providerId = row.id === undefined || row.id === null
     ? (row.providerId === undefined || row.providerId === null ? null : String(row.providerId).slice(0, 100))
     : String(row.id).slice(0, 100);
@@ -247,26 +333,36 @@ function performerDetail(row) {
   const movies = filmographyRows(row, extra, 'movie');
   return performers.sanitiseDetail({
     providerId,
+    uuid: clean(row.uuid, 100) || (/^[0-9a-f-]{36}$/i.test(providerId) ? providerId : null),
+    numericId: Number.isInteger(Number(row._id)) && Number(row._id) > 0 ? Number(row._id) : null,
+    slug: clean(row.slug, 200),
     name,
     bio: cleanText(pick(row, extra, ['bio', 'description', 'about', 'biography'])),
     rating: pick(row, extra, ['rating', 'score', 'average_rating']),
     aliases: namesOf(row.aliases || extra.aliases || row.aka || extra.aka,
       (a) => (typeof a === 'string' ? a : a && a.name)),
-    gender: asText(pick(row, extra, ['gender', 'sex']), 60),
+    gender: prettyEnum(pick(row, extra, ['gender', 'sex'])),
+    deathday: dateOf(pick(row, extra, ['deathday', 'death_date', 'date_of_death', 'died'])),
+    astrology: asText(pick(row, extra, ['astrology', 'zodiac', 'star_sign']), 60),
     birthday: dateOf(pick(row, extra, ['birthday', 'birth_date', 'date_of_birth', 'born'])),
     birthplace: asText(pick(row, extra, ['birthplace', 'birth_place', 'place_of_birth', 'born_in']), 200),
     nationality: asText(pick(row, extra, ['nationality', 'country', 'citizenship']), 100),
-    ethnicity: asText(pick(row, extra, ['ethnicity', 'race']), 100),
+    birthplaceCode: asText(pick(row, extra, ['birthplace_code', 'birthplaceCode', 'country_code']), 60),
+    ethnicity: prettyEnum(pick(row, extra, ['ethnicity', 'race'])),
+    cupsize: asText(pick(row, extra, ['cupsize', 'cup_size', 'cupSize', 'cup']), 40),
     career,
     height: typeof heightRaw === 'number' && heightRaw > 0 ? `${Math.round(heightRaw)} cm` : asText(heightRaw, 60),
     weight: typeof weightRaw === 'number' && weightRaw > 0 ? `${Math.round(weightRaw)} kg` : asText(weightRaw, 60),
     measurements,
-    hair: asText(pick(row, extra, ['hair', 'hair_color', 'hair_colour']), 100),
-    eyes: asText(pick(row, extra, ['eyes', 'eye_color', 'eye_colour']), 100),
+    hair: prettyEnum(pick(row, extra, ['hair', 'hair_color', 'hair_colour'])),
+    eyes: prettyEnum(pick(row, extra, ['eyes', 'eye_color', 'eye_colour'])),
     tattoos: asText(pick(row, extra, ['tattoos', 'tattoo'])),
     piercings: asText(pick(row, extra, ['piercings', 'piercing'])),
+    fakeBoobs: yesNo(pick(row, extra, ['fake_boobs', 'fakeBoobs', 'implants'])),
+    sameSexOnly: yesNo(pick(row, extra, ['same_sex_only', 'sameSexOnly'])),
+    added: dateOf(pick(row, extra, ['created', 'created_at', 'added', 'added_at', 'date_added'])),
     images: imageUrlsOf(row, extra),
-    sites: pick(row, extra, ['sites', 'links', 'urls', 'socials', 'external_links', 'websites']) || [],
+    sites: sitesOf(row, extra),
     scenes,
     movies,
     counts: {
@@ -278,6 +374,76 @@ function performerDetail(row) {
         ?? (movies.length || null),
     },
   });
+}
+
+// One performer as credited on a scene/movie -> a card model. The
+// canonical record is `parent`; the credit name may be an alias and
+// `as`/`character` the role, when TPDB reports them.
+function scenePerformer(row, sceneDate) {
+  if (!row || typeof row !== 'object') return null;
+  const parent = row.parent && typeof row.parent === 'object' ? row.parent : row;
+  const extra = extrasOf(parent);
+  const name = clean(parent.name || row.name, 200);
+  if (!name) return null;
+  const birthday = dateOf(parent.birthday || extra.birthday);
+  const code = asText(extra.birthplace_code || parent.birthplace_code, 10);
+  return {
+    providerId: parent.id === undefined || parent.id === null ? null : String(parent.id).slice(0, 100),
+    numericId: Number.isInteger(Number(parent._id)) && Number(parent._id) > 0 ? Number(parent._id) : null,
+    slug: clean(parent.slug, 200),
+    name,
+    creditedAs: clean(row.name, 200) && clean(row.name, 200) !== name ? clean(row.name, 200) : null,
+    character: clean(row.as || row.character || row.role
+      || (row.extras && (row.extras.as || row.extras.character)), 200),
+    rating: performers.ratingOf(parent.rating ?? extra.rating),
+    gender: prettyEnum(parent.gender || extra.gender),
+    birthday,
+    ageInScene: birthday && sceneDate ? performers.ageAt(birthday, new Date(`${sceneDate}T00:00:00Z`)) : null,
+    nationality: asText(parent.nationality || extra.nationality, 100),
+    birthplace: asText(parent.birthplace || extra.birthplace, 200),
+    countryCode: code && /^[A-Za-z]{2}$/.test(code) ? code.toUpperCase() : null,
+    imageUrl: httpsUrl(parent.image || parent.poster)
+      || httpsUrl(Array.isArray(parent.posters) && parent.posters[0] && parent.posters[0].url),
+  };
+}
+
+// One scene/movie detail row -> the video detail model, or null.
+function sceneDetail(row, kind) {
+  const c = sceneCandidate(row, kind);
+  if (!c) return null;
+  const site = row.site && typeof row.site === 'object' ? row.site : {};
+  const parentSite = site.parent && typeof site.parent === 'object' ? site.parent : {};
+  const network = site.network && typeof site.network === 'object' ? site.network : {};
+  return {
+    provider: 'tpdb',
+    kind,
+    providerId: c.providerId,
+    uuid: clean(row.uuid, 100) || (/^[0-9a-f-]{36}$/i.test(c.providerId) ? c.providerId : null),
+    numericId: c.numericId,
+    slug: c.slug,
+    type: c.type || (kind === 'movie' ? 'Movie' : 'Scene'),
+    title: c.title,
+    date: c.date,
+    year: c.year,
+    studio: c.studio,
+    studioParent: clean(parentSite.name, 200),
+    studioNetwork: clean(network.name, 200),
+    studioCode: clean(row.sku || row.external_id || row.code, 100),
+    plot: c.plot,
+    durationSec: c.durationSec,
+    durationMin: c.runtime,
+    rating: c.rating,
+    genres: c.genres,
+    directors: namesOf(row.directors, (d) => d && (d.name || d)),
+    performers: (Array.isArray(row.performers) ? row.performers : [])
+      .map((r) => scenePerformer(r, c.date)).filter(Boolean).slice(0, 40),
+    backdropUrl: c.backdropUrl,
+    posterUrl: c.posterUrl,
+    imageUrl: c.imageUrl,
+    added: dateOf(row.created || row.created_at || row.added),
+    sourceUrl: httpsUrl(row.url),
+    tpdbUrl: `https://theporndb.net/${kind === 'movie' ? 'movies' : 'scenes'}/${encodeURIComponent(c.slug || c.providerId)}`,
+  };
 }
 
 // How well a candidate answers the query, the music picker's marks:
@@ -358,6 +524,25 @@ function createProvider({
     }
     return rows;
   }
+  async function getPage(pathname, params) {
+    const body = await getRaw(pathname, params);
+    const rows = Array.isArray(body) ? body : body && body.data;
+    if (!Array.isArray(rows)) {
+      throw new TpdbError('bad-response', 'TPDB sent an unexpected answer shape');
+    }
+    const meta = body && body.meta && typeof body.meta === 'object' ? body.meta : {};
+    const total = Number(meta.total);
+    const page = Number(meta.current_page ?? meta.page);
+    const last = Number(meta.last_page ?? meta.last);
+    return {
+      rows,
+      total: Number.isInteger(total) && total >= 0 ? total : null,
+      page: Number.isInteger(page) && page > 0 ? page : Number(params && params.page) || 1,
+      lastPage: Number.isInteger(last) && last > 0 ? last : null,
+    };
+  }
+  const stopError = (e) => e instanceof TpdbError
+    && ['rate-limited', 'auth', 'not-configured'].includes(e.code);
 
   return {
     isConfigured: () => isConfigured(env),
@@ -406,10 +591,52 @@ function createProvider({
       }).sort((a, b) => MATCH_RANK[a.match] - MATCH_RANK[b.match]).slice(0, MAX_CANDIDATES);
       return { candidates: marked, warnings: [] };
     },
-    // Detail for one confirmed performer record. The envelope may be
-    // { data: {...} }, { data: [...] } or the row itself. Missing
-    // filmography arrays trigger one try each at the sub-resources;
-    // their 404 is "none reported", a 429/auth/not-configured stops.
+    // One filmography page for a performer (3.2.7). Scenes: the
+    // dedicated sub-resource. Movies: /movies filtered by the numeric
+    // performer_id (distinct from scenes; the uuid sub-resource
+    // answered with the scene list live). Without a numeric id the
+    // sub-resource is tried and its rows type-filtered, so the tabs
+    // can never show the identical list. `q` searches server-side;
+    // a route that refuses it falls back to an unfiltered page the
+    // caller filters, flagged searchMode:'client'. 429/auth stop.
+    async performerFilmography({ providerId, numericId = null, kind = 'scene', page = 1, q = '' } = {}) {
+      const id = clean(providerId === undefined || providerId === null ? null : String(providerId), 100);
+      if (!id) throw new TpdbError('bad-response', 'No TPDB performer id to fetch');
+      const key = kind === 'movie' ? 'movies' : 'scenes';
+      const pageNum = Math.max(1, Math.min(10000, Math.floor(Number(page)) || 1));
+      const query = clean(q, 200);
+      const attempt = async (withQuery) => {
+        const params = { per_page: String(PER_PAGE), page: String(pageNum) };
+        if (withQuery && query) params.q = query;
+        if (kind === 'movie' && Number.isInteger(Number(numericId)) && Number(numericId) > 0) {
+          return getPage('/movies', { ...params, performer_id: String(Number(numericId)) });
+        }
+        return getPage(`/performers/${encodeURIComponent(id)}/${key}`, params);
+      };
+      let result;
+      let searchMode = query ? 'server' : null;
+      try {
+        result = await attempt(true);
+      } catch (e) {
+        if (stopError(e) || !query) throw e;
+        result = await attempt(false);
+        searchMode = 'client';
+      }
+      const rows = filmographyRows({ [key]: result.rows }, {}, kind);
+      return {
+        kind, rows,
+        total: result.total,
+        page: result.page,
+        perPage: PER_PAGE,
+        hasMore: result.lastPage ? result.page < result.lastPage
+          : result.total !== null ? result.page * PER_PAGE < result.total
+            : result.rows.length >= PER_PAGE,
+        searchMode,
+      };
+    },
+    // Detail for one confirmed performer record, with the first
+    // scenes/movies pages and their true totals. A filmography
+    // failure (not 429/auth) keeps whatever the detail embedded.
     async performerDetail(providerId) {
       const id = clean(providerId === undefined || providerId === null ? null : String(providerId), 100);
       if (!id) throw new TpdbError('bad-response', 'No TPDB performer id to fetch');
@@ -420,20 +647,34 @@ function createProvider({
             : body;
       const detail = performerDetail(row);
       if (!detail) throw new TpdbError('bad-response', 'TPDB sent no usable performer detail');
-      for (const [kind, key] of [['scene', 'scenes'], ['movie', 'movies']]) {
-        if (detail[key].length) continue;
+      for (const kind of ['scene', 'movie']) {
+        const key = kind === 'scene' ? 'scenes' : 'movies';
         try {
-          const rows = await get(`/performers/${encodeURIComponent(id)}/${key}`,
-            { per_page: String(PER_PAGE) });
-          detail[key] = filmographyRows({ [key]: rows }, {}, kind);
-          if (detail[key].length && !detail.counts[key]) detail.counts[key] = detail[key].length;
+          const page = await this.performerFilmography({
+            providerId: id, numericId: detail.numericId, kind, page: 1,
+          });
+          if (page.rows.length || page.total === 0) detail[key] = page.rows;
+          if (page.total !== null) detail.counts[key] = page.total;
+          else if (page.rows.length && !detail.counts[key]) detail.counts[key] = page.rows.length;
         } catch (e) {
-          if (e instanceof TpdbError
-            && ['rate-limited', 'auth', 'not-configured'].includes(e.code)) throw e;
-          // 404 / unexpected shape: no filmography from this route.
+          if (stopError(e)) throw e;
         }
       }
       return performers.sanitiseDetail(detail) || detail;
+    },
+    // One scene/movie detail by provider id (3.2.7 video page).
+    async videoDetail(kind, providerId) {
+      const id = clean(providerId === undefined || providerId === null ? null : String(providerId), 100);
+      if (!id) throw new TpdbError('bad-response', 'No TPDB video id to fetch');
+      const key = kind === 'movie' ? 'movies' : 'scenes';
+      const body = await getRaw(`/${key}/${encodeURIComponent(id)}`);
+      const row = Array.isArray(body) ? body[0]
+        : body && Array.isArray(body.data) ? body.data[0]
+          : body && body.data && typeof body.data === 'object' ? body.data
+            : body;
+      const detail = sceneDetail(row, kind === 'movie' ? 'movie' : 'scene');
+      if (!detail) throw new TpdbError('bad-response', 'TPDB sent no usable video detail');
+      return detail;
     },
   };
 }
@@ -446,6 +687,10 @@ module.exports = {
   sceneCandidate,
   performerCandidate,
   performerDetail,
+  sceneDetail,
+  scenePerformer,
+  backdropOf,
+  posterOf,
   matchOf,
   createProvider,
 };
