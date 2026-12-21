@@ -1380,6 +1380,7 @@
     followTogglePlan,
     LINK_APP_LABELS, linkLabel, linkAudienceOk, isRawIdTitle, displayTitle,
     mediaDedupeKey, dedupeMediaItems, folderSourceNote, profileLinkPanel,
+    el,
   };
   shared.creators = creators;
   if (typeof module !== 'undefined' && module.exports) module.exports = creators;

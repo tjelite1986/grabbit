@@ -9,6 +9,8 @@
   const root = typeof window !== 'undefined' ? window : globalThis;
   const shared = (root.GrabbitShared = root.GrabbitShared || {});
   const CR = shared.creators;
+  // DOM builder shared with the panel; this file has none of its own.
+  const el = CR.el;
 // Thin client for the hub link endpoints (the one fetching helper in
 // this file; everything above stays pure). Same-origin, admin session.
 async function linkApi(path, body) {
