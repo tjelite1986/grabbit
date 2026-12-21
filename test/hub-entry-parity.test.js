@@ -166,14 +166,14 @@ test('hub.js wires share entry, auto rule with 18+ confirm, and privacy', () => 
 });
 
 test('hub.js wires the music library on the existing endpoints only', () => {
-  assert.match(hubJs, /\{ id: 'music', label: 'Music library', icon: 'audio', ownData: true, view: viewMusic \}/);
+  assert.match(hubJs, /\{ id: 'music', label: 'Music', icon: 'audio', ownData: true, view: viewMusic \}/);
   for (const ep of ['/api/music?', '/api/music/scan', '/api/music/done', '/api/music/edit',
     '/api/music/description?id=', '/api/music-meta?', '/api/genres']) {
     assert.ok(hubJs.includes(ep), ep);
   }
   assert.match(hubJs, /ENTRY\.musicEditPayload\(track, fields\)/);
   // Playlists are reused, not duplicated, on the music page.
-  assert.match(hubJs, /function viewMusic\(\) \{[\s\S]*?savedPlaylistsCard\(\)/);
+  assert.match(hubJs, /function viewMusic\(params, r\) \{[\s\S]*?savedPlaylistsCard\(\)/);
   // No audience parameter is ever asked for music data.
   assert.doesNotMatch(hubJs, /api\/music[^']*audience=adult/);
 });

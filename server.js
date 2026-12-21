@@ -2005,6 +2005,8 @@ const REVALIDATE = new Set([
   'download.js',
   'entry.js',
   'adflix.js',
+  'audio.js',
+  'audio.css',
   'metadata.js',
   'review.js',
   // Helpers shared by the native modules (public/hub/shared/).
