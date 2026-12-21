@@ -190,5 +190,5 @@ test('version 3.2.7 and service-worker cache v52 are pinned together', () => {
   assert.equal(lock.packages[''].version, '3.2.7');
   assert.match(read('public/sw.js'), /const CACHE = 'grabbit-v52';/);
   assert.match(read('public/sw.js'), /v50: 3\.2\.5 capture topmost layer/);
-  assert.match(read('README.md'), /version-3\.2\.6-/);
+  assert.match(read('README.md'), /version-3\.2\.7-/);
 });
