@@ -26,11 +26,11 @@ test('settings migrate v1 choices and clamp new fields', () => {
 test('presets set blur groups, custom keeps them', () => {
   const base = P.settings(null, null);
   const safe = P.applyPreset(base, 'safe');
-  assert.deepEqual([safe.blurMedia, safe.blurNames, safe.blurCounts], [true, true, true]);
+  assert.deepEqual([safe.blurMedia, safe.blurNames, safe.blurCounts], [false, true, true]); // placeholders replace blur in Safe share
   const names = P.applyPreset(base, 'names');
   assert.deepEqual([names.blurMedia, names.blurNames, names.blurCounts], [false, true, false]);
   const custom = P.applyPreset(safe, 'custom');
-  assert.deepEqual([custom.blurMedia, custom.blurNames, custom.blurCounts], [true, true, true]);
+  assert.deepEqual([custom.blurMedia, custom.blurNames, custom.blurCounts], [false, true, true]);
   assert.equal(P.applyPreset(base, 'nope'), base);
 });
 
@@ -97,4 +97,51 @@ test("phone full page: off-canvas drawer leaves no black spacer row", () => {
   // invisible grid row above the content.
   assert.match(css, /@media \(max-width: 900px\) \{\s*body\.capture-expand \.side, body\.capture-expand \.scrim \{ display: none !important; \}/);
   assert.match(css, /\.side \{ position: fixed;[^}]*transform: translateX\(-102%\);/);
+});
+
+test('placeholder classification per media type', () => {
+  assert.equal(P.mediaKind('IMG', 'avatar', 'creator-card'), 'avatar');
+  assert.equal(P.mediaKind('IMG', 'cover', 'audio-grid book-card'), 'book');
+  assert.equal(P.mediaKind('IMG', 'cover', 'album-tile music'), 'music');
+  assert.equal(P.mediaKind('IMG', 'poster', 'film-grid adflix'), 'film');
+  assert.equal(P.mediaKind('VIDEO', '', ''), 'video');
+  assert.equal(P.mediaKind('IMG', 'thumb', 'tile'), 'image');
+  assert.equal(P.placeholderLabel('video', '0:32'), 'Video 0:32');
+  assert.equal(P.placeholderLabel('music', null), 'Song');
+});
+
+test('feed limiting math and collapse count', () => {
+  assert.deepEqual(P.limitPlan(40, 12, 0, 4), { shown: 12, hidden: 28 });
+  assert.deepEqual(P.limitPlan(40, 0, 3, 4), { shown: 12, hidden: 28 });
+  assert.deepEqual(P.limitPlan(40, 24, 2, 4), { shown: 8, hidden: 32 });
+  assert.deepEqual(P.limitPlan(5, 12, 0, 2), { shown: 5, hidden: 0 });
+  assert.deepEqual(P.limitPlan(40, 0, 0, 4), { shown: 40, hidden: 0 });
+});
+
+test('safe share preset: placeholders, names, badges, scrub, feed limit', () => {
+  const safe = P.applyPreset(P.settings(null, null), 'safe');
+  assert.deepEqual([safe.placeholder, safe.blurNames, safe.hideBadges, safe.scrubIds, safe.feedLimit],
+    [true, true, true, true, 12]);
+  const s = P.settings({ phTypes: { video: false }, phStyle: 'bogus', feedLimit: 7, maxHeight: 2000 }, null);
+  assert.equal(s.phTypes.video, false);
+  assert.equal(s.phTypes.image, true);
+  assert.equal(s.phStyle, 'icon');
+  assert.equal(s.feedLimit, 0);
+  assert.equal(s.maxHeight, 2000);
+});
+
+test('scrub removes raw ids, handles and urls', () => {
+  assert.equal(P.scrubText('Hey!! 1156815313912345 @somehandle https://x.y/z'), 'Hey!! @\u2022\u2022\u2022');
+  assert.equal(P.scrubText('Normal title 2026'), 'Normal title 2026');
+});
+
+test('placeholder + limiting wiring in studio and css', () => {
+  const privacy = fs.readFileSync(path.join(__dirname, '..', 'public/hub/privacy.js'), 'utf8');
+  const css = fs.readFileSync(path.join(__dirname, '..', 'public/hub/hub.css'), 'utf8');
+  assert.match(privacy, /applyPlaceholders/);
+  assert.match(privacy, /limitFeeds/);
+  assert.match(privacy, /data-privacy-more/);
+  assert.match(privacy, /Grabbit example/);
+  assert.match(css, /\.privacy-placeholder/);
+  assert.match(css, /\.privacy-more/);
 });

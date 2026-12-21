@@ -916,3 +916,17 @@ body.capture-expand .f-scroll, body.capture-expand .v-info { position: static !i
 .shotprev-actions { display: flex; gap: 8px; margin-top: 12px; align-items: stretch; }
 .shotprev-actions .shotgo { flex: 1; margin-top: 0; }
 .shotbtn.big { padding: 9px 18px; font-size: 13.5px; }
+
+/* 3.1.8 share-safe placeholders + feed limiting. */
+.privacy-placeholder { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px; background: var(--panel-2); color: var(--muted); border-radius: inherit; overflow: hidden; }
+.privacy-placeholder svg { width: 34%; max-width: 54px; min-width: 20px; height: auto; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
+.privacy-placeholder span { font-size: 11px; font-weight: 600; letter-spacing: .2px; }
+.privacy-placeholder.ph-style-gradient { background: linear-gradient(140deg, #2b2150, #171331 60%, #0f2a33); color: #b9b2e8; }
+.privacy-placeholder.ph-style-solid { background: #1b1830; color: #8f8bb3; }
+.privacy-placeholder.ph-avatar { border-radius: 50%; }
+.privacy-placeholder.ph-music { color: #9fd8c9; }
+.privacy-placeholder.ph-book { color: #e8c9a0; }
+.privacy-placeholder.ph-film { color: #e8a0c0; }
+body.privacy-hide-badges .badge, body.privacy-hide-badges [class*="source-badge"],
+body.privacy-hide-badges [class*="src-badge"] { display: none !important; }
+.privacy-more { display: flex; align-items: center; justify-content: center; min-height: 44px; padding: 10px; color: var(--muted); font-size: 13px; font-weight: 600; background: var(--panel-2); border: 1px dashed var(--line); border-radius: 12px; }

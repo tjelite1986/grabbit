@@ -1,5 +1,5 @@
 'use strict';
-// Grabbit 3.1.6: Privacy mode + screenshot studio.
+// Grabbit 3.1.8: Privacy mode + screenshot studio.
 //
 // Why full page never worked before: the old capture handed
 // document.body to html-to-image, but html/body are height:100% and the
@@ -23,11 +23,13 @@
   const MAX_DIM = 16384; // common canvas dimension limit
   const MAX_AREA = 64 * 1024 * 1024; // stay well under mobile canvas caps
 
+  const PH_KINDS = ['image', 'video', 'music', 'book', 'avatar', 'film'];
+  const PH_STYLES = ['icon', 'gradient', 'solid'];
   const PRESETS = {
-    safe: { label: 'Safe share', blurMedia: true, blurNames: true, blurCounts: true },
-    names: { label: 'Names only', blurMedia: false, blurNames: true, blurCounts: false },
-    images: { label: 'Images only', blurMedia: true, blurNames: false, blurCounts: false },
-    custom: { label: 'Custom', blurMedia: true, blurNames: false, blurCounts: false },
+    safe: { label: 'Safe share', blurMedia: false, blurNames: true, blurCounts: true, placeholder: true, hideBadges: true, scrubIds: true, feedLimit: 12 },
+    names: { label: 'Names only', blurMedia: false, blurNames: true, blurCounts: false, placeholder: false, hideBadges: false, scrubIds: true, feedLimit: 0 },
+    images: { label: 'Images only', blurMedia: false, blurNames: false, blurCounts: false, placeholder: true, hideBadges: false, scrubIds: false, feedLimit: 0 },
+    custom: { label: 'Custom', blurMedia: true, blurNames: false, blurCounts: false, placeholder: false, hideBadges: false, scrubIds: false, feedLimit: 0 },
   };
   const MODES = ['visible', 'full', 'region', 'element'];
   const STYLES = ['blur', 'pixelate', 'redact'];
@@ -55,6 +57,16 @@
       scale: s.scale === 1 ? 1 : 2,
       format: s.format === 'jpeg' ? 'jpeg' : 'png',
       preview: bool(s.preview, true),
+      placeholder: bool(s.placeholder, false),
+      phTypes: Object.fromEntries(PH_KINDS.map((k) => [k, !(s.phTypes && s.phTypes[k] === false)])),
+      phStyle: PH_STYLES.includes(s.phStyle) ? s.phStyle : 'icon',
+      phLabel: bool(s.phLabel, true),
+      feedLimit: [0, 6, 12, 24].includes(s.feedLimit) ? s.feedLimit : 0,
+      feedRows: [0, 2, 3, 4].includes(s.feedRows) ? s.feedRows : 0,
+      maxHeight: [0, 2000, 4000].includes(s.maxHeight) ? s.maxHeight : 0,
+      hideBadges: bool(s.hideBadges, false),
+      scrubIds: bool(s.scrubIds, false),
+      watermark: bool(s.watermark, false),
     };
   }
 
@@ -62,7 +74,8 @@
     const p = PRESETS[name];
     if (!p) return current;
     if (name === 'custom') return { ...current, preset: 'custom' };
-    return { ...current, preset: name, blurMedia: p.blurMedia, blurNames: p.blurNames, blurCounts: p.blurCounts };
+    return { ...current, preset: name, blurMedia: p.blurMedia, blurNames: p.blurNames, blurCounts: p.blurCounts,
+      placeholder: p.placeholder, hideBadges: p.hideBadges, scrubIds: p.scrubIds, feedLimit: p.feedLimit };
   }
 
   // Region drag: any two corners -> normalized rect, clamped to bounds.
@@ -126,7 +139,42 @@
     return null;
   }
 
-  const api = { KEY_V2, KEY_V1, PRESETS, MODES, STYLES, settings, applyPreset, normalizeRegion, capturePlan, cropRect, filename, classify };
+  // Placeholder classification: what fixed icon replaces this media?
+  // Context (tile/section class + nearby text) beats the bare tag.
+  function mediaKind(tag, className, context) {
+    const c = `${className || ''} ${context || ''}`.toLowerCase();
+    if (/avatar|profile-pic|person|creator-face/.test(c)) return 'avatar';
+    if (/audiobook|\bbook\b|stories|story-cover|chapter/.test(c)) return 'book';
+    if (/music|song|album|artist|audio-cover|track/.test(c)) return 'music';
+    if (/film|movie|adflix|poster/.test(c)) return 'film';
+    if (tag === 'VIDEO' || /video|clip|reel|short/.test(c)) return 'video';
+    return 'image';
+  }
+  const PH_LABELS = { image: 'Photo', video: 'Video', music: 'Song', book: 'Audiobook', avatar: 'Creator', film: 'Film' };
+  function placeholderLabel(kind, duration) {
+    const base = PH_LABELS[kind] || 'Photo';
+    return duration ? `${base} ${duration}` : base;
+  }
+  // Feed limiting: first N items, or first R rows at C columns, whichever
+  // cap is set (both set = the smaller). Remainder collapses to +N more.
+  function limitPlan(total, limit, rows, columns) {
+    let shown = total;
+    if (limit > 0) shown = Math.min(shown, limit);
+    if (rows > 0 && columns > 0) shown = Math.min(shown, rows * columns);
+    shown = Math.max(0, shown);
+    return { shown, hidden: Math.max(0, total - shown) };
+  }
+  // Scrub raw ids/handles/urls out of visible text for sharing.
+  function scrubText(text) {
+    return String(text || '')
+      .replace(/https?:\/\/\S+/g, '')
+      .replace(/@[\w.]{2,}/g, '@\u2022\u2022\u2022')
+      .replace(/\b\d{8,}\b/g, '')
+      .replace(/\s{2,}/g, ' ')
+      .trim();
+  }
+
+  const api = { KEY_V2, KEY_V1, PRESETS, MODES, STYLES, PH_KINDS, PH_STYLES, settings, applyPreset, normalizeRegion, capturePlan, cropRect, filename, classify, mediaKind, placeholderLabel, limitPlan, scrubText };
   root.GrabbitPrivacy = api;
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   if (typeof document === 'undefined') return;
@@ -161,12 +209,114 @@
     });
   }
 
+
+  // --- Placeholder icons: media becomes a fixed icon tile ---------------
+  const PH_ICONS = {
+    image: '<rect x="3" y="5" width="18" height="14" rx="2"/><circle cx="8.5" cy="10" r="1.6"/><path d="m5 17 4.5-4.5 3 3L16 12l3 3"/>',
+    video: '<rect x="3" y="5" width="18" height="14" rx="2"/><path d="m10 9 5 3-5 3z"/>',
+    music: '<path d="M9 18V6l10-2v11"/><circle cx="6.5" cy="18" r="2.5"/><circle cx="16.5" cy="15" r="2.5"/>',
+    book: '<path d="M5 4h11a3 3 0 0 1 3 3v13H8a3 3 0 0 1-3-3z"/><path d="M5 17a3 3 0 0 1 3-3h11"/>',
+    avatar: '<circle cx="12" cy="8" r="3.5"/><path d="M5 20c1.5-3.5 4-5 7-5s5.5 1.5 7 5"/>',
+    film: '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M7 4v16M17 4v16M3 9h4M3 15h4M17 9h4M17 15h4"/>',
+  };
+  let phSwaps = [];
+  function restorePlaceholders() {
+    phSwaps.forEach(([ph, orig]) => { if (ph.isConnected) ph.replaceWith(orig); });
+    phSwaps = [];
+  }
+  function applyPlaceholders() {
+    restorePlaceholders();
+    if (!on || !cfg.placeholder) return;
+    const scope = document.querySelector('.app') || document.body;
+    scope.querySelectorAll('img:not([data-no-blur]), video:not([data-no-blur]), [data-media-bg]').forEach((node) => {
+      if (node.closest('[data-screenshot-hide="1"]')) return;
+      const tile = node.closest('[class*="tile"],[class*="card"],[class*="row"],li,a,figure') || node.parentElement;
+      const ctx = `${tile ? tile.className : ''} ${node.getAttribute('data-kind') || ''}`;
+      const kind = mediaKind(node.tagName, node.className && node.className.baseVal !== undefined ? '' : node.className, ctx);
+      if (cfg.phTypes[kind] === false) return;
+      const r = node.getBoundingClientRect();
+      if (!r.width || !r.height) return;
+      const dur = tile ? (tile.textContent.match(/\b\d{1,2}:\d{2}(?::\d{2})?\b/) || [])[0] : null;
+      const ph = document.createElement('div');
+      ph.className = `${typeof node.className === 'string' ? node.className : ''} privacy-placeholder ph-${kind} ph-style-${cfg.phStyle}`;
+      ph.setAttribute('data-privacy-placeholder', kind);
+      ph.style.cssText = `width:${r.width}px;height:${r.height}px;flex:none;`;
+      ph.innerHTML = `<svg viewBox="0 0 24 24" aria-hidden="true">${PH_ICONS[kind]}</svg>`
+        + (cfg.phLabel && r.width >= 72 && r.height >= 56 ? `<span>${placeholderLabel(kind, kind === 'video' || kind === 'film' ? dur : null)}</span>` : '');
+      node.replaceWith(ph);
+      phSwaps.push([ph, node]);
+    });
+  }
+
+  // --- Feed limiting for capture: first N / R rows, +N more bar ---------
+  function limitFeeds(scope) {
+    const restores = [];
+    if (!cfg.feedLimit && !cfg.feedRows) return () => {};
+    const containers = [...scope.querySelectorAll('.media-grid,.u-media-grid,.grid,.tiles,.feed,.list,ul,ol,tbody')]
+      .filter((c) => !c.closest('[data-screenshot-hide="1"]'));
+    const outermost = containers.filter((c) => !containers.some((o) => o !== c && o.contains(c)));
+    outermost.forEach((c) => {
+      const items = [...c.children].filter((n) => n.nodeType === 1 && !n.hidden);
+      if (items.length < 2) return;
+      const top0 = items[0].offsetTop;
+      const columns = Math.max(1, items.filter((n) => Math.abs(n.offsetTop - top0) < 4).length);
+      const plan = limitPlan(items.length, cfg.feedLimit, cfg.feedRows, columns);
+      if (!plan.hidden) return;
+      items.slice(plan.shown).forEach((n) => {
+        restores.push([n, n.style.display]);
+        n.style.display = 'none';
+      });
+      const more = document.createElement(c.tagName === 'TBODY' ? 'tr' : 'div');
+      more.className = 'privacy-more';
+      more.setAttribute('data-privacy-more', String(plan.hidden));
+      more.textContent = `+${plan.hidden} more`;
+      if (c.tagName === 'TBODY') { const td = document.createElement('td'); td.colSpan = 99; td.textContent = more.textContent; more.textContent = ''; more.append(td); }
+      c.append(more);
+      restores.push([more, null]);
+    });
+    return () => restores.forEach(([n, d]) => { if (d === null) n.remove(); else n.style.display = d; });
+  }
+
+  // Scrub raw ids/handles in text during capture only; restored after.
+  function scrubScope(scope) {
+    if (!cfg.scrubIds) return () => {};
+    const changed = [];
+    const walker = document.createTreeWalker(scope, NodeFilter.SHOW_TEXT);
+    let n;
+    while ((n = walker.nextNode())) {
+      if (!/@|\d{8,}|https?:/.test(n.textContent)) continue;
+      if (n.parentElement && n.parentElement.closest('[data-screenshot-hide="1"],script,style')) continue;
+      const next = scrubText(n.textContent);
+      if (next !== n.textContent.trim()) { changed.push([n, n.textContent]); n.textContent = next; }
+    }
+    return () => changed.forEach(([node, text]) => { node.textContent = text; });
+  }
+
+  function drawWatermark(canvas) {
+    if (!cfg.watermark) return canvas;
+    const ctx = canvas.getContext('2d');
+    const label = 'Grabbit example';
+    const fs = Math.max(13, Math.round(canvas.width * 0.022));
+    ctx.font = `600 ${fs}px sans-serif`;
+    const w = ctx.measureText(label).width + fs * 1.4;
+    const h = fs * 1.9;
+    const x = canvas.width - w - fs * 0.7;
+    const y = canvas.height - h - fs * 0.7;
+    ctx.fillStyle = 'rgba(11,10,20,.72)';
+    ctx.beginPath(); ctx.roundRect(x, y, w, h, h / 2); ctx.fill();
+    ctx.fillStyle = '#cfcbe8'; ctx.textBaseline = 'middle';
+    ctx.fillText(label, x + fs * 0.7, y + h / 2 + 1);
+    return canvas;
+  }
+
   function reflect() {
     document.body.classList.toggle('privacy-on', on);
     document.body.classList.toggle('privacy-blur-media', on && cfg.blurMedia);
     document.body.classList.toggle('privacy-style-redact', on && cfg.blurStyle === 'redact');
     document.body.style.setProperty('--privacy-blur', `${cfg.blurStrength}px`);
+    document.body.classList.toggle('privacy-hide-badges', on && cfg.hideBadges);
     markAuto();
+    applyPlaceholders();
     if (deps && deps.reflectPanel) deps.reflectPanel();
   }
 
@@ -243,18 +393,31 @@
     let node = cfg.includeNav ? app : (document.querySelector('.main') || view);
     if (mode === 'element') node = extra;
     if (!node) throw new Error('Nothing to capture here');
+    const wasOn = on;
+    on = true; // capture always honours the privacy settings
+    reflect();
     document.body.classList.add('screenshotting', 'capture-expand');
-    const unfreeze = freezeVideos(node);
+    const unlimit = limitFeeds(node);
+    const unscrub = scrubScope(node);
+    const unfreeze = cfg.placeholder ? () => {} : freezeVideos(node);
     try {
       await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
       const { canvas, plan, pageX, pageY } = await renderNode(node);
-      if (mode === 'full' || mode === 'element') return canvas;
-      const viewRect = mode === 'region' ? extra
-        : { x: window.scrollX, y: window.scrollY, width: window.innerWidth, height: window.innerHeight };
-      return cropCanvas(canvas, cropRect(viewRect, { x: pageX, y: pageY }, plan.scale));
+      let out = canvas;
+      if (mode !== 'full' && mode !== 'element') {
+        const viewRect = mode === 'region' ? extra
+          : { x: window.scrollX, y: window.scrollY, width: window.innerWidth, height: window.innerHeight };
+        out = cropCanvas(canvas, cropRect(viewRect, { x: pageX, y: pageY }, plan.scale));
+      }
+      if (cfg.maxHeight && out.height > cfg.maxHeight * plan.scale) {
+        out = cropCanvas(out, { x: 0, y: 0, width: out.width, height: Math.round(cfg.maxHeight * plan.scale) });
+        deps.toast(`Capture height capped at ${cfg.maxHeight}px`);
+      }
+      return drawWatermark(out);
     } finally {
-      unfreeze();
+      unfreeze(); unscrub(); unlimit();
       document.body.classList.remove('screenshotting', 'capture-expand');
+      on = wasOn; reflect();
     }
   }
 
@@ -536,6 +699,19 @@
       el('div', { class: 'shotrow sub' }, el('span', null, 'Blur selected text'),
         el('button', { class: 'shotbtn', type: 'button', onclick: blurSelection }, 'Blur')),
       manualRow,
+      el('p', { class: 'shothead' }, 'Share-safe placeholders'),
+      check('Replace media with icons', () => cfg.placeholder, (v) => { custom(); cfg.placeholder = v; }, true),
+      check('Photos', () => cfg.phTypes.image, (v) => { cfg.phTypes.image = v; }, true),
+      check('Videos', () => cfg.phTypes.video, (v) => { cfg.phTypes.video = v; }, true),
+      check('Music', () => cfg.phTypes.music, (v) => { cfg.phTypes.music = v; }, true),
+      check('Audiobooks', () => cfg.phTypes.book, (v) => { cfg.phTypes.book = v; }, true),
+      check('Avatars', () => cfg.phTypes.avatar, (v) => { cfg.phTypes.avatar = v; }, true),
+      check('Films', () => cfg.phTypes.film, (v) => { cfg.phTypes.film = v; }, true),
+      seg('Icon style', [['icon', 'Icon'], ['gradient', 'Gradient'], ['solid', 'Solid']], () => cfg.phStyle, (v) => { cfg.phStyle = v; }),
+      check('Icon labels (Video 0:32)', () => cfg.phLabel, (v) => { cfg.phLabel = v; }, true),
+      check('Hide source badges', () => cfg.hideBadges, (v) => { custom(); cfg.hideBadges = v; }, true),
+      check('Scrub ids & handles in capture', () => cfg.scrubIds, (v) => { custom(); cfg.scrubIds = v; }, true),
+      check('Watermark: Grabbit example', () => cfg.watermark, (v) => { cfg.watermark = v; }, true),
       check('Floating button', () => !cfg.fabHidden, (v) => { cfg.fabHidden = !v; }),
       el('p', { class: 'shothead' }, 'Capture'),
       seg('Mode', [['visible', 'Visible'], ['full', 'Full page'], ['region', 'Region'], ['element', 'Card']], () => cfg.mode, (v) => { cfg.mode = v; }),
@@ -543,6 +719,9 @@
       seg('Scale', [[1, '1x'], [2, '2x']], () => cfg.scale, (v) => { cfg.scale = v; }),
       seg('Format', [['png', 'PNG'], ['jpeg', 'JPEG']], () => cfg.format, (v) => { cfg.format = v; }),
       check('Preview before saving', () => cfg.preview, (v) => { cfg.preview = v; }),
+      seg('Feed items in capture', [[0, 'All'], [6, '6'], [12, '12'], [24, '24']], () => cfg.feedLimit, (v) => { custom(); cfg.feedLimit = v; }),
+      seg('Feed rows in capture', [[0, 'All'], [2, '2'], [3, '3'], [4, '4']], () => cfg.feedRows, (v) => { cfg.feedRows = v; }),
+      seg('Max capture height', [[0, 'No cap'], [2000, '2000'], [4000, '4000']], () => cfg.maxHeight, (v) => { cfg.maxHeight = v; }),
     ];
     const panel = el('div', { class: 'shotpanel', 'data-screenshot-hide': '1', hidden: true },
       el('h3', null, 'Privacy mode',
@@ -651,7 +830,7 @@
     new MutationObserver(() => {
       if (!on) return;
       clearTimeout(markTimer);
-      markTimer = setTimeout(markAuto, 250);
+      markTimer = setTimeout(() => { markAuto(); applyPlaceholders(); }, 250);
     }).observe(document.getElementById('view') || document.body, { childList: true, subtree: true });
 
     document.body.append(fab, panel);

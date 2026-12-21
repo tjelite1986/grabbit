@@ -31,8 +31,9 @@
 // v35: 3.1.1 Universal Creator Experience profile component (U2-U6).
 // v38: 3.1.3 Adflix home/watch player/queue.
 // v41: 3.1.6 privacy screenshot studio.
+// v43: 3.1.8 share-safe placeholders + feed limiting.
 // v42: 3.1.7 full-page capture black-top fix (phone drawer spacer).
-const CACHE = 'grabbit-v42';
+const CACHE = 'grabbit-v43';
 const SHELL = [
   '/',
   '/share',
