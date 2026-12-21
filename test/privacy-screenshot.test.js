@@ -89,3 +89,12 @@ test('studio wiring: module loaded, capture modes, no body-clone full page', () 
   assert.match(privacy, /ClipboardItem/);
   assert.match(privacy, /imagePlaceholder/);
 });
+
+test("phone full page: off-canvas drawer leaves no black spacer row", () => {
+  const css = fs.readFileSync(path.join(__dirname, "..", "public/hub/hub.css"), "utf8");
+  // The drawer is fixed + translated -102% at phone width; capture-expand
+  // must remove it from the layout, not merely un-sticky it into a tall
+  // invisible grid row above the content.
+  assert.match(css, /@media \(max-width: 900px\) \{\s*body\.capture-expand \.side, body\.capture-expand \.scrim \{ display: none !important; \}/);
+  assert.match(css, /\.side \{ position: fixed;[^}]*transform: translateX\(-102%\);/);
+});

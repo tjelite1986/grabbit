@@ -895,6 +895,13 @@ body.capture-expand .app { min-height: 0 !important; }
 body.capture-expand .side { position: static !important; height: auto !important; overflow: visible !important; }
 body.capture-expand .top { position: static !important; }
 body.capture-expand .f-scroll, body.capture-expand .v-info { position: static !important; overflow: visible !important; }
+/* Phone: the sidebar is a fixed drawer translated off-canvas. Making it
+   static above turned it into a full-height invisible first grid row -
+   the long black section at the top of full-page captures. The drawer is
+   not part of the visible page, so it stays out of the capture layout. */
+@media (max-width: 900px) {
+  body.capture-expand .side, body.capture-expand .scrim { display: none !important; }
+}
 .shotpick { position: fixed; inset: 0; z-index: 90; background: rgba(5,4,12,.45); cursor: crosshair; touch-action: none; }
 .shotpick-hint { position: absolute; top: 14px; left: 50%; transform: translateX(-50%); background: var(--panel); border: 1px solid var(--line); border-radius: 999px; padding: 7px 14px; font-size: 13px; margin: 0; white-space: nowrap; }
 .shotprev { position: fixed; inset: 0; z-index: 95; background: rgba(5,4,12,.78); display: grid; place-items: center; padding: 14px; }
