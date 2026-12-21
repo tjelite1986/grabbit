@@ -39,12 +39,13 @@
   // studio/actor are exact name matches (the names the library reported);
   // q is the page's substring search; sort is '' (library order, newest
   // first), 'year' (release) or 'title' (A-Z). Shuffle stays in hub.js.
-  function filterFilms(films, { studio = '', actor = '', q = '', sort = '' } = {}) {
+  function filterFilms(films, { studio = '', actor = '', genre = '', q = '', sort = '' } = {}) {
     const needle = String(q || '').toLowerCase();
     const list = (Array.isArray(films) ? films : [])
       .filter((it) => it && typeof it === 'object')
       .filter((it) => !studio || it.studio === studio)
       .filter((it) => !actor || namesOf(it.actors).includes(actor))
+      .filter((it) => !genre || namesOf(it.genres).includes(genre))
       .filter((it) => !needle || filmText(it).includes(needle));
     if (sort === 'title') return list.slice().sort((a, b) => String(a.title || '').localeCompare(String(b.title || '')));
     if (sort === 'year') {
@@ -118,6 +119,12 @@
     (it) => namesOf(it.actors),
     (it) => { const s = cleanName(it.studio); return s ? [s] : []; });
 
+  // Genres: names in films' genre lists, aggregated like the other
+  // directories. Related = studios; a film without genres joins none.
+  const genresFromFilms = (films) => aggregate(films,
+    (it) => namesOf(it.genres),
+    (it) => { const s = cleanName(it.studio); return s ? [s] : []; });
+
   const SORTS = ['films', 'name', 'newest'];
   // Directory search/sort over the loaded entries only (the caller labels
   // it): search matches the name and its related names, accent-folded;
@@ -152,13 +159,15 @@
   // sort is asked for; chips carry their film counts within this page.
   function pageView(films, kind, name, { q = '', sort = '' } = {}) {
     const wanted = cleanName(name);
-    if (!wanted || (kind !== 'studio' && kind !== 'performer')) return null;
-    const entries = kind === 'studio' ? studiosFromFilms(films) : performersFromFilms(films);
+    if (!wanted || (kind !== 'studio' && kind !== 'performer' && kind !== 'genre')) return null;
+    const entries = kind === 'studio' ? studiosFromFilms(films)
+      : kind === 'genre' ? genresFromFilms(films) : performersFromFilms(films);
     const entry = entries.find((e) => e.name === wanted);
     if (!entry) return null;
     const own = kind === 'studio'
       ? filterFilms(films, { studio: wanted })
-      : filterFilms(films, { actor: wanted });
+      : kind === 'genre' ? filterFilms(films, { genre: wanted })
+        : filterFilms(films, { actor: wanted });
     const shown = filterFilms(own, { q, sort });
     return { kind, entry, films: shown, totalFilms: own.length, emptyKind: shown.length ? null : 'no-match' };
   }
@@ -169,13 +178,25 @@
   // existing player opens unchanged over the same filtered list.
   const studioHref = (name) => `#/adflix/studio/${encodeURIComponent(name)}`;
   const performerHref = (name) => `#/adflix/performer/${encodeURIComponent(name)}`;
-  function filmsHref({ studio = '', actor = '', q = '', sort = '' } = {}) {
+  const genreHref = (name) => `#/adflix/genre/${encodeURIComponent(name)}`;
+  function filmsHref({ studio = '', actor = '', genre = '', q = '', sort = '' } = {}) {
     const params = new URLSearchParams();
     if (studio) params.set('studio', studio);
     if (actor) params.set('actor', actor);
+    if (genre) params.set('genre', genre);
     if (q) params.set('q', q);
     if (sort) params.set('sort', sort);
-    return `#/adflix${params.toString() ? `?${params}` : ''}`;
+    return `#/adflix/films${params.toString() ? `?${params}` : ''}`;
+  }
+  // The watch page (3.1.3): the film id is one encoded segment; context
+  // params (studio/actor/genre/q/seed/from) ride along so Up next and
+  // Back keep the list the owner came from.
+  function watchHref(id, context = {}) {
+    const params = new URLSearchParams();
+    for (const k of ['studio', 'actor', 'genre', 'q', 'sort', 'seed', 'from', 'queue']) {
+      if (context[k]) params.set(k, context[k]);
+    }
+    return `#/adflix/watch/${encodeURIComponent(id)}${params.toString() ? `?${params}` : ''}`;
   }
 
   // The Adflix section tabs, current one marked. Films is the existing
@@ -183,9 +204,13 @@
   // 3.1.2 TPDB search/picker.
   function sectionTabs(current) {
     return [
-      { id: 'films', label: 'Films', href: '#/adflix' },
+      { id: 'home', label: 'Home', href: '#/adflix' },
+      { id: 'films', label: 'Films', href: '#/adflix/films' },
       { id: 'studios', label: 'Studios', href: '#/adflix/studios' },
       { id: 'performers', label: 'Performers', href: '#/adflix/performers' },
+      { id: 'genres', label: 'Genres', href: '#/adflix/genres' },
+      { id: 'history', label: 'History', href: '#/adflix/history' },
+      { id: 'favourites', label: 'Favourites', href: '#/adflix/favourites' },
       { id: 'metadata', label: 'Metadata', href: '#/adflix/metadata' },
     ].map((tab) => ({ ...tab, current: tab.id === current }));
   }
@@ -244,20 +269,141 @@
   // page, as unknown sub paths behaved before P9.
   function resolveSub(sub) {
     const [head, name] = Array.isArray(sub) ? sub : [];
+    if (head === 'films') return { view: 'films' };
     if (head === 'studios') return { view: 'studios' };
     if (head === 'performers') return { view: 'performers' };
+    if (head === 'genres') return { view: 'genres' };
+    if (head === 'history') return { view: 'history' };
+    if (head === 'favourites') return { view: 'favourites' };
+    if (head === 'search') return { view: 'search' };
     if (head === 'metadata') return { view: 'metadata' };
     if (head === 'studio' && cleanName(name)) return { view: 'studio', name: cleanName(name) };
     if (head === 'performer' && cleanName(name)) return { view: 'performer', name: cleanName(name) };
-    return { view: 'films' };
+    if (head === 'genre' && cleanName(name)) return { view: 'genre', name: cleanName(name) };
+    if (head === 'watch' && typeof name === 'string' && name) return { view: 'watch', id: name };
+    // No sub path is Home (3.1.3); hub.js still routes a bare
+    // #/adflix?studio=/open= link to Films/the legacy player so old
+    // bookmarks keep working. Unknown sub paths are Home too.
+    return { view: 'home' };
+  }
+
+  // --- 3.1.3 viewing state, home rows, up next, queue -------------------
+  // state: { [film id]: { favourite, seen, position, duration,
+  // updatedAt, watchedAt, plays } } from the server payload.
+  const stateOf = (state, id) => (state && typeof state === 'object' && state[id]) || null;
+  function progressPct(row) {
+    if (!row || !row.position || !row.duration) return null;
+    return Math.max(2, Math.min(100, Math.round((row.position / row.duration) * 100)));
+  }
+  const SEEN_FRACTION = 0.9;
+  const isSeenAt = (t, d) => Number.isFinite(t) && Number.isFinite(d) && d > 0 && t >= d * SEEN_FRACTION;
+  function stateLists(films, state) {
+    const byId = new Map((Array.isArray(films) ? films : []).map((it) => [it.id, it]));
+    const rows = Object.entries(state && typeof state === 'object' ? state : {})
+      .filter(([id]) => byId.has(id));
+    const pick = (fn, key) => rows.filter(([, r]) => fn(r))
+      .sort((a, b) => (b[1][key] || 0) - (a[1][key] || 0))
+      .map(([id]) => byId.get(id));
+    return {
+      continueWatching: pick((r) => r.position > 0 && !r.seen, 'updatedAt'),
+      history: pick((r) => r.watchedAt, 'watchedAt'),
+      favourites: pick((r) => r.favourite, 'updatedAt'),
+    };
+  }
+  // Home rows: only rows with something in them, in YouTube order.
+  function homeRows(films, state, limit = 12) {
+    const lists = stateLists(films, state);
+    const rows = [];
+    if (lists.continueWatching.length) rows.push({ id: 'continue', title: 'Continue watching', films: lists.continueWatching.slice(0, limit), href: '#/adflix/history' });
+    const recent = (Array.isArray(films) ? films : []).slice(0, limit);
+    if (recent.length) rows.push({ id: 'recent', title: 'Recently added', films: recent, href: '#/adflix/films' });
+    if (lists.favourites.length) rows.push({ id: 'favourites', title: 'Favourites', films: lists.favourites.slice(0, limit), href: '#/adflix/favourites' });
+    return rows;
+  }
+  // Up next: same studio first, then shared performer, then shared
+  // genre, then the rest of the library; deterministic within a tier
+  // (library order). The current film never appears.
+  function upNext(films, current, limit = 20) {
+    if (!current) return [];
+    const cast = new Set(namesOf(current.actors));
+    const genres = new Set(namesOf(current.genres));
+    const tier = (it) => {
+      if (current.studio && it.studio === current.studio) return 0;
+      if (namesOf(it.actors).some((a) => cast.has(a))) return 1;
+      if (namesOf(it.genres).some((g) => genres.has(g))) return 2;
+      return 3;
+    };
+    return (Array.isArray(films) ? films : [])
+      .filter((it) => it && it.id !== current.id)
+      .map((it, i) => [tier(it), i, it])
+      .sort((a, b) => a[0] - b[0] || a[1] - b[1])
+      .slice(0, limit).map((p) => p[2]);
+  }
+  // Search results grouped like the other sections: films, studios,
+  // performers, genres. Empty query groups nothing.
+  function searchAll(films, q) {
+    const needle = foldText(q);
+    if (!needle) return { films: [], studios: [], performers: [], genres: [] };
+    const match = (entries) => entries.filter((e) => foldText(e.name).includes(needle));
+    return {
+      films: filterFilms(films, { q }),
+      studios: match(studiosFromFilms(films)),
+      performers: match(performersFromFilms(films)),
+      genres: match(genresFromFilms(films)),
+    };
+  }
+  // Play queue: an ordered id list plus the current index. Pure ops so
+  // reorder/remove/next are testable; hub.js owns persistence of the
+  // queue itself (session only -- a queue is not history).
+  function makeQueue(ids, startId) {
+    const list = [...new Set((Array.isArray(ids) ? ids : []).filter((x) => typeof x === 'string' && x))];
+    const index = Math.max(0, list.indexOf(startId));
+    return { ids: list, index: list.length ? index : -1 };
+  }
+  const queueCurrent = (q) => (q && q.index >= 0 ? q.ids[q.index] || null : null);
+  function queueStep(q, by) {
+    if (!q || !q.ids.length) return q;
+    const index = Math.min(q.ids.length - 1, Math.max(0, q.index + by));
+    return { ids: q.ids.slice(), index };
+  }
+  function queueMove(q, from, to) {
+    if (!q || from < 0 || from >= q.ids.length || to < 0 || to >= q.ids.length) return q;
+    const ids = q.ids.slice();
+    const [id] = ids.splice(from, 1);
+    ids.splice(to, 0, id);
+    return { ids, index: ids.indexOf(queueCurrent(q)) };
+  }
+  function queueRemove(q, at) {
+    if (!q || at < 0 || at >= q.ids.length) return q;
+    const current = queueCurrent(q);
+    const ids = q.ids.filter((_, i) => i !== at);
+    let index = ids.indexOf(current);
+    if (index < 0) index = Math.min(at, ids.length - 1);
+    return { ids, index };
+  }
+  function queueAdd(q, id) {
+    if (!id) return q;
+    if (!q || !q.ids.length) return { ids: [id], index: 0 };
+    if (q.ids.includes(id)) return q;
+    return { ids: [...q.ids, id], index: q.index };
+  }
+  // Deterministic shuffle from a seed string (same seed, same order),
+  // matching the films page's existing seed shuffle idea.
+  function shuffled(ids, seed) {
+    const hash = (str) => { let h = 2166136261; for (const c of String(str)) { h ^= c.codePointAt(0); h = Math.imul(h, 16777619); } return h >>> 0; };
+    return (Array.isArray(ids) ? ids : []).slice()
+      .sort((a, b) => hash(seed + a) - hash(seed + b) || String(a).localeCompare(String(b)));
   }
 
   const api = {
     foldText, filmText, filterFilms, studiosFromFilms, performersFromFilms,
-    directoryView, pageView, studioHref, performerHref, filmsHref,
-    sectionTabs, resolveSub, SORTS,
+    genresFromFilms, directoryView, pageView, studioHref, performerHref,
+    genreHref, filmsHref, watchHref, sectionTabs, resolveSub, SORTS,
     performerImageUrl, performerMeta, metadataHref, candidateView,
     metaSourceLabel, MATCH_MARKS,
+    stateOf, progressPct, isSeenAt, SEEN_FRACTION, stateLists, homeRows,
+    upNext, searchAll, makeQueue, queueCurrent, queueStep, queueMove,
+    queueRemove, queueAdd, shuffled,
   };
   root.GrabbitAdflix = api;
   if (typeof module !== 'undefined' && module.exports) module.exports = api;

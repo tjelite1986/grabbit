@@ -32,7 +32,7 @@ test('performer picture address follows the server payload map', () => {
 
 test('metadata tab, route and aimed addresses', () => {
   assert.deepEqual(FLIX.sectionTabs('metadata').map((t) => [t.id, t.current]),
-    [['films', false], ['studios', false], ['performers', false], ['metadata', true]]);
+    [['home', false], ['films', false], ['studios', false], ['performers', false], ['genres', false], ['history', false], ['favourites', false], ['metadata', true]]);
   assert.deepEqual(FLIX.resolveSub(['metadata']), { view: 'metadata' });
   assert.equal(FLIX.metadataHref({ kind: 'film', target: 'adults/S/one.mp4' }),
     '#/adflix/metadata?kind=film&target=adults%2FS%2Fone.mp4');

@@ -136,17 +136,17 @@ test('fromAdflixPerformer: adult, labelled counts, following unreported', () => 
 test('addresses, tabs and sub-route resolution', () => {
   assert.equal(FLIX.studioHref('Studio Å'), '#/adflix/studio/Studio%20%C3%85');
   assert.equal(FLIX.performerHref('Jane Doe'), '#/adflix/performer/Jane%20Doe');
-  assert.equal(FLIX.filmsHref({ actor: 'Jane Doe' }), '#/adflix?actor=Jane+Doe');
-  assert.equal(FLIX.filmsHref({}), '#/adflix');
+  assert.equal(FLIX.filmsHref({ actor: 'Jane Doe' }), '#/adflix/films?actor=Jane+Doe');
+  assert.equal(FLIX.filmsHref({}), '#/adflix/films');
   assert.deepEqual(FLIX.sectionTabs('studios').map((t) => [t.id, t.current]),
-    [['films', false], ['studios', true], ['performers', false], ['metadata', false]]);
-  assert.deepEqual(FLIX.resolveSub([]), { view: 'films' });
+    [['home', false], ['films', false], ['studios', true], ['performers', false], ['genres', false], ['history', false], ['favourites', false], ['metadata', false]]);
+  assert.deepEqual(FLIX.resolveSub([]), { view: 'home' });
   assert.deepEqual(FLIX.resolveSub(['studios']), { view: 'studios' });
   assert.deepEqual(FLIX.resolveSub(['performers']), { view: 'performers' });
   assert.deepEqual(FLIX.resolveSub(['studio', 'Studio A']), { view: 'studio', name: 'Studio A' });
   assert.deepEqual(FLIX.resolveSub(['performer', 'Jane Doe']), { view: 'performer', name: 'Jane Doe' });
-  assert.deepEqual(FLIX.resolveSub(['bogus']), { view: 'films' }, 'unknown sub paths keep the old films page');
-  assert.deepEqual(FLIX.resolveSub(['studio']), { view: 'films' });
+  assert.deepEqual(FLIX.resolveSub(['bogus']), { view: 'home' }, 'unknown sub paths land on Home (3.1.3)');
+  assert.deepEqual(FLIX.resolveSub(['studio']), { view: 'home' });
 });
 
 test('hub wiring: gated 18+ page, tabs, directories, player untouched', () => {
