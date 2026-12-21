@@ -1,5 +1,17 @@
 'use strict';
-// Grabbit 3.1.8: Privacy mode + screenshot studio.
+// Grabbit 3.1.9: Privacy mode + screenshot studio + Live Show mode.
+//
+// Live Show keeps the same placeholder/blur/names/counts/badges/scrub
+// treatment on screen continuously while scrolling or screen-sharing:
+// an html class masks real media before it can paint, a MutationObserver
+// treats newly loaded tiles incrementally, and turning it off restores
+// the exact original nodes. Live state is persisted, so a reload during
+// a demo comes back protected (the early script in index.html sets the
+// mask class before first paint); the "Live privacy on" pill is always
+// visible while it is on and tapping it turns it off. Feed limiting and
+// the watermark stay capture-only. A playing video swapped for a
+// placeholder is paused and not auto-resumed; audio (music/audiobook
+// player) keeps playing - only its cover and titles are treated.
 //
 // Why full page never worked before: the old capture handed
 // document.body to html-to-image, but html/body are height:100% and the
@@ -30,6 +42,13 @@
     names: { label: 'Names only', blurMedia: false, blurNames: true, blurCounts: false, placeholder: false, hideBadges: false, scrubIds: true, feedLimit: 0 },
     images: { label: 'Images only', blurMedia: false, blurNames: false, blurCounts: false, placeholder: true, hideBadges: false, scrubIds: false, feedLimit: 0 },
     custom: { label: 'Custom', blurMedia: true, blurNames: false, blurCounts: false, placeholder: false, hideBadges: false, scrubIds: false, feedLimit: 0 },
+  };
+  // Live Show presets: the treatment applied continuously on screen.
+  // Feed limiting/watermark are capture-only and never part of these.
+  const LIVE_PRESETS = {
+    safe: { label: 'Safe share live', placeholder: true, blurMedia: false, blurNames: true, blurCounts: true, hideBadges: true, scrubIds: true },
+    placeholders: { label: 'Placeholders only', placeholder: true, blurMedia: false, blurNames: false, blurCounts: false, hideBadges: false, scrubIds: false },
+    blur: { label: 'Blur only', placeholder: false, blurMedia: true, blurNames: true, blurCounts: true, hideBadges: false, scrubIds: false },
   };
   const MODES = ['visible', 'full', 'region', 'element'];
   const STYLES = ['blur', 'pixelate', 'redact'];
@@ -67,6 +86,10 @@
       hideBadges: bool(s.hideBadges, false),
       scrubIds: bool(s.scrubIds, false),
       watermark: bool(s.watermark, false),
+      // Live Show persists across navigation and reload (safe default
+      // for screen-sharing); the pill turns it off.
+      liveOn: bool(s.liveOn, false),
+      livePreset: LIVE_PRESETS[s.livePreset] ? s.livePreset : 'safe',
     };
   }
 
@@ -76,6 +99,14 @@
     if (name === 'custom') return { ...current, preset: 'custom' };
     return { ...current, preset: name, blurMedia: p.blurMedia, blurNames: p.blurNames, blurCounts: p.blurCounts,
       placeholder: p.placeholder, hideBadges: p.hideBadges, scrubIds: p.scrubIds, feedLimit: p.feedLimit };
+  }
+
+  // The effective treatment while Live Show is on.
+  function liveTreatment(cfg) {
+    const name = cfg && LIVE_PRESETS[cfg.livePreset] ? cfg.livePreset : 'safe';
+    const t = LIVE_PRESETS[name];
+    return { name, label: t.label, placeholder: t.placeholder, blurMedia: t.blurMedia,
+      blurNames: t.blurNames, blurCounts: t.blurCounts, hideBadges: t.hideBadges, scrubIds: t.scrubIds };
   }
 
   // Region drag: any two corners -> normalized rect, clamped to bounds.
@@ -140,20 +171,106 @@
   }
 
   // Placeholder classification: what fixed icon replaces this media?
-  // Context (tile/section class + nearby text) beats the bare tag.
-  function mediaKind(tag, className, context) {
-    const c = `${className || ''} ${context || ''}`.toLowerCase();
-    if (/avatar|profile-pic|person|creator-face/.test(c)) return 'avatar';
-    if (/audiobook|\bbook\b|stories|story-cover|chapter/.test(c)) return 'book';
-    if (/music|song|album|artist|audio-cover|track/.test(c)) return 'music';
-    if (/film|movie|adflix|poster/.test(c)) return 'film';
-    if (tag === 'VIDEO' || /video|clip|reel|short/.test(c)) return 'video';
+  //
+  // 3.1.9 root cause of the "Photo" video tiles: the hub tile puts
+  // data-kind="video" and the .play overlay on the tile link, but the
+  // old code read data-kind from the <img> inside it (always absent)
+  // and never looked at the play overlay or duration badge, so every
+  // dashboard/media video tile fell through to 'image'. tileKind now
+  // takes a descriptor of the whole tile - explicit kind attributes on
+  // the tile/card, play overlay, duration badge, tile classes, href
+  // section and file extension - in that order of trust.
+  function normKind(v) {
+    const k = String(v || '').toLowerCase();
+    if (['video', 'videos', 'clip', 'clips', 'reel', 'short'].includes(k)) return 'video';
+    if (['image', 'images', 'photo', 'photos', 'picture'].includes(k)) return 'image';
+    if (['film', 'films', 'movie', 'movies'].includes(k)) return 'film';
+    if (['music', 'song', 'songs', 'audio', 'track'].includes(k)) return 'music';
+    if (['book', 'books', 'audiobook', 'audiobooks', 'stories', 'story'].includes(k)) return 'book';
+    if (['avatar', 'profile-pic', 'creator-face'].includes(k)) return 'avatar';
+    return null;
+  }
+  // "0:32", "1:02:03" or a film runtime chip "95 min" -> label text.
+  function durationText(text) {
+    const t = String(text || '');
+    const clock = t.match(/\b\d{1,2}:\d{2}(?::\d{2})?\b/);
+    if (clock) return clock[0];
+    const mins = t.match(/\b(\d{1,4})\s*min\b/i);
+    return mins ? `${mins[1]} min` : null;
+  }
+  function tileKind(d) {
+    const desc = d || {};
+    const ctx = `${desc.nodeClass || ''} ${desc.tileClass || ''} ${desc.context || ''}`.toLowerCase();
+    const href = String(desc.href || '').toLowerCase();
+    const src = String(desc.src || '').toLowerCase(); // extension may sit in a query value
+    const explicit = normKind(desc.dataKind) || normKind(desc.uKind);
+    const filmCtx = /film-tile|adflix|(^|[\s_-])(film|movie)([\s_-]|$)/.test(ctx) || href.includes('#/adflix');
+    const bookCtx = /audio-book|audiobook|book-cover|book-card|story-cover/.test(ctx) || href.includes('#/books');
+    const musicCtx = /audio-cover|audio-row-cover|audio-card-cover|album-cover|(^|[\s_-])(music|song|album|track)([\s_-]|$)/.test(ctx) || href.includes('#/music');
+    const avatarCtx = /avatar|profile-pic|creator-face|ads-cover|creator-tile/.test(ctx);
+    if (explicit === 'avatar') return 'avatar';
+    if (/\.m4b\b/.test(src) || bookCtx) return 'book';
+    if (explicit === 'book' || explicit === 'music' || explicit === 'film') return explicit;
+    // A film tile carries data-kind="video"; the film context wins.
+    if (filmCtx) return 'film';
+    if (explicit === 'video') return 'video';
+    // An explicit image wins over a play overlay (library rows show a
+    // play button for any history item), but not over a video file.
+    if (explicit === 'image') return /\.(mp4|webm|mov|mkv|m4v)\b/.test(src) ? 'video' : 'image';
+    if (avatarCtx) return 'avatar';
+    if (musicCtx || /\.(mp3|opus|ogg|flac|m4a|wav)\b/.test(src)) return 'music';
+    if (String(desc.tag || '').toUpperCase() === 'VIDEO' || desc.hasPlay
+      || durationText(desc.duration)
+      || /tik-tile|ads-tile|adsf-tile|dm-thumb|(^|[\s_-])(video|clip|reel|short)([\s_-]|$)/.test(ctx)
+      || href.includes('#/adshortis') || href.includes('#/tik')
+      || /\.(mp4|webm|mov|mkv|m4v)\b/.test(src)) return 'video';
     return 'image';
+  }
+  function mediaKind(tag, className, context, signals) {
+    return tileKind({ tag, nodeClass: className, context, ...(signals || {}) });
   }
   const PH_LABELS = { image: 'Photo', video: 'Video', music: 'Song', book: 'Audiobook', avatar: 'Creator', film: 'Film' };
   function placeholderLabel(kind, duration) {
     const base = PH_LABELS[kind] || 'Photo';
     return duration ? `${base} ${duration}` : base;
+  }
+  // Observer roots: drop duplicates and roots already covered by an
+  // ancestor root, so one mutation batch is scanned once, not per node.
+  function dedupeRoots(roots) {
+    const list = [...new Set((roots || []).filter(Boolean))];
+    return list.filter((r) => !list.some((o) => o !== r && o.contains && o.contains(r)));
+  }
+  // Placeholder swaps: restore puts the exact original node back (same
+  // src/attrs - the original is never mutated); swaps whose placeholder
+  // left the document (route change) are pruned, never reinserted.
+  function createSwapRegistry() {
+    let swaps = [];
+    return {
+      add(ph, orig) { swaps.push([ph, orig]); },
+      prune() { swaps = swaps.filter(([ph]) => ph.isConnected); },
+      restore() {
+        swaps.forEach(([ph, orig]) => { if (ph.isConnected) ph.replaceWith(orig); });
+        swaps = [];
+      },
+      get size() { return swaps.length; },
+    };
+  }
+  // Live text scrubbing: restore only while the node still holds the
+  // scrubbed text, so a value the app updated meanwhile is never
+  // overwritten with a stale original.
+  function createScrubRegistry() {
+    const map = new Map();
+    return {
+      add(node, scrubbed) { if (!map.has(node)) map.set(node, { orig: node.textContent, scrubbed }); },
+      has(node) { return map.has(node); },
+      forget(node) { map.delete(node); },
+      get(node) { return map.get(node); },
+      restore() {
+        map.forEach(({ orig, scrubbed }, node) => { if (node.textContent === scrubbed) node.textContent = orig; });
+        map.clear();
+      },
+      get size() { return map.size; },
+    };
   }
   // Feed limiting: first N items, or first R rows at C columns, whichever
   // cap is set (both set = the smaller). Remainder collapses to +N more.
@@ -174,7 +291,7 @@
       .trim();
   }
 
-  const api = { KEY_V2, KEY_V1, PRESETS, MODES, STYLES, PH_KINDS, PH_STYLES, settings, applyPreset, normalizeRegion, capturePlan, cropRect, filename, classify, mediaKind, placeholderLabel, limitPlan, scrubText };
+  const api = { KEY_V2, KEY_V1, PRESETS, LIVE_PRESETS, MODES, STYLES, PH_KINDS, PH_STYLES, settings, applyPreset, liveTreatment, normalizeRegion, capturePlan, cropRect, filename, classify, mediaKind, tileKind, durationText, placeholderLabel, limitPlan, scrubText, dedupeRoots, createSwapRegistry, createScrubRegistry };
   root.GrabbitPrivacy = api;
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   if (typeof document === 'undefined') return;
@@ -183,6 +300,11 @@
   let deps = null;
   let on = false;
   let picker = false;
+  let live = false; // Live Show mode (persisted in cfg.liveOn)
+  // Effective treatment: Live Show preset while live, else the panel
+  // settings. Capture uses the same effective treatment.
+  const eff = () => (live ? { ...cfg, ...liveTreatment(cfg) } : cfg);
+  const active = () => on || live;
   let cfg = settings(read(KEY_V2), read(KEY_V1));
   function read(k) { try { return JSON.parse(localStorage.getItem(k) || '{}'); } catch { return {}; } }
   function save() {
@@ -197,15 +319,27 @@
   }
   const el = (tag, attrs, ...kids) => deps.h(tag, attrs, ...kids);
 
-  function markAuto() {
-    document.querySelectorAll('[data-privacy-auto]').forEach((n) => n.removeAttribute('data-privacy-auto'));
-    if (!on || (!cfg.blurNames && !cfg.blurCounts)) return;
-    const scope = document.querySelector('.app') || document.body;
-    scope.querySelectorAll('span,strong,b,small,p,h1,h2,h3,figcaption,td,li,a,div').forEach((n) => {
-      if (n.closest('[data-screenshot-hide="1"]') || n.children.length > 2) return;
-      const kind = classify(n.className && n.className.baseVal !== undefined ? '' : n.className, n.children.length ? '' : n.textContent);
-      if (kind === 'name' && cfg.blurNames) n.setAttribute('data-privacy-auto', 'name');
-      if (kind === 'count' && cfg.blurCounts) n.setAttribute('data-privacy-auto', 'count');
+  const classStr = (n) => (n && typeof n.className === 'string' ? n.className : '');
+  // Auto-blur marking. Full scan on reflect; incremental (added roots
+  // only) from the observer, so infinite scroll stays smooth.
+  function markAuto(roots, force) {
+    const e = eff();
+    if (force || !active() || (!e.blurNames && !e.blurCounts)) {
+      document.querySelectorAll('[data-privacy-auto]').forEach((n) => n.removeAttribute('data-privacy-auto'));
+      if (!active() || (!e.blurNames && !e.blurCounts)) return;
+    }
+    const scopes = roots && roots.length ? roots : [document.querySelector('.app') || document.body];
+    scopes.forEach((scope) => {
+      if (!scope || !scope.querySelectorAll) return;
+      const nodes = scope.matches && scope.matches('span,strong,b,small,p,h1,h2,h3,figcaption,td,li,a,div') ? [scope] : [];
+      scope.querySelectorAll('span,strong,b,small,p,h1,h2,h3,figcaption,td,li,a,div').forEach((n) => nodes.push(n));
+      nodes.forEach((n) => {
+        if (n.closest('[data-screenshot-hide="1"]') || n.children.length > 2) return;
+        const kind = classify(classStr(n), n.children.length ? '' : n.textContent);
+        if (kind === 'name' && e.blurNames) n.setAttribute('data-privacy-auto', 'name');
+        else if (kind === 'count' && e.blurCounts) n.setAttribute('data-privacy-auto', 'count');
+        else if (force) n.removeAttribute('data-privacy-auto');
+      });
     });
   }
 
@@ -219,32 +353,88 @@
     avatar: '<circle cx="12" cy="8" r="3.5"/><path d="M5 20c1.5-3.5 4-5 7-5s5.5 1.5 7 5"/>',
     film: '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M7 4v16M17 4v16M3 9h4M3 15h4M17 9h4M17 15h4"/>',
   };
-  let phSwaps = [];
+  const phRegistry = createSwapRegistry();
   function restorePlaceholders() {
-    phSwaps.forEach(([ph, orig]) => { if (ph.isConnected) ph.replaceWith(orig); });
-    phSwaps = [];
+    phRegistry.restore();
+    document.querySelectorAll('[data-privacy-live-ok]').forEach((n) => n.removeAttribute('data-privacy-live-ok'));
   }
-  function applyPlaceholders() {
-    restorePlaceholders();
-    if (!on || !cfg.placeholder) return;
-    const scope = document.querySelector('.app') || document.body;
-    scope.querySelectorAll('img:not([data-no-blur]), video:not([data-no-blur]), [data-media-bg]').forEach((node) => {
-      if (node.closest('[data-screenshot-hide="1"]')) return;
-      const tile = node.closest('[class*="tile"],[class*="card"],[class*="row"],li,a,figure') || node.parentElement;
-      const ctx = `${tile ? tile.className : ''} ${node.getAttribute('data-kind') || ''}`;
-      const kind = mediaKind(node.tagName, node.className && node.className.baseVal !== undefined ? '' : node.className, ctx);
-      if (cfg.phTypes[kind] === false) return;
-      const r = node.getBoundingClientRect();
-      if (!r.width || !r.height) return;
-      const dur = tile ? (tile.textContent.match(/\b\d{1,2}:\d{2}(?::\d{2})?\b/) || [])[0] : null;
-      const ph = document.createElement('div');
-      ph.className = `${typeof node.className === 'string' ? node.className : ''} privacy-placeholder ph-${kind} ph-style-${cfg.phStyle}`;
-      ph.setAttribute('data-privacy-placeholder', kind);
-      ph.style.cssText = `width:${r.width}px;height:${r.height}px;flex:none;`;
-      ph.innerHTML = `<svg viewBox="0 0 24 24" aria-hidden="true">${PH_ICONS[kind]}</svg>`
-        + (cfg.phLabel && r.width >= 72 && r.height >= 56 ? `<span>${placeholderLabel(kind, kind === 'video' || kind === 'film' ? dur : null)}</span>` : '');
-      node.replaceWith(ph);
-      phSwaps.push([ph, node]);
+  // Describe the whole tile around a media node (see tileKind): the
+  // kind attribute, play overlay and duration badge live on the tile
+  // or the universal card wrapping it, not on the img itself.
+  function describeMedia(node) {
+    const card = node.closest('.u-media-card');
+    const tile = node.closest('[class*="tile"],[class*="card"],[class*="row"],li,a,figure') || node.parentElement;
+    const scope = card || tile || node.parentElement;
+    const ctx = [];
+    let n = node;
+    for (let i = 0; i < 5 && n; i += 1) { ctx.push(classStr(n)); n = n.parentElement; }
+    const kindEl = node.closest('[data-kind],[data-u-kind]');
+    const durEl = scope && (scope.querySelector('.u-media-duration,.ads-dur,.film-dur,.dm-thumb-badge')
+      || [...scope.querySelectorAll('.tik-badge')].find((b) => durationText(b.textContent)));
+    const durAttr = node.closest('[data-duration]');
+    const inner = (node.tagName === 'IMG' || node.tagName === 'VIDEO') ? node : node.querySelector('img,video');
+    return {
+      tile,
+      desc: {
+        tag: inner ? inner.tagName : node.tagName,
+        nodeClass: classStr(node),
+        tileClass: tile ? classStr(tile) : '',
+        context: ctx.join(' '),
+        dataKind: kindEl ? (kindEl.getAttribute('data-kind') || kindEl.getAttribute('data-u-kind')) : null,
+        uKind: card ? card.getAttribute('data-u-kind') : null,
+        hasPlay: !!(scope && scope.querySelector('.play,.dm-thumb-badge,[data-play]')),
+        duration: (durEl && durEl.textContent) || (durAttr && durAttr.getAttribute('data-duration')) || null,
+        src: inner ? (inner.currentSrc || inner.getAttribute('src') || inner.getAttribute('poster')) : node.getAttribute('src'),
+        href: tile && tile.getAttribute ? tile.getAttribute('href') : null,
+      },
+      tileText: scope ? scope.textContent : '',
+    };
+  }
+  // Swap media for placeholder icons. Incremental by default: only the
+  // given roots are scanned and existing placeholders are left alone,
+  // so scrolling never re-swaps (or flashes) what is already treated.
+  // force restores everything first (settings changed).
+  function applyPlaceholders(roots, force) {
+    const e = eff();
+    if (force) restorePlaceholders();
+    if (!active() || !e.placeholder) { if (!force) restorePlaceholders(); return; }
+    phRegistry.prune();
+    const scopes = roots && roots.length ? roots : [document.querySelector('.app') || document.body];
+    const seen = new Set();
+    scopes.forEach((scope) => {
+      if (!scope || !scope.querySelectorAll) return;
+      const nodes = [];
+      if (scope.matches && scope.matches('img,video,[data-media-bg]')) nodes.push(scope);
+      scope.querySelectorAll('img:not([data-no-blur]), video:not([data-no-blur]), [data-media-bg]').forEach((n) => nodes.push(n));
+      nodes.forEach((node) => {
+        if (seen.has(node) || !node.isConnected) return;
+        seen.add(node);
+        if (node.hasAttribute('data-no-blur') || node.hasAttribute('data-privacy-placeholder')
+          || node.closest('[data-screenshot-hide="1"]')) return;
+        const { desc, tileText } = describeMedia(node);
+        const kind = tileKind(desc);
+        if (cfg.phTypes[kind] === false) { node.setAttribute('data-privacy-live-ok', '1'); return; }
+        const r = node.getBoundingClientRect();
+        const dur = durationText(desc.duration) || durationText(tileText);
+        const ph = document.createElement('div');
+        ph.className = `${classStr(node)} privacy-placeholder ph-${kind} ph-style-${cfg.phStyle}`;
+        ph.setAttribute('data-privacy-placeholder', kind);
+        // Sized nodes keep their exact box; unsized (hidden/lazy) nodes
+        // fill their tile so the swap still happens before they show.
+        ph.style.cssText = r.width && r.height
+          ? `width:${r.width}px;height:${r.height}px;flex:none;`
+          : 'width:100%;height:100%;min-height:44px;flex:none;';
+        const label = cfg.phLabel && (r.width >= 72 && r.height >= 56 || !r.width)
+          ? placeholderLabel(kind, kind === 'video' || kind === 'film' ? dur : null) : '';
+        ph.innerHTML = `<svg viewBox="0 0 24 24" aria-hidden="true">${PH_ICONS[kind]}</svg>`
+          + (label ? `<span>${label}</span>` : '');
+        // A swapped-out playing video is paused (audio must not leak
+        // behind a placeholder) and is not auto-resumed on restore.
+        node.querySelectorAll && node.querySelectorAll('video').forEach((v) => { try { v.pause(); } catch { /* not playing */ } });
+        if (node.tagName === 'VIDEO') { try { node.pause(); } catch { /* not playing */ } }
+        node.replaceWith(ph);
+        phRegistry.add(ph, node);
+      });
     });
   }
 
@@ -277,9 +467,35 @@
     return () => restores.forEach(([n, d]) => { if (d === null) n.remove(); else n.style.display = d; });
   }
 
+  // Live scrubbing uses the same scrubText, kept in a registry so
+  // turning Live Show off restores the exact original text.
+  const scrubRegistry = createScrubRegistry();
+  function scrubLive(roots, force) {
+    const e = eff();
+    if (force || !active() || !e.scrubIds) scrubRegistry.restore();
+    if (!active() || !e.scrubIds) return;
+    const scopes = roots && roots.length ? roots : [document.querySelector('.app') || document.body];
+    scopes.forEach((scope) => {
+      if (!scope || scope.nodeType !== 1) return;
+      const walker = document.createTreeWalker(scope, NodeFilter.SHOW_TEXT);
+      let n;
+      while ((n = walker.nextNode())) {
+        if (!/@|\d{8,}|https?:/.test(n.textContent)) continue;
+        if (n.parentElement && n.parentElement.closest('[data-screenshot-hide="1"],script,style')) continue;
+        const known = scrubRegistry.get(n);
+        if (known && n.textContent === known.scrubbed) continue;
+        if (known) scrubRegistry.forget(n); // app wrote new text: treat as fresh original
+        const next = scrubText(n.textContent);
+        if (next !== n.textContent.trim()) { scrubRegistry.add(n, next); n.textContent = next; }
+      }
+    });
+  }
+
   // Scrub raw ids/handles in text during capture only; restored after.
+  // While Live Show scrubbing is already on, capture reuses it.
   function scrubScope(scope) {
-    if (!cfg.scrubIds) return () => {};
+    if (live && eff().scrubIds) { scrubLive([scope]); return () => {}; }
+    if (!eff().scrubIds) return () => {};
     const changed = [];
     const walker = document.createTreeWalker(scope, NodeFilter.SHOW_TEXT);
     let n;
@@ -309,15 +525,32 @@
     return canvas;
   }
 
-  function reflect() {
-    document.body.classList.toggle('privacy-on', on);
-    document.body.classList.toggle('privacy-blur-media', on && cfg.blurMedia);
-    document.body.classList.toggle('privacy-style-redact', on && cfg.blurStyle === 'redact');
+  // Reflect state into classes + treatment. force re-treats everything
+  // (settings/preset changed); otherwise only the given roots.
+  // The html class masks real media (visibility) until it is swapped,
+  // so newly loaded/scrolled content never flashes unprotected.
+  function reflect(force, roots) {
+    const e = eff();
+    const isOn = active();
+    document.documentElement.classList.toggle('privacy-live', live);
+    document.documentElement.classList.toggle('privacy-live-ph', live && e.placeholder);
+    document.body.classList.toggle('privacy-on', isOn);
+    document.body.classList.toggle('privacy-live', live);
+    document.body.classList.toggle('privacy-blur-media', isOn && e.blurMedia);
+    document.body.classList.toggle('privacy-style-redact', isOn && cfg.blurStyle === 'redact');
     document.body.style.setProperty('--privacy-blur', `${cfg.blurStrength}px`);
-    document.body.classList.toggle('privacy-hide-badges', on && cfg.hideBadges);
-    markAuto();
-    applyPlaceholders();
+    document.body.classList.toggle('privacy-hide-badges', isOn && e.hideBadges);
+    markAuto(roots, force);
+    applyPlaceholders(roots, force);
+    scrubLive(roots, force);
     if (deps && deps.reflectPanel) deps.reflectPanel();
+  }
+  function setLive(next) {
+    live = !!next;
+    cfg.liveOn = live;
+    save();
+    reflect(true);
+    if (deps && deps.toast) deps.toast(live ? 'Live privacy on - tap the pill to turn it off' : 'Live privacy off');
   }
 
   async function loadTool() {
@@ -394,12 +627,12 @@
     if (mode === 'element') node = extra;
     if (!node) throw new Error('Nothing to capture here');
     const wasOn = on;
-    on = true; // capture always honours the privacy settings
-    reflect();
+    on = true; // capture always honours the privacy settings (live preset while live)
+    reflect(true);
     document.body.classList.add('screenshotting', 'capture-expand');
     const unlimit = limitFeeds(node);
     const unscrub = scrubScope(node);
-    const unfreeze = cfg.placeholder ? () => {} : freezeVideos(node);
+    const unfreeze = eff().placeholder ? () => {} : freezeVideos(node);
     try {
       await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
       const { canvas, plan, pageX, pageY } = await renderNode(node);
@@ -417,7 +650,7 @@
     } finally {
       unfreeze(); unscrub(); unlimit();
       document.body.classList.remove('screenshotting', 'capture-expand');
-      on = wasOn; reflect();
+      on = wasOn; reflect(true);
     }
   }
 
@@ -629,7 +862,7 @@
   }
 
   function blurSelection() {
-    if (!on) return deps.toast('Turn privacy mode on first');
+    if (!active()) return deps.toast('Turn privacy mode on first');
     const sel = window.getSelection();
     if (!sel || sel.isCollapsed || !sel.rangeCount) return deps.toast('Select some text first');
     const range = sel.getRangeAt(0);
@@ -648,14 +881,14 @@
     deps = injected;
     const fab = el('button', {
       class: 'shotfab', type: 'button', 'data-screenshot-hide': '1',
-      'aria-label': 'Privacy and screenshot', title: 'Privacy mode (drag to move, long-press to capture)',
+      'aria-label': 'Privacy and screenshot', title: 'Privacy mode (drag to move, long-press for Live Show)',
     });
     fab.append(deps.icon('shield'));
     if (cfg.fabPos) { fab.style.left = `${cfg.fabPos.x}px`; fab.style.top = `${cfg.fabPos.y}px`; fab.style.bottom = 'auto'; }
 
     const check = (label, get, set, sub) => {
       const box = el('input', { type: 'checkbox', 'aria-label': label });
-      box.addEventListener('change', () => { set(box.checked); save(); reflect(); });
+      box.addEventListener('change', () => { set(box.checked); save(); reflect(true); });
       const row = el('div', { class: sub ? 'shotrow sub' : 'shotrow' }, el('span', null, label), box);
       row._sync = () => { box.checked = get(); };
       return row;
@@ -663,7 +896,7 @@
     const seg = (label, options, get, set) => {
       const wrap = el('span', { class: 'shotseg' });
       const btns = options.map(([value, text]) => {
-        const b = el('button', { type: 'button', onclick: () => { set(value); save(); reflect(); } }, text);
+        const b = el('button', { type: 'button', onclick: () => { set(value); save(); reflect(true); } }, text);
         b._value = value;
         wrap.append(b);
         return b;
@@ -674,10 +907,10 @@
     };
 
     const master = el('input', { type: 'checkbox', 'aria-label': 'Privacy master toggle' });
-    master.addEventListener('change', () => { on = master.checked; if (!on) picker = false; reflect(); });
+    master.addEventListener('change', () => { on = master.checked; if (!on) picker = false; reflect(true); });
     const presetSel = el('select', { class: 'shotselect', 'aria-label': 'Privacy preset' },
       ...Object.entries(PRESETS).map(([v, p]) => el('option', { value: v }, p.label)));
-    presetSel.addEventListener('change', () => { cfg = applyPreset(cfg, presetSel.value); save(); reflect(); });
+    presetSel.addEventListener('change', () => { cfg = applyPreset(cfg, presetSel.value); save(); reflect(true); });
     const strength = el('input', { type: 'range', min: '4', max: '24', step: '1', 'aria-label': 'Blur strength' });
     strength.addEventListener('input', () => { cfg.blurStrength = Number(strength.value); save(); reflect(); });
     const manualRow = el('div', { class: 'shotrow', hidden: true },
@@ -688,6 +921,20 @@
       }, 'Clear'));
     const custom = () => { cfg.preset = 'custom'; };
 
+    const liveToggle = el('input', { type: 'checkbox', 'aria-label': 'Live Show mode' });
+    liveToggle.addEventListener('change', () => setLive(liveToggle.checked));
+    const liveSeg = seg('Live preset',
+      [['safe', 'Safe share live'], ['placeholders', 'Placeholders only'], ['blur', 'Blur only']],
+      () => cfg.livePreset, (v) => { cfg.livePreset = v; });
+    const liveRows = [
+      el('p', { class: 'shothead' }, 'Live Show mode'),
+      el('div', { class: 'shotrow' }, el('span', null, 'Live privacy (screen-share)'), liveToggle),
+      liveSeg,
+      el('p', { class: 'shotnote' }, 'Keeps placeholders/blur on while you scroll and navigate. '
+        + 'Stays on after a reload until you tap the "Live privacy on" pill. '
+        + 'Videos are paused behind placeholders; music/audiobook audio keeps playing. '
+        + 'Long-press the shield to toggle. Capture uses the same live preset.'),
+    ];
     const rows = [
       check('Blur images & video', () => cfg.blurMedia, (v) => { custom(); cfg.blurMedia = v; }, true),
       check('Blur names & titles', () => cfg.blurNames, (v) => { custom(); cfg.blurNames = v; }, true),
@@ -728,6 +975,7 @@
         el('button', { class: 'shotx', type: 'button', 'aria-label': 'Close', onclick: () => { panel.hidden = true; fab.classList.remove('open'); } }, '✕')),
       el('div', { class: 'shotrow' }, el('span', null, 'Master toggle'), master),
       el('div', { class: 'shotrow sub' }, el('span', null, 'Preset'), presetSel),
+      ...liveRows,
       ...rows,
       el('button', {
         class: 'shotgo', type: 'button',
@@ -738,13 +986,22 @@
           else runCapture(cfg.mode);
         },
       }, 'Capture screenshot'),
-      el('p', { class: 'shotnote' }, 'Privacy mode hides what is on screen only; it does not change the General/18+ view. Long-press the shield for a quick visible capture. Alt+Shift+S captures, Alt+Shift+P toggles this panel.'));
+      el('p', { class: 'shotnote' }, 'Privacy mode hides what is on screen only; it does not change the General/18+ view. Long-press the shield for Live Show. Alt+Shift+S captures, Alt+Shift+P toggles this panel, Alt+Shift+L toggles Live Show.'));
     panel.querySelector('h3').prepend(deps.icon('shield'));
 
+    const pill = el('button', {
+      class: 'privacy-live-pill', type: 'button', 'data-screenshot-hide': '1', hidden: true,
+      'aria-label': 'Live privacy on - tap to turn off', title: 'Live privacy on - tap to turn off',
+      onclick: () => setLive(false),
+    }, 'Live privacy on');
     deps.reflectPanel = () => {
-      fab.hidden = cfg.fabHidden;
-      if (cfg.fabHidden) panel.hidden = true;
-      fab.classList.toggle('on', on);
+      fab.hidden = cfg.fabHidden && !live;
+      if (cfg.fabHidden && !live) panel.hidden = true;
+      fab.classList.toggle('on', active());
+      fab.classList.toggle('live', live);
+      pill.hidden = !live;
+      liveToggle.checked = live;
+      if (liveSeg._sync) liveSeg._sync();
       master.checked = on;
       presetSel.value = cfg.preset;
       strength.value = String(cfg.blurStrength);
@@ -760,7 +1017,7 @@
     fab.addEventListener('pointerdown', (e) => {
       press = { x: e.clientX, y: e.clientY, moved: false, timer: setTimeout(() => {
         press = null;
-        runCapture('visible');
+        setLive(!live);
       }, 550) };
       fab.setPointerCapture(e.pointerId);
     });
@@ -794,11 +1051,12 @@
       if (!e.altKey || !e.shiftKey) return;
       if (e.code === 'KeyS') { e.preventDefault(); runCapture('visible'); }
       if (e.code === 'KeyP') { e.preventDefault(); panel.hidden = !panel.hidden; reflect(); }
+      if (e.code === 'KeyL') { e.preventDefault(); setLive(!live); }
     });
 
     // Tap to blur (word or whole element), as before.
     document.addEventListener('click', (e) => {
-      if (!on || !picker) return;
+      if (!active() || !picker) return;
       if (e.target.closest('[data-screenshot-hide="1"]')) return;
       e.preventDefault(); e.stopPropagation();
       const blurred = e.target.closest('[data-manual-blur]');
@@ -825,18 +1083,56 @@
       reflect();
     }, true);
 
-    // Keep auto-blur marking fresh as pages re-render.
-    let markTimer = null;
-    new MutationObserver(() => {
-      if (!on) return;
-      clearTimeout(markTimer);
-      markTimer = setTimeout(() => { markAuto(); applyPlaceholders(); }, 250);
-    }).observe(document.getElementById('view') || document.body, { childList: true, subtree: true });
+    // Keep treatment fresh as pages re-render: newly added subtrees
+    // only (lazy grids, infinite scroll, route changes, players),
+    // batched into one animation frame so scrolling stays smooth.
+    // The html mask class hides real media until the swap lands, so
+    // there is no flash of unprotected content between paint and swap.
+    let pendingRoots = [];
+    let pendingFrame = 0;
+    const scheduleTreat = (roots) => {
+      pendingRoots.push(...roots);
+      if (pendingFrame) return;
+      const run = () => {
+        pendingFrame = 0;
+        const batch = dedupeRoots(pendingRoots);
+        pendingRoots = [];
+        if (active()) reflect(false, batch.length ? batch : undefined);
+      };
+      // rAF lands before the next paint; the timeout covers a
+      // backgrounded tab where rAF is paused (mask hides media anyway).
+      pendingFrame = requestAnimationFrame(run);
+      setTimeout(() => { if (pendingFrame) { cancelAnimationFrame(pendingFrame); run(); } }, 120);
+    };
+    new MutationObserver((records) => {
+      if (!active()) return;
+      const roots = [];
+      records.forEach((rec) => {
+        if (rec.type === 'attributes' || rec.type === 'characterData') {
+          const t = rec.target.nodeType === 1 ? rec.target : rec.target.parentElement;
+          if (t && !t.closest('[data-screenshot-hide="1"]')) roots.push(t);
+          return;
+        }
+        rec.addedNodes.forEach((n) => {
+          if (n.nodeType !== 1) return;
+          if (n.hasAttribute('data-privacy-placeholder') || n.closest('[data-screenshot-hide="1"]')) return;
+          roots.push(n);
+        });
+      });
+      if (roots.length) scheduleTreat(roots);
+    }).observe(document.body, {
+      childList: true, subtree: true, characterData: true,
+      attributes: true, attributeFilter: ['src', 'poster'],
+    });
+    window.addEventListener('hashchange', () => {
+      if (active()) scheduleTreat([document.getElementById('view') || document.body]);
+    });
 
-    document.body.append(fab, panel);
+    document.body.append(fab, panel, pill);
     const sideBtn = document.querySelector('#privacyOpen');
     if (sideBtn) sideBtn.addEventListener('click', () => { panel.hidden = false; fab.classList.add('open'); reflect(); });
-    reflect();
+    live = !!cfg.liveOn; // persisted: reload during a demo stays protected
+    reflect(true);
   }
 
   api.init = init;

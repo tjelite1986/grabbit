@@ -930,3 +930,32 @@ body.capture-expand .f-scroll, body.capture-expand .v-info { position: static !i
 body.privacy-hide-badges .badge, body.privacy-hide-badges [class*="source-badge"],
 body.privacy-hide-badges [class*="src-badge"] { display: none !important; }
 .privacy-more { display: flex; align-items: center; justify-content: center; min-height: 44px; padding: 10px; color: var(--muted); font-size: 13px; font-weight: 600; background: var(--panel-2); border: 1px dashed var(--line); border-radius: 12px; }
+
+/* 3.1.9 Live Show mode: mask real media until swapped (no flash on
+   scroll/route change), indicator pill, wider badge hiding. */
+html.privacy-live-ph .app img:not([data-no-blur]):not([data-privacy-live-ok]),
+html.privacy-live-ph .app video:not([data-no-blur]):not([data-privacy-live-ok]),
+html.privacy-live-ph .app [data-media-bg]:not([data-no-blur]):not([data-privacy-live-ok]) { visibility: hidden !important; }
+html.privacy-live-ph .privacy-placeholder { visibility: visible !important; }
+body.privacy-live img, body.privacy-live video, body.privacy-live [data-media-bg] { transition: none !important; }
+.privacy-live-pill {
+  position: fixed; left: 50%; transform: translateX(-50%);
+  bottom: calc(14px + env(safe-area-inset-bottom)); z-index: 57;
+  padding: 8px 16px 8px 26px; border-radius: 999px; cursor: pointer;
+  background: var(--accent); color: #fff; border: 1px solid var(--accent);
+  font: inherit; font-size: 13px; font-weight: 700;
+  box-shadow: 0 6px 18px rgba(0,0,0,.45);
+}
+.privacy-live-pill::before {
+  content: ""; position: absolute; left: 11px; top: 50%; transform: translateY(-50%);
+  width: 8px; height: 8px; border-radius: 50%; background: #fff;
+}
+.privacy-live-pill[hidden] { display: none; }
+.shotfab.live { background: var(--accent); border-color: var(--accent); color: #fff; opacity: 1; }
+body.privacy-hide-badges .chip.site, body.privacy-hide-badges .chip.aud,
+body.privacy-hide-badges .u-media-source, body.privacy-hide-badges .u-media-seen,
+body.privacy-hide-badges .u-media-unseen,
+body.privacy-hide-badges [class$="-badge"] { display: none !important; }
+/* The placeholder already carries the play icon; drop the tile overlay. */
+.tile:has(> .privacy-placeholder) .play,
+.lib-thumb:has(> .privacy-placeholder) .play { display: none !important; }

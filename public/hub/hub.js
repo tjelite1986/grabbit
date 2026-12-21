@@ -1613,7 +1613,7 @@
     const q = new URLSearchParams(query || '');
     q.set('open', it.id);
     const fallback = `#/media?${q}`;
-    return h('a', { class: `tile${src ? '' : ' no-thumb'}`, 'data-kind': it.kind || null, href: it.playerHref || fallback, onclick: playerClick(it, fallback), title: [it.creator, it.title].filter(Boolean).join(' - ') },
+    return h('a', { class: `tile${src ? '' : ' no-thumb'}`, 'data-kind': it.kind || null, 'data-duration': it.duration ? clock(it.duration) : null, href: it.playerHref || fallback, onclick: playerClick(it, fallback), title: [it.creator, it.title].filter(Boolean).join(' - ') },
       src ? h('img', { src, alt: '', loading: 'lazy', 'data-media-bg': '1', onerror: dropBrokenImg }) : null,
       site ? h('span', { class: 'chip site' }, site) : null,
       it.audience === 'adult' ? h('span', { class: 'chip adult aud' }, '18+') : null,
@@ -2729,7 +2729,7 @@
           e.target.closest('li').classList.toggle('sel', e.target.checked);
           paintBulk();
         } }),
-        h(it.historyId ? 'a' : 'span', { class: `lib-thumb${src ? '' : ' no-thumb'}`, 'data-kind': it.kind || '',
+        h(it.historyId ? 'a' : 'span', { class: `lib-thumb${src ? '' : ' no-thumb'}`, 'data-kind': it.kind || '', 'data-duration': it.duration ? clock(it.duration) : null,
           href: it.historyId ? playHref(it) : null, onclick: it.historyId ? playerClick(it, playHref(it)) : null, title: it.historyId ? 'Play' : null },
           src ? h('img', { src, alt: '', loading: 'lazy', 'data-media-bg': '1', onerror: dropBrokenImg }) : null,
           it.historyId ? h('span', { class: 'play', 'aria-hidden': 'true' }, icon('play')) : null),
@@ -3029,7 +3029,7 @@
   function adsTile(it, query) {
     const q = new URLSearchParams(query || '');
     q.set('open', it.id);
-    return h('a', { class: `tile adsf-tile${it.poster ? '' : ' no-thumb'}`, 'data-kind': 'video', href: `#/adshortis?${q}`, title: [it.creator, it.title].filter(Boolean).join(' - ') },
+    return h('a', { class: `tile adsf-tile${it.poster ? '' : ' no-thumb'}`, 'data-kind': 'video', 'data-duration': it.duration ? clock(it.duration) : null, href: `#/adshortis?${q}`, title: [it.creator, it.title].filter(Boolean).join(' - ') },
       it.poster ? h('img', { src: adsFileUrl(it.id, 'poster'), alt: '', loading: 'lazy', 'data-media-bg': '1', onerror: dropBrokenImg }) : null,
       it.creator ? h('span', { class: 'chip site' }, it.creator) : null,
       h('span', { class: 'chip adult aud' }, '18+'),

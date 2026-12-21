@@ -32,8 +32,9 @@
 // v38: 3.1.3 Adflix home/watch player/queue.
 // v41: 3.1.6 privacy screenshot studio.
 // v43: 3.1.8 share-safe placeholders + feed limiting.
+// v44: 3.1.9 privacy classification fix + Live Show mode.
 // v42: 3.1.7 full-page capture black-top fix (phone drawer spacer).
-const CACHE = 'grabbit-v43';
+const CACHE = 'grabbit-v44';
 const SHELL = [
   '/',
   '/share',
