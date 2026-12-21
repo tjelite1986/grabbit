@@ -47,6 +47,7 @@ const mediaViewer = require('./media-viewer');
 const adshortisLibrary = require('./adshortis-library');
 const adflixLibrary = require('./adflix-library');
 const adflixOverrides = require('./adflix-overrides');
+const adflixState = require('./adflix-state');
 const adflixImages = require('./adflix-images');
 const tpdb = require('./tpdb');
 const { copyInto } = require('./safe-copy');
@@ -7164,6 +7165,7 @@ if (ADS_FOLDER_PAGE) app.get('/api/hub/adshortis/file', (req, res) => {
 // reaches the dashboard, general search or the nav counters.
 const ADFLIX_LIBRARY = process.env.ADFLIX_LIBRARY ? adflixLibrary.createLibrary(process.env.ADFLIX_LIBRARY) : null;
 const ADFLIX_OVERRIDES = adflixOverrides.createStore(path.join(DATA_DIR, 'adflix-overrides.json'));
+const ADFLIX_STATE = adflixState.createStore(path.join(DATA_DIR, 'adflix-state.json'));
 const ADFLIX_IMAGE_CACHE = adflixImages.createImageCache(path.join(DATA_DIR, 'adflix-image-cache'));
 const TPDB_PROVIDER = tpdb.createProvider();
 // Candidate image URLs a search just returned, so the picker can show
@@ -7259,6 +7261,10 @@ app.get('/api/hub/adflix', (req, res) => {
     total: items.length,
     items,
     performers,
+    // 3.1.3 viewing state (favourites/seen/resume/history), keyed by
+    // film id; only films still listed are reported.
+    state: Object.fromEntries(Object.entries(ADFLIX_STATE.all())
+      .filter(([id]) => items.some((i) => i.id === id))),
     tpdbConfigured: TPDB_PROVIDER.isConfigured(),
   });
 });
@@ -7302,6 +7308,26 @@ app.get('/api/hub/adflix/film-image', async (req, res) => {
   const o = ADFLIX_LIBRARY.get(id) ? ADFLIX_OVERRIDES.film(id) : null;
   if (!o || !o.imageUrl) return res.status(404).json({ ok: false, error: 'No picture available' });
   return sendAdflixRemoteImage(res, o.imageUrl);
+});
+
+// POST /api/hub/adflix/state { id, favourite?, seen?, position?,
+// duration?, watched? } -> viewing state for one listed film (3.1.3).
+// Behind the same mounted-library gate; unknown film ids are refused so
+// the store only ever holds library films. Position >=90% of duration
+// marks seen server-side too (adflix-state.js).
+app.post('/api/hub/adflix/state', (req, res) => {
+  if (!ADFLIX_LIBRARY) return adflixNotConfigured(res);
+  const body = req.body && typeof req.body === 'object' ? req.body : {};
+  if (body.action === 'clear-history') {
+    return res.json({ ok: true, removed: ADFLIX_STATE.clearHistory() });
+  }
+  const id = typeof body.id === 'string' ? body.id : '';
+  if (!ADFLIX_LIBRARY.get(id)) {
+    return res.status(404).json({ ok: false, error: 'That film is not in the Adflix library' });
+  }
+  const row = ADFLIX_STATE.update(id, body);
+  res.setHeader('Cache-Control', 'private, no-store');
+  res.json({ ok: true, id, state: row });
 });
 
 // GET /api/hub/adflix/meta/status -> whether TPDB search is configured
