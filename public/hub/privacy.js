@@ -1,5 +1,6 @@
 'use strict';
 // Grabbit 3.1.9: Privacy mode + screenshot studio + Live Show mode.
+// 3.2.3: capture keeps each distinct cover (includeQueryParams, below).
 // 3.2.2: screenshot-icon restore (no panel force-close, clamped/reset
 // position, System card API, z-index above the audio player).
 //
@@ -628,6 +629,17 @@
       width: plan.width, height: plan.height,
       canvasWidth: plan.canvasWidth, canvasHeight: plan.canvasHeight,
       pixelRatio: 1, backgroundColor: '#0b0a14', cacheBust: false,
+      // 3.2.3: html-to-image's image cache key strips the query string
+      // unless includeQueryParams is set, and every Grabbit picture is
+      // distinct only in its query (/api/thumb?url=...&pt=...,
+      // /api/library/thumb?key=..., /api/music/cover?id=...,
+      // .../file?v=poster|original). Without this the first fetched
+      // picture was cached under the bare path and repeated for every
+      // thumb in the capture (open playlist: one cover on every row),
+      // while the live page stayed varied. The library cache persists
+      // across captures, so a first parallel capture can look fine and
+      // the next one collapses to the one cached picture.
+      includeQueryParams: true,
       imagePlaceholder: placeholder,
       filter: (n) => !(n.dataset && n.dataset.screenshotHide === '1'),
     });

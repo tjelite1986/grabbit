@@ -5306,6 +5306,11 @@
           );
           const opts = {
             cacheBust: true,
+            // 3.2.3: same fix as the Hub studio - html-to-image strips the
+            // query string from its image cache key by default, and Classic
+            // thumbs are distinct only in the query (/api/thumb?url=...),
+            // so one picture repeated across the whole capture.
+            includeQueryParams: true,
             pixelRatio: Math.min(window.devicePixelRatio || 1, 2),
             backgroundColor: getComputedStyle(document.body).backgroundColor || '#0b0b0e',
             filter: (n) => !(n instanceof HTMLElement && n.dataset && n.dataset.screenshotHide === '1'),

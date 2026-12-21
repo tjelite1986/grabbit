@@ -1,5 +1,5 @@
 'use strict';
-// Grabbit music + audiobook/Stories player (3.1.4 engine, 3.2.1 player).
+// Grabbit music + audiobook/Stories player (3.1.4 engine, 3.2.3 player).
 //
 // One shared audio engine: a persistent mini bar and a full-screen Now
 // Playing view, both mounted OUTSIDE #view, so playback continues while
@@ -264,6 +264,59 @@
     }
     return mixes.slice(0, max);
   }
+  // Up next mix modes (3.2.3). Each is an honest filter/ranking over the
+  // library data Grabbit actually has (artist/album/genre/year, liked,
+  // play count) - no invented scores or external data:
+  //  similar   - the existing similarity ranking (buildMix);
+  //  familiar  - liked or already played, most played first;
+  //  discover  - never played and not liked, shared genre first;
+  //  deep-cuts - related (similarity > 0) but rarely played (<= 1 play).
+  // Only the seed's own library is eligible; seed and queued ids excluded.
+  const MIX_MODES = [
+    { id: 'similar', label: 'Similar' },
+    { id: 'familiar', label: 'Familiar' },
+    { id: 'discover', label: 'Discover' },
+    { id: 'deep-cuts', label: 'Deep cuts' },
+  ];
+  function upNextSuggestions(seed, tracks, { mode = 'similar', state = {}, excludeIds = [], limit = 12 } = {}) {
+    if (!seed || seed.kind === 'book') return [];
+    if (mode === 'similar') return buildMix(seed, tracks, { limit, state, excludeIds });
+    const excluded = new Set([seed.id, ...excludeIds]);
+    const rows = (tracks || [])
+      .filter((t) => !excluded.has(t.id) && (seed.lib || 'main') === (t.lib || 'main'))
+      .map((t) => {
+        const st = state[t.id] || {};
+        return { t, plays: st.plays || 0, liked: !!st.liked, score: similarityScore(seed, t, state) };
+      });
+    const byTitle = (a, b) => String(a.t.title || '').localeCompare(String(b.t.title || ''))
+      || String(a.t.id).localeCompare(String(b.t.id));
+    let picked;
+    if (mode === 'familiar') {
+      picked = rows.filter((r) => r.liked || r.plays > 0)
+        .sort((a, b) => (b.plays - a.plays) || (Number(b.liked) - Number(a.liked))
+          || (b.score - a.score) || byTitle(a, b));
+    } else if (mode === 'discover') {
+      picked = rows.filter((r) => !r.liked && r.plays === 0)
+        .sort((a, b) => (b.score - a.score) || byTitle(a, b));
+    } else if (mode === 'deep-cuts') {
+      picked = rows.filter((r) => r.score > 0 && r.plays <= 1)
+        .sort((a, b) => (b.score - a.score) || (a.plays - b.plays) || byTitle(a, b));
+    } else return [];
+    return picked.slice(0, limit).map((r) => r.t);
+  }
+  // Now Playing layout (3.2.3): wide gets the two-column player with an
+  // always-visible Up next panel; portrait keeps the single column with
+  // the queue as a sheet. Mirrors the audio.css media queries.
+  function npLayout(width, height) {
+    const w = Number(width) || 0; const hgt = Number(height) || 0;
+    return (w >= 900 || (w >= 700 && w > hgt)) ? 'wide' : 'portrait';
+  }
+  // Browser/Android back while Now Playing is open (3.2.3): an open sheet
+  // closes first, then the player itself; playback never stops either way.
+  function npBackAction({ fullOpen = false, sheet = null } = {}) {
+    if (!fullOpen) return null;
+    return sheet ? 'close-sheet' : 'close-player';
+  }
   const recentlyPlayed = (tracks, state = {}, limit = 12) => (tracks || [])
     .filter((t) => state[t.id] && state[t.id].playedAt)
     .sort((a, b) => state[b.id].playedAt - state[a.id].playedAt).slice(0, limit);
@@ -315,7 +368,7 @@
   // horizontal track change.
   const SWIPE_EXCLUDED = 'button, input, select, textarea, a, label, '
     + '.np-actions, .audio-chip, .np-seek-wrap, .np-controls, .np-foot, '
-    + '.np-head, .np-lyrics, .audio-controls, .audio-sheet-wrap, [data-no-swipe]';
+    + '.np-head, .np-lyrics, .np-side, .audio-controls, .audio-sheet-wrap, [data-no-swipe]';
   function swipeDirection(dx, dy) {
     if (Math.abs(dx) > 56 && Math.abs(dx) > Math.abs(dy) * 1.4) {
       return dx < 0 ? 'left' : 'right';
@@ -355,7 +408,8 @@
     searchAudio, bookProgress, shuffledOrder, nextIndex, prevIndex,
     canJoinQueue, playNextInQueue, addToQueueEnd, removeFromQueue,
     moveInQueue, clearQueueKeepingCurrent, similarityScore, buildMix,
-    mixContinuation, homeMixes, recentlyPlayed, newAdditions,
+    mixContinuation, homeMixes, MIX_MODES, upNextSuggestions, npLayout,
+    npBackAction, recentlyPlayed, newAdditions,
     menuActionsFor, deepLinkFor, bufferedFraction, SLEEP_OPTIONS,
     SWIPE_EXCLUDED, swipeDirection, dragAxis, coverDragOutcome, ICON_NAMES,
   };
@@ -428,6 +482,7 @@
     audio: new Audio(), queue: [], index: -1, shuffle: false, order: null,
     repeat: 'off', sleepAt: 0, sleepEndOfTrack: false, lastSave: 0,
     fullOpen: false, sheet: null, // sheet: 'menu'|'playlist'|'queue'|'sleep'|'overflow'
+    mixMode: 'similar', // Up next suggestion mode (MIX_MODES)
   };
   player.audio.preload = 'metadata';
   player.audio.volume = prefs.volume;
@@ -649,7 +704,36 @@
         npEls.lyricsBtn.classList.toggle('on', !npEls.lyrics.hidden);
       }),
       lyrics: h('div', { class: 'np-lyrics', hidden: true }),
+      volume: h('input', {
+        class: 'np-volume', type: 'range', min: '0', max: '100',
+        value: String(Math.round(prefs.volume * 100)), 'aria-label': 'Volume',
+      }),
+      sideTitle: h('div', { class: 'np-side-title' }, 'Up next'),
+      sideSub: h('div', { class: 'audio-sub np-side-sub' }, ''),
+      sideList: h('div', { class: 'audio-sheet-list np-side-list' }),
+      suggestTitle: h('div', { class: 'np-suggest-title' }, ''),
+      suggestList: h('div', { class: 'audio-sheet-list np-suggest-list' }),
     };
+    npEls.volume.addEventListener('input', () => {
+      prefs.volume = npEls.volume.value / 100;
+      player.audio.volume = prefs.volume;
+      prefs.save();
+    });
+    npEls.mixChips = h('div', { class: 'np-mix-chips', role: 'group', 'aria-label': 'Up next mix mode' },
+      MIX_MODES.map((m) => h('button', {
+        class: 'audio-chip np-mix-chip', type: 'button', 'data-mix-mode': m.id,
+        'aria-pressed': String(player.mixMode === m.id),
+        onclick: () => { player.mixMode = m.id; paintSideQueue(); },
+      }, m.label)));
+    npEls.sideScroll = h('div', { class: 'np-side-scroll' },
+      npEls.sideList, npEls.suggestTitle, npEls.suggestList);
+    npEls.side = shieldTouch(h('aside', {
+      class: 'np-side', 'data-no-swipe': '', 'aria-label': 'Up next',
+    },
+    h('div', { class: 'np-side-head' },
+      h('div', null, npEls.sideTitle, npEls.sideSub)),
+    npEls.mixChips,
+    npEls.sideScroll));
     npEls.likeChip = actionChip('heart', 'Like', 'Like',
       () => toggleLike(current()), 'np-chip-like');
     npEls.chips = shieldTouch(h('div', { class: 'np-actions', 'data-no-swipe': '' },
@@ -669,14 +753,21 @@
       if (Number.isFinite(a.duration) && a.duration > 0) a.currentTime = (npEls.seek.value / 1000) * a.duration;
       paintProgress();
     });
+    // Minimise (3.2.3): stored, stopPropagation, and a 48px target above
+    // the backdrop/overlay in CSS, so a tablet tap or mouse click can
+    // never be swallowed by the ambient backdrop or a gesture zone.
+    npEls.minimise = btn(icon('chevronDown', 27), 'Minimise',
+      (e) => { e.stopPropagation(); openFull(false); }, 'np-min');
     const head = shieldTouch(h('div', { class: 'np-head' },
-      btn(icon('chevronDown', 27), 'Minimise', () => openFull(false), 'np-min'),
+      npEls.minimise,
       npEls.kind,
       btn(icon('more', 25), 'More actions', () => current() && openSheet('menu', { item: current(), context: { hasQueue: true } }))));
     np = h('section', { class: 'np', 'aria-label': 'Now playing', hidden: true },
       npEls.backdrop,
       h('div', { class: 'np-inner' },
         head,
+        h('div', { class: 'np-body' },
+        h('div', { class: 'np-main' },
         npEls.coverWrap = h('div', {
           class: 'np-cover-wrap', 'data-swipe-zone': 'cover',
           'aria-label': 'Cover — swipe sideways for next or previous track, down to minimise',
@@ -694,19 +785,22 @@
           npEls.fwd30, npEls.repeat, npEls.bookmark)),
         shieldTouch(h('div', { class: 'np-foot', 'data-no-swipe': '' },
           h('button', {
-            class: 'audio-chip', type: 'button', 'aria-label': 'Queue',
+            class: 'audio-chip np-foot-queue', type: 'button', 'aria-label': 'Queue',
             onclick: () => openSheet('queue'),
           }, iconLabel('queue', 'Queue', 16)),
+          h('label', { class: 'np-volume-wrap' }, icon('volume', 19), npEls.volume),
           h('button', {
-            class: 'audio-chip', type: 'button', 'aria-label': 'Volume, speed and sleep',
+            class: 'audio-chip', type: 'button', 'aria-label': 'Speed and sleep',
             onclick: () => openSheet('overflow'),
-          }, iconLabel('sliders', 'Volume · Speed · Sleep', 16))))));
+          }, iconLabel('sliders', 'Speed · Sleep', 16))))),
+        npEls.side)));
     document.body.append(np);
     // Track change by swipe lives on the cover only (drag-follow below).
     // The rest of Now Playing keeps swipe-down-to-minimise and nothing
     // horizontal, so chips/seek/menus can never change the track.
     attachCoverDrag(npEls.coverWrap);
     addSwipe(np, { down: () => openFull(false) });
+    window.addEventListener('popstate', onNpPopState);
     return np;
   }
   // Cover drag-follow: the cover follows the finger sideways, the next or
@@ -848,12 +942,68 @@
     });
     wrap.addEventListener('pointercancel', cancel);
   }
+  // Now Playing history (3.2.3). Opening pushes one same-URL entry, so
+  // browser/Android back closes the player (sheet first, then player)
+  // instead of navigating the route behind it while the player stayed
+  // stuck on screen - the tablet hand-test fault. Playback continues and
+  // the mini bar is already there underneath. A programmatic close
+  // (chevron, swipe down, go to artist/album) hides at once and consumes
+  // the pushed entry with history.back(); navigation that must follow
+  // the close waits for that popstate (closeFullThen), so the queued
+  // traversal can never undo the new route.
+  let npPushed = false;
+  let npClosing = false;
+  let afterNpClose = null;
+  function hideFull() {
+    player.fullOpen = false;
+    if (np) np.hidden = true;
+    document.body.classList.remove('np-open');
+  }
+  function onNpPopState() {
+    if (npClosing) {
+      npClosing = false;
+      const fn = afterNpClose; afterNpClose = null;
+      if (fn) fn();
+      return;
+    }
+    const action = npBackAction({ fullOpen: player.fullOpen, sheet: player.sheet });
+    if (action === 'close-sheet') {
+      closeSheet();
+      try { history.pushState({ grabbitNp: true }, '', location.href); npPushed = true; }
+      catch { npPushed = false; }
+    } else if (action === 'close-player') {
+      npPushed = false;
+      hideFull();
+    }
+  }
   function openFull(open) {
     mountBar();
-    player.fullOpen = open && !!current();
-    np.hidden = !player.fullOpen;
-    document.body.classList.toggle('np-open', player.fullOpen);
-    if (player.fullOpen) paint();
+    const want = !!(open && current());
+    if (want === player.fullOpen) { if (want) paint(); return; }
+    if (want) {
+      player.fullOpen = true;
+      np.hidden = false;
+      document.body.classList.add('np-open');
+      try { history.pushState({ grabbitNp: true }, '', location.href); npPushed = true; }
+      catch { npPushed = false; }
+      paint();
+      if (current() && current().kind === 'music' && !data) {
+        loadData().then(() => paintSideQueue()).catch(() => {});
+      }
+    } else {
+      hideFull();
+      if (npPushed) {
+        npPushed = false;
+        npClosing = true;
+        history.back();
+      } else if (afterNpClose) {
+        const fn = afterNpClose; afterNpClose = null; fn();
+      }
+    }
+  }
+  function closeFullThen(fn) {
+    if (player.fullOpen && npPushed) { afterNpClose = fn; openFull(false); }
+    else { openFull(false); if (fn) fn(); }
   }
 
   // --- Bottom sheet (menu / playlist picker / queue / sleep / overflow) ---
@@ -945,7 +1095,7 @@
     else if (action === 'download') { closeSheet(); downloadItem(item); }
     else if (action === 'go-artist') { closeSheet(); goArtist(item); }
     else if (action === 'go-album') { closeSheet(); goAlbum(item); }
-    else if (action === 'go-book') { closeSheet(); openFull(false); location.hash = deepLinkFor(item); }
+    else if (action === 'go-book') { closeSheet(); closeFullThen(() => { location.hash = deepLinkFor(item); }); }
     else if (action === 'bookmark') { closeSheet(); addBookmark(); }
     else if (action === 'sleep') openSheet('sleep');
     else if (action === 'dismiss-queue') { closeSheet(); stop(); toast('Queue dismissed'); }
@@ -1015,7 +1165,7 @@
         onclick: () => {
           const r = clearQueueKeepingCurrent(player.queue, player.index);
           player.queue = r.queue; player.index = r.index; player.order = null;
-          paint(); paintSheet(); toast('Queue cleared');
+          paint(); refreshQueueViews(); toast('Queue cleared');
         },
       }, 'Clear queue'));
     const saveRow = isBook ? null : h('div', { class: 'audio-sheet-form' }, nameInput,
@@ -1047,7 +1197,7 @@
         icon(q.kind === 'book' ? 'book' : 'music', 22)),
     h('button', {
       class: 'audio-row-main', type: 'button',
-      onclick: () => { if (!clickSuppressed()) { playAt(i); paintSheet(); } },
+      onclick: () => { if (!clickSuppressed()) { playAt(i); refreshQueueViews(); } },
     }, h('span', { class: 'audio-row-title' }, q.title),
     h('span', { class: 'audio-sub' }, q.sub || '')),
     isCurrent ? eqBars() : null,
@@ -1059,6 +1209,66 @@
   }
   const eqBars = () => h('span', { class: 'audio-eq', 'aria-label': 'Now playing' },
     h('span'), h('span'), h('span'), h('span'));
+  // Wide-layout Up next panel (3.2.3): the same queue rows as the sheet
+  // (current highlighted, drag handle, click to play, remove), plus mix
+  // mode chips filtering honest library suggestions below. Books show
+  // chapters and no mix chips. Portrait hides the panel in CSS and keeps
+  // the queue sheet; both views refresh together.
+  function paintSideQueue() {
+    if (!npEls.sideList) return;
+    const item = current();
+    const scrollTop = npEls.sideScroll ? npEls.sideScroll.scrollTop : 0;
+    if (!item) {
+      npEls.sideList.replaceChildren();
+      npEls.suggestTitle.textContent = '';
+      npEls.suggestList.replaceChildren();
+      return;
+    }
+    const isBook = item.kind === 'book';
+    npEls.sideTitle.textContent = isBook ? 'Chapters' : 'Up next';
+    npEls.sideSub.textContent = `${player.queue.length} ${isBook ? 'chapters' : 'songs'}`;
+    npEls.mixChips.hidden = isBook;
+    npEls.mixChips.querySelectorAll('.np-mix-chip').forEach((chip) => {
+      const on = chip.dataset.mixMode === player.mixMode;
+      chip.classList.toggle('on', on);
+      chip.setAttribute('aria-pressed', String(on));
+    });
+    npEls.sideList.replaceChildren(...(player.queue.length
+      ? player.queue.map((q, i) => queueRow(q, i))
+      : [h('p', { class: 'empty' }, 'The queue is empty.')]));
+    if (isBook || !data) {
+      npEls.suggestTitle.textContent = '';
+      npEls.suggestList.replaceChildren();
+    } else {
+      const mode = MIX_MODES.find((m) => m.id === player.mixMode) || MIX_MODES[0];
+      const suggestions = upNextSuggestions(item, data.tracks, {
+        mode: player.mixMode, state: data.state,
+        excludeIds: player.queue.map((q) => q.id), limit: 8,
+      });
+      npEls.suggestTitle.textContent = suggestions.length
+        ? `${mode.label} suggestions - tap to add to queue`
+        : `No ${mode.label.toLowerCase()} suggestions in this library yet`;
+      npEls.suggestList.replaceChildren(...suggestions.map((t) => {
+        const q = trackItem(t);
+        return h('button', {
+          class: 'audio-queue-row np-suggest-row', type: 'button',
+          title: 'Add to queue', 'aria-label': `Add ${q.title} to queue`,
+          onclick: () => queueAction('add-queue', q),
+        },
+        q.cover ? h('img', { class: 'audio-cover audio-row-cover', src: q.cover, alt: '', loading: 'lazy' })
+          : h('span', { class: 'audio-cover audio-row-cover audio-cover-empty' }, icon('music', 22)),
+        h('span', { class: 'audio-row-main' },
+          h('span', { class: 'audio-row-title' }, q.title),
+          h('span', { class: 'audio-sub' }, q.sub || '')),
+        icon('plus', 19));
+      }));
+    }
+    if (npEls.sideScroll) npEls.sideScroll.scrollTop = scrollTop;
+  }
+  function refreshQueueViews() {
+    if (player.sheet === 'queue') paintSheet();
+    paintSideQueue();
+  }
   function removeQueueAt(i) {
     const wasCurrent = i === player.index;
     const r = removeFromQueue(player.queue, player.index, i);
@@ -1066,7 +1276,7 @@
     player.order = player.shuffle ? shuffledOrder(player.queue.length, player.index) : null;
     if (!player.queue.length) { stop(); closeSheet(); return; }
     if (wasCurrent) playAt(player.index);
-    else { paint(); paintSheet(); }
+    else { paint(); refreshQueueViews(); }
   }
   // Pointer drag on the handle: live-shift rows, commit on release.
   function attachQueueDrag(row, from) {
@@ -1097,7 +1307,7 @@
           player.order = player.shuffle ? shuffledOrder(player.queue.length, player.index) : null;
           paint();
         }
-        paintSheet();
+        refreshQueueViews();
       };
       document.addEventListener('pointermove', move);
       document.addEventListener('pointerup', up);
@@ -1198,7 +1408,7 @@
     toast(r.noop ? 'Already in the queue'
       : action === 'play-next' ? 'Playing next' : 'Added to queue');
     paint();
-    if (player.sheet === 'queue') paintSheet();
+    refreshQueueViews();
   }
   async function startMix(item) {
     if (!item || item.kind !== 'music') return;
@@ -1213,14 +1423,16 @@
   }
   function goArtist(item) {
     if (!item || !(item.artists || []).length) return;
-    openFull(false);
-    location.hash = `#/music/artist/${encodeURIComponent(item.artists[0])}${item.lib === 'kids' ? '?lib=kids' : ''}`;
+    closeFullThen(() => {
+      location.hash = `#/music/artist/${encodeURIComponent(item.artists[0])}${item.lib === 'kids' ? '?lib=kids' : ''}`;
+    });
   }
   function goAlbum(item) {
     if (!item || !item.album) return;
-    openFull(false);
     const artist = (item.artists || [])[0] || 'Unknown artist';
-    location.hash = `#/music/album/${encodeURIComponent(artist)}/${encodeURIComponent(item.album)}${item.lib === 'kids' ? '?lib=kids' : ''}`;
+    closeFullThen(() => {
+      location.hash = `#/music/album/${encodeURIComponent(artist)}/${encodeURIComponent(item.album)}${item.lib === 'kids' ? '?lib=kids' : ''}`;
+    });
   }
   async function shareItem(item) {
     const url = `${location.origin}${location.pathname}${deepLinkFor(item)}`;
@@ -1266,12 +1478,17 @@
     });
     paintFull(item);
     paintProgress();
+    paintSideQueue();
     if (player.sheet === 'queue') paintSheet();
     paintRowStates();
   }
   function paintFull(item) {
     if (!np) return;
     const isBook = item.kind === 'book';
+    np.classList.toggle('is-book', isBook);
+    if (document.activeElement !== npEls.volume) {
+      npEls.volume.value = String(Math.round(prefs.volume * 100));
+    }
     npEls.kind.textContent = isBook ? 'Audiobook' : 'Now playing';
     npEls.title.textContent = item.title;
     npEls.sub.textContent = item.sub || '';
