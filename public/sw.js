@@ -35,8 +35,9 @@
 // v44: 3.1.9 privacy classification fix + Live Show mode.
 // v45: 3.2.0 music player (Now Playing, sheets, queue, mix).
 // v46: 3.2.1 music player hand-test fixes (cover drag, sheet, SVG icons).
+// v47: 3.2.2 screenshot-icon restore (System card, clamped FAB, z-index).
 // v42: 3.1.7 full-page capture black-top fix (phone drawer spacer).
-const CACHE = 'grabbit-v46';
+const CACHE = 'grabbit-v47';
 const SHELL = [
   '/',
   '/share',

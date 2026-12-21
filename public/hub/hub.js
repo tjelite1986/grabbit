@@ -7200,6 +7200,53 @@
       h('p', { class: 'muted sys-sub' }, 'Everything Classic does now lives in the Hub: advanced per-download options, history, playlists, site search, health, supported sites, cookies, rules, download defaults, notifications, the retry queue, the music library, the share target and privacy mode. Classic stays reachable by its direct address as a fallback.'),
       h('p', null, h('a', { class: 'btn ghost', href: '/classic/' }, 'Open the classic view')));
   }
+  // 3.2.2: restore path for the floating privacy/screenshot shield. The
+  // icon can be hidden from its own panel or stranded off-screen by a
+  // position saved on another screen size; this card always brings it
+  // back (show/hide, open the panel, reset the position) through the
+  // GrabbitPrivacy API, and degrades to a plain note if that is absent.
+  function privacyCard() {
+    const api = window.GrabbitPrivacy;
+    const available = !!(api && api.setFabHidden && api.openPanel && api.resetFabPos && api.fabHidden);
+    const status = h('p', { class: 'muted sys-sub' }, '');
+    const paintStatus = () => {
+      status.textContent = !available
+        ? 'The privacy panel is not loaded in this view. The menu Privacy button and Alt+Shift+P open it in the Hub.'
+        : api.fabHidden()
+          ? 'The floating shield button is hidden right now. Show it here, or open the panel and turn Floating button back on.'
+          : 'The floating shield button is shown (bottom-left; drag it to move, long-press for Live Show). If it ever disappears, restore it here.';
+    };
+    const toggle = h('button', { class: 'btn ghost small', type: 'button' }, '');
+    const paintToggle = () => {
+      toggle.textContent = available && api.fabHidden() ? 'Show screenshot button' : 'Hide screenshot button';
+      toggle.disabled = !available;
+    };
+    toggle.addEventListener('click', () => {
+      if (!available) return;
+      api.setFabHidden(!api.fabHidden());
+      paintToggle();
+      paintStatus();
+    });
+    const open = h('button', {
+      class: 'btn ghost small', type: 'button',
+      onclick: () => { if (available) api.openPanel(); },
+    }, 'Open privacy panel');
+    open.disabled = !available;
+    const reset = h('button', {
+      class: 'btn ghost small', type: 'button',
+      onclick: () => { if (available) api.resetFabPos(); },
+    }, 'Reset icon position');
+    reset.disabled = !available;
+    paintToggle();
+    paintStatus();
+    return card('Privacy & screenshot', 'shield', null,
+      h('p', { class: 'muted sys-sub' },
+        'Privacy mode and the screenshot studio live behind the floating shield icon. '
+        + 'Hiding it, or a position saved on a larger screen, must never strand it: '
+        + 'restore it from this card, the menu Privacy button, or Alt+Shift+P.'),
+      status,
+      h('div', { class: 'sys-actions' }, toggle, open, reset));
+  }
   function systemOverview() {
     const health = DASH.healthLine(state.health, state.summary);
     const dests = SYS.destinations(state.health, state.media);
@@ -7217,6 +7264,7 @@
       h('p', { class: 'health-line' },
         h('span', { class: `dot ${health.tone === 'ok' ? 'ok' : health.tone === 'warn' ? 'warn' : health.tone === 'bad' ? 'bad' : ''}` }),
         health.parts.join(' · ')),
+      privacyCard(),
       classicNote(),
     ];
   }

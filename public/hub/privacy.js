@@ -1,5 +1,7 @@
 'use strict';
 // Grabbit 3.1.9: Privacy mode + screenshot studio + Live Show mode.
+// 3.2.2: screenshot-icon restore (no panel force-close, clamped/reset
+// position, System card API, z-index above the audio player).
 //
 // Live Show keeps the same placeholder/blur/names/counts/badges/scrub
 // treatment on screen continuously while scrolling or screen-sharing:
@@ -52,6 +54,22 @@
   };
   const MODES = ['visible', 'full', 'region', 'element'];
   const STYLES = ['blur', 'pixelate', 'redact'];
+
+  // 3.2.2: keep the floating shield fully on screen. A position saved on
+  // a larger or rotated screen used to stay off-screen forever (settings()
+  // only clamped >= 0 and load/resize never re-clamped), and with the
+  // button hidden there was no way back at all. Pure so tests can pin it:
+  // null/invalid stays null (default corner), a viewport too small for
+  // size+margin clamps to the origin edge instead of going negative.
+  function clampFabPos(pos, vw, vh, size = 38, margin = 8) {
+    if (!pos || !Number.isFinite(pos.x) || !Number.isFinite(pos.y)) return null;
+    const maxX = Math.max(0, (Number(vw) || 0) - size - margin);
+    const maxY = Math.max(0, (Number(vh) || 0) - size - margin);
+    return {
+      x: Math.min(Math.max(Math.min(margin, maxX), pos.x), maxX),
+      y: Math.min(Math.max(Math.min(margin, maxY), pos.y), maxY),
+    };
+  }
 
   function settings(stored, legacy) {
     const s = stored && typeof stored === 'object' ? stored : {};
@@ -291,7 +309,13 @@
       .trim();
   }
 
-  const api = { KEY_V2, KEY_V1, PRESETS, LIVE_PRESETS, MODES, STYLES, PH_KINDS, PH_STYLES, settings, applyPreset, liveTreatment, normalizeRegion, capturePlan, cropRect, filename, classify, mediaKind, tileKind, durationText, placeholderLabel, limitPlan, scrubText, dedupeRoots, createSwapRegistry, createScrubRegistry };
+  const api = { KEY_V2, KEY_V1, PRESETS, LIVE_PRESETS, MODES, STYLES, PH_KINDS, PH_STYLES, settings, applyPreset, liveTreatment, normalizeRegion, capturePlan, cropRect, filename, classify, mediaKind, tileKind, durationText, placeholderLabel, limitPlan, scrubText, dedupeRoots, createSwapRegistry, createScrubRegistry, clampFabPos };
+  // 3.2.2 restore API. Guarded stubs until init() wires the real ones, so
+  // the System card (or any caller) can never throw on a half-loaded hub.
+  api.openPanel = () => false;
+  api.setFabHidden = () => false;
+  api.resetFabPos = () => false;
+  api.fabHidden = () => false;
   root.GrabbitPrivacy = api;
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   if (typeof document === 'undefined') return;
@@ -884,7 +908,29 @@
       'aria-label': 'Privacy and screenshot', title: 'Privacy mode (drag to move, long-press for Live Show)',
     });
     fab.append(deps.icon('shield'));
-    if (cfg.fabPos) { fab.style.left = `${cfg.fabPos.x}px`; fab.style.top = `${cfg.fabPos.y}px`; fab.style.bottom = 'auto'; }
+    // 3.2.2: a moved shield keeps its (clamped) coordinates; an unmoved
+    // one stays in the CSS default corner, which lifts above the audio
+    // mini-bar via body.has-audio-bar. Clamping runs on init and on
+    // resize/rotation, and the corrected position is saved, so a spot
+    // saved on a bigger screen can never strand the icon off-screen.
+    const applyFabPos = () => {
+      if (!cfg.fabPos) {
+        fab.classList.remove('moved');
+        fab.style.left = ''; fab.style.top = ''; fab.style.bottom = '';
+        return;
+      }
+      const clamped = clampFabPos(cfg.fabPos, window.innerWidth, window.innerHeight);
+      if (!clamped) { cfg.fabPos = null; applyFabPos(); return; }
+      if (clamped.x !== cfg.fabPos.x || clamped.y !== cfg.fabPos.y) {
+        cfg.fabPos = clamped;
+        save();
+      }
+      fab.classList.add('moved');
+      fab.style.left = `${clamped.x}px`; fab.style.top = `${clamped.y}px`; fab.style.bottom = 'auto';
+    };
+    applyFabPos();
+    window.addEventListener('resize', applyFabPos);
+    window.addEventListener('orientationchange', applyFabPos);
 
     const check = (label, get, set, sub) => {
       const box = el('input', { type: 'checkbox', 'aria-label': label });
@@ -935,6 +981,10 @@
         + 'Videos are paused behind placeholders; music/audiobook audio keeps playing. '
         + 'Long-press the shield to toggle. Capture uses the same live preset.'),
     ];
+    const fabNote = el('p', { class: 'shotnote', hidden: true },
+      'The floating shield is hidden. This panel stays reachable from '
+      + 'System > Privacy & screenshot, the menu Privacy button, or Alt+Shift+P - '
+      + 'turn Floating button back on here or there to restore the icon.');
     const rows = [
       check('Blur images & video', () => cfg.blurMedia, (v) => { custom(); cfg.blurMedia = v; }, true),
       check('Blur names & titles', () => cfg.blurNames, (v) => { custom(); cfg.blurNames = v; }, true),
@@ -959,7 +1009,15 @@
       check('Hide source badges', () => cfg.hideBadges, (v) => { custom(); cfg.hideBadges = v; }, true),
       check('Scrub ids & handles in capture', () => cfg.scrubIds, (v) => { custom(); cfg.scrubIds = v; }, true),
       check('Watermark: Grabbit example', () => cfg.watermark, (v) => { cfg.watermark = v; }, true),
-      check('Floating button', () => !cfg.fabHidden, (v) => { cfg.fabHidden = !v; }),
+      check('Floating button', () => !cfg.fabHidden, (v) => {
+        cfg.fabHidden = !v;
+        // Hiding keeps this panel open (3.2.2): the note below and this
+        // toast name the way back, instead of the old one-way trap.
+        if (deps && deps.toast) deps.toast(cfg.fabHidden
+          ? 'Screenshot button hidden - restore it in System > Privacy & screenshot, or menu Privacy'
+          : 'Screenshot button shown');
+      }),
+      fabNote,
       el('p', { class: 'shothead' }, 'Capture'),
       seg('Mode', [['visible', 'Visible'], ['full', 'Full page'], ['region', 'Region'], ['element', 'Card']], () => cfg.mode, (v) => { cfg.mode = v; }),
       check('Include navigation', () => cfg.includeNav, (v) => { cfg.includeNav = v; }),
@@ -996,7 +1054,12 @@
     }, 'Live privacy on');
     deps.reflectPanel = () => {
       fab.hidden = cfg.fabHidden && !live;
-      if (cfg.fabHidden && !live) panel.hidden = true;
+      // 3.2.2: never force-close the panel when the button is hidden.
+      // That made the only restore toggle unreachable (the sidebar
+      // Privacy button opened the panel and reflect() closed it in the
+      // same tick). The panel is the restore path, so it stays open.
+      fabNote.hidden = !cfg.fabHidden;
+      fab.classList.toggle('open', !panel.hidden);
       fab.classList.toggle('on', active());
       fab.classList.toggle('live', live);
       pill.hidden = !live;
@@ -1026,10 +1089,10 @@
       if (Math.abs(e.clientX - press.x) + Math.abs(e.clientY - press.y) > 8) {
         press.moved = true;
         clearTimeout(press.timer);
-        const x = Math.max(0, Math.min(window.innerWidth - 44, e.clientX - 19));
-        const y = Math.max(0, Math.min(window.innerHeight - 44, e.clientY - 19));
-        fab.style.left = `${x}px`; fab.style.top = `${y}px`; fab.style.bottom = 'auto';
-        cfg.fabPos = { x, y };
+        const pos = clampFabPos({ x: e.clientX - 19, y: e.clientY - 19 }, window.innerWidth, window.innerHeight);
+        fab.classList.add('moved');
+        fab.style.left = `${pos.x}px`; fab.style.top = `${pos.y}px`; fab.style.bottom = 'auto';
+        cfg.fabPos = pos;
       }
     });
     let lastPointerToggle = 0;
@@ -1129,8 +1192,29 @@
     });
 
     document.body.append(fab, panel, pill);
+    // 3.2.2 restore API for the System card: the panel, the show/hide
+    // switch and the position reset must all work with no FAB on screen.
+    api.openPanel = () => { panel.hidden = false; reflect(); return true; };
+    api.fabHidden = () => !!cfg.fabHidden;
+    api.setFabHidden = (hidden) => {
+      cfg.fabHidden = !!hidden;
+      save();
+      reflect(true); // panel deliberately left as-is when hiding
+      if (deps && deps.toast) deps.toast(cfg.fabHidden
+        ? 'Screenshot button hidden - restore it in System > Privacy & screenshot, or menu Privacy'
+        : 'Screenshot button shown');
+      return cfg.fabHidden;
+    };
+    api.resetFabPos = () => {
+      cfg.fabPos = null;
+      save();
+      applyFabPos();
+      reflect();
+      if (deps && deps.toast) deps.toast('Screenshot icon position reset');
+      return true;
+    };
     const sideBtn = document.querySelector('#privacyOpen');
-    if (sideBtn) sideBtn.addEventListener('click', () => { panel.hidden = false; fab.classList.add('open'); reflect(); });
+    if (sideBtn) sideBtn.addEventListener('click', () => api.openPanel());
     live = !!cfg.liveOn; // persisted: reload during a demo stays protected
     reflect(true);
   }

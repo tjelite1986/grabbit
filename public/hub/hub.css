@@ -662,19 +662,26 @@ button.btn.ghost.small.on { border-color: var(--accent); color: var(--text); fon
    (Classic's shotfab). The panel rides above it. */
 .shotfab {
   position: fixed; left: 14px; bottom: calc(14px + env(safe-area-inset-bottom));
-  z-index: 55; width: 38px; height: 38px; border-radius: 999px;
+  z-index: 75; width: 38px; height: 38px; border-radius: 999px;
   display: grid; place-items: center; cursor: pointer;
   background: var(--panel-2); border: 1px solid var(--line); color: var(--muted);
   box-shadow: 0 6px 18px rgba(0,0,0,.4); opacity: .55;
 }
 .shotfab[hidden] { display: none; }
+/* 3.2.2: fab/panel/pill sit above the audio mini-bar (60) and Now
+   Playing (70), below sheets (85), region pick (90) and preview (95).
+   An unmoved shield/panel also lifts clear of the mini-bar itself; a
+   dragged (.moved) shield keeps its clamped coordinates. */
+body.has-audio-bar .shotfab:not(.moved) { bottom: calc(84px + env(safe-area-inset-bottom)); }
+body.has-audio-bar .shotpanel { bottom: calc(130px + env(safe-area-inset-bottom)); }
+body.has-audio-bar .privacy-live-pill { bottom: calc(84px + env(safe-area-inset-bottom)); }
 .side-privacy { background: none; border: 0; color: inherit; font: inherit; cursor: pointer; padding: 0; }
 .shotfab svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 2; }
 .shotfab.open { opacity: 1; }
 .shotfab.on { background: var(--accent); border-color: var(--accent); color: #fff; opacity: 1; }
 .shotpanel {
   position: fixed; left: 14px; bottom: calc(60px + env(safe-area-inset-bottom));
-  z-index: 56; width: min(280px, calc(100vw - 28px));
+  z-index: 76; width: min(280px, calc(100vw - 28px));
   max-height: min(70vh, 460px); overflow-y: auto; overscroll-behavior: contain;
   background: var(--panel); border: 1px solid var(--line); border-radius: 14px;
   padding: 12px 14px; box-shadow: 0 12px 36px rgba(0,0,0,.55);
@@ -940,7 +947,7 @@ html.privacy-live-ph .privacy-placeholder { visibility: visible !important; }
 body.privacy-live img, body.privacy-live video, body.privacy-live [data-media-bg] { transition: none !important; }
 .privacy-live-pill {
   position: fixed; left: 50%; transform: translateX(-50%);
-  bottom: calc(14px + env(safe-area-inset-bottom)); z-index: 57;
+  bottom: calc(14px + env(safe-area-inset-bottom)); z-index: 77;
   padding: 8px 16px 8px 26px; border-radius: 999px; cursor: pointer;
   background: var(--accent); color: #fff; border: 1px solid var(--accent);
   font: inherit; font-size: 13px; font-weight: 700;
