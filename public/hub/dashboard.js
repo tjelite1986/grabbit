@@ -112,6 +112,7 @@
     media: 'Library',
     library: 'Library',
     music: 'Library',
+    books: 'Library',
     tikshortis: 'Library',
     social: 'Library',
     adshortis: 'Library',

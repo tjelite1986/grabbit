@@ -427,6 +427,9 @@
   // before this file): aggregation of the loaded film list only. Pure
   // shaping; loading and the player stay here.
   const FLIX = window.GrabbitAdflix;
+  // 3.1.4 music + audiobook/Stories players (public/hub/audio.js):
+  // persistent bottom bar outside #view, section pages delegate there.
+  const AUDIO = window.GrabbitAudio;
   // Grouped Library / Manage / System (dashboard.js navSection). Every page
   // keeps its route id, label and href; the System group is the one System
   // page since P3a (Settings/Distribution/Conversion alias to its tabs).
@@ -437,7 +440,8 @@
     { id: 'media', label: 'Media', icon: 'media', view: viewMedia },
     { id: 'library', label: 'Library', icon: 'tags', ownData: true, view: viewLibrary },
     // P3d: Classic's music log (main/kids libraries, retag, rescan).
-    { id: 'music', label: 'Music library', icon: 'audio', ownData: true, view: viewMusic },
+    { id: 'music', label: 'Music', icon: 'audio', ownData: true, view: viewMusic },
+    { id: 'books', label: 'Audiobooks & Stories', icon: 'audio', ownData: true, view: viewBooks },
     // Native (Grabbit 3.0, public/hub/tik/) or framed (2.2), from TIKSHORTIS_MODE.
     { id: 'tikshortis', label: 'TikShortis', icon: 'play', ownData: true, show: () => !!tikEmbed() || tikIsNative(), view: viewTikshortisPage, subnav: () => (tikIsNative() ? tikNative.subnav(route()) : null) },
     // Grabbit 3.0 phase 2 (public/hub/social/), from EGRAM_MODE. General only.
@@ -2305,13 +2309,25 @@
     return el;
   }
 
-  function viewMusic() {
-    return [
-      h('h1', null, 'Music library'),
+  function viewMusic(params, r) {
+    // 3.1.4: the player sections live in audio.js; the old music log
+    // (main/kids, retag, rescan, saved download playlists) stays as its
+    // Library log tab so nothing from Classic parity is lost.
+    const logView = () => [
+      h('h1', null, 'Music'),
+      h('div', { class: 'toolbar audio-tabs', role: 'navigation' },
+        h('a', { class: 'btn small ghost', href: '#/music' }, 'Home'),
+        h('a', { class: 'btn small', href: '#/music/log', 'aria-current': 'page' }, 'Library log')),
       h('p', { class: 'lead' }, 'The music log: main and kids libraries, tag editing and rescans. Saved playlists below feed the same libraries.'),
       musicCard(),
       state.playlists && state.playlists.length ? [h('div', { style: 'height:18px' }), savedPlaylistsCard()] : null,
     ];
+    if (!AUDIO) return logView();
+    return AUDIO.viewMusic(r, () => render(false), logView);
+  }
+  function viewBooks(params, r) {
+    if (!AUDIO) return [h('h1', null, 'Audiobooks & Stories'), h('p', { class: 'empty' }, 'Player module did not load.')];
+    return AUDIO.viewBooks(r, () => render(false));
   }
 
   function viewQueue() {

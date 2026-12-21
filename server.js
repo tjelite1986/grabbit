@@ -48,6 +48,8 @@ const adshortisLibrary = require('./adshortis-library');
 const adflixLibrary = require('./adflix-library');
 const adflixOverrides = require('./adflix-overrides');
 const adflixState = require('./adflix-state');
+const audioLibrary = require('./audio-library');
+const audioState = require('./audio-state');
 const adflixImages = require('./adflix-images');
 const tpdb = require('./tpdb');
 const { copyInto } = require('./safe-copy');
@@ -7328,6 +7330,115 @@ app.post('/api/hub/adflix/state', (req, res) => {
   const row = ADFLIX_STATE.update(id, body);
   res.setHeader('Cache-Control', 'private, no-store');
   res.json({ ok: true, id, state: row });
+});
+
+
+// --- Audio players (3.1.4): music + audiobooks/Stories ---------------------
+// General-audience libraries (Navidrome main/kids, audiobooks, stories,
+// other audio). The music side reads the existing music log; the book side
+// scans the Author/Book and Show/episode trees read-only. Listening state
+// (liked, resume, history, finished, bookmarks, playlists) is one additive
+// store; ids are only accepted for listed items. Kids tracks stay in their
+// own lib value end to end and never mix into the main list.
+const AUDIO_STATE = audioState.createStore(path.join(DATA_DIR, 'audio-state.json'));
+const AUDIO_ROOTS = { audiobooks: AUDIOBOOKS_DIR, stories: AUDIO_STORIES_DIR, audio: AUDIO_OTHER_DIR };
+let audioBooksCache = { at: 0, books: [] };
+function audioBooks(fresh = false) {
+  if (fresh || Date.now() - audioBooksCache.at > 30000) {
+    audioBooksCache = { at: Date.now(), books: audioLibrary.scanBooks(AUDIO_ROOTS) };
+  }
+  return audioBooksCache.books;
+}
+const musicItemId = (t) => `music:${t.lib}:${t.id}`;
+function audioKnownIds() {
+  const ids = new Set();
+  for (const t of readMusic()) if (!t.missing) ids.add(musicItemId(t));
+  for (const b of audioBooks()) for (const p of b.parts) ids.add(p.id);
+  return ids;
+}
+
+// GET /api/hub/audio -> tracks (main + kids, lib-labelled), books/stories,
+// listening state and playlists in one payload for both player sections.
+app.get('/api/hub/audio', (req, res) => {
+  const tracks = readMusic().filter((t) => !t.missing).map((t) => ({
+    id: musicItemId(t), trackId: t.id, lib: t.lib, title: t.title || t.filename,
+    artists: t.artists || [], album: t.album || null, year: t.year || null,
+    genres: t.genres || [], duration: t.duration || null, addedAt: t.time || null,
+    cover: `/api/music/cover?id=${encodeURIComponent(t.id)}`,
+    src: `/api/hub/audio/file?id=${encodeURIComponent(musicItemId(t))}`,
+  }));
+  const books = audioBooks(req.query.fresh === '1').map((b) => ({
+    ...b,
+    cover: b.cover ? `/api/hub/audio/cover?id=${encodeURIComponent(b.cover)}` : null,
+    parts: b.parts.map((p) => ({ ...p, src: `/api/hub/audio/file?id=${encodeURIComponent(p.id)}` })),
+  }));
+  res.setHeader('Cache-Control', 'private, no-store');
+  res.json({ ok: true, tracks, books, state: AUDIO_STATE.all(), playlists: AUDIO_STATE.playlists() });
+});
+
+// GET /api/hub/audio/file?id=<item id> -> the audio file, Range supported
+// by sendFile. Music resolves through the log row (never a client path);
+// book parts resolve inside their library root only.
+app.get('/api/hub/audio/file', (req, res) => {
+  const id = String(req.query.id || '');
+  let file = null;
+  const m = id.match(/^music:(main|kids):(.+)$/);
+  if (m) {
+    const row = readMusic().find((t) => t.id === m[2] && t.lib === m[1] && !t.missing);
+    if (row) {
+      const root = path.resolve(NAV_LIBS[row.lib]);
+      const candidate = path.resolve(root, row.file || '');
+      if (candidate.startsWith(root + path.sep) && audioLibrary.AUDIO_RE.test(candidate)) {
+        try {
+          const real = fs.realpathSync(candidate);
+          if (real.startsWith(fs.realpathSync(root) + path.sep)) file = real;
+        } catch { file = null; }
+      }
+    }
+  } else {
+    file = audioLibrary.resolveAudioFile(AUDIO_ROOTS, id);
+  }
+  if (!file) return res.status(404).json({ ok: false, error: 'That audio item is not in the library' });
+  res.setHeader('Cache-Control', 'private, no-store');
+  return res.sendFile(file);
+});
+
+// GET /api/hub/audio/cover?id=<book cover id> -> cover.jpg beside a book.
+app.get('/api/hub/audio/cover', (req, res) => {
+  const file = audioLibrary.resolveAudioFile(AUDIO_ROOTS, String(req.query.id || ''), { image: true });
+  if (!file) return res.status(404).end();
+  res.setHeader('Cache-Control', 'private, max-age=86400');
+  return res.sendFile(file);
+});
+
+// POST /api/hub/audio/state { id, liked?, finished?, position?, duration?,
+// played?, bookmark?, removeBookmark? } for one listed item.
+app.post('/api/hub/audio/state', (req, res) => {
+  const body = req.body && typeof req.body === 'object' ? req.body : {};
+  const id = typeof body.id === 'string' ? body.id : '';
+  if (!audioKnownIds().has(id)) {
+    return res.status(404).json({ ok: false, error: 'That audio item is not in the library' });
+  }
+  const row = AUDIO_STATE.update(id, body);
+  res.setHeader('Cache-Control', 'private, no-store');
+  res.json({ ok: true, id, state: row });
+});
+
+// POST /api/hub/audio/playlists { action: create|rename|add|remove|delete,
+// id?, name?, trackId? } -> owner playlists of music tracks.
+app.post('/api/hub/audio/playlists', (req, res) => {
+  const body = req.body && typeof req.body === 'object' ? req.body : {};
+  let result = null;
+  if (body.action === 'create') result = AUDIO_STATE.createPlaylist(body.name);
+  else if (['rename', 'add', 'remove', 'delete'].includes(body.action)) {
+    if (body.action === 'add' && !audioKnownIds().has(String(body.trackId || ''))) {
+      return res.status(404).json({ ok: false, error: 'That track is not in the library' });
+    }
+    result = AUDIO_STATE.playlistAction(String(body.id || ''), body.action, body);
+  }
+  if (!result) return res.status(400).json({ ok: false, error: 'Playlist action refused' });
+  res.setHeader('Cache-Control', 'private, no-store');
+  res.json({ ok: true, result, playlists: AUDIO_STATE.playlists() });
 });
 
 // GET /api/hub/adflix/meta/status -> whether TPDB search is configured
