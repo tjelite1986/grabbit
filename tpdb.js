@@ -101,23 +101,14 @@ const extrasOf = (row) => {
   const e = row && (row.extras || row.extra);
   return e && typeof e === 'object' ? e : {};
 };
-// SceneResource artwork: background/background_back {full,large,...},
-// back_image, image (wide) and posters {...}, poster_image, poster
-// (portrait). Blank thumbs came from reading only image/poster.
-function backdropOf(row) {
-  if (!row || typeof row !== 'object') return null;
-  const bg = row.background && typeof row.background === 'object' ? row.background : {};
-  const bb = row.background_back && typeof row.background_back === 'object' ? row.background_back : {};
-  return httpsUrl(row.backdropUrl || row.back_image || bb.full || bb.large || bg.full || bg.large
-    || bg.medium || row.image || row.backdrop);
-}
-function posterOf(row) {
-  if (!row || typeof row !== 'object') return null;
-  const posters = row.posters && typeof row.posters === 'object' && !Array.isArray(row.posters)
-    ? row.posters : {};
-  return httpsUrl(row.posterUrl || row.poster_image || posters.full || posters.large
-    || posters.medium || row.poster || row.thumb || row.thumbnail);
-}
+// SceneResource/MovieResource artwork (3.2.8 front/back mapping in
+// adflix-performers.js coverOf): front = posters/poster_image/poster
+// (portrait) + background (wide); back = background_back + back_image.
+// The old backdropOf preferred the back fields, so movie tiles showed
+// the back cover. backdropOf/posterOf are front-only now.
+const coverOf = (row, kind) => performers.coverOf(row, kind);
+const backdropOf = (row) => coverOf(row, 'scene').backdropUrl;
+const posterOf = (row) => coverOf(row, 'movie').posterUrl;
 // Enum-ish values (FEMALE, TRANSGENDER_FEMALE, CAUCASIAN) read as words.
 const prettyEnum = (v) => {
   const t = asText(v, 80);
@@ -157,9 +148,12 @@ function sceneCandidate(row, kind) {
     rating: performers.ratingOf(row.rating ?? row.score),
     genres: namesOf(row.tags, (t) => t && (t.name || t)),
     actors: namesOf(row.performers, (p) => p && (p.name || (p.parent && p.parent.name))),
-    imageUrl: backdropOf(row) || posterOf(row),
-    backdropUrl: backdropOf(row),
-    posterUrl: posterOf(row),
+    performers: performers.performersOf(row).map((perf) => ({
+      name: perf.name,
+      gender: perf.gender ? prettyEnum(perf.gender) : null,
+    })),
+    // Front cover primary; back only as a labelled fallback.
+    ...coverOf(row, kind),
   };
 }
 
@@ -253,12 +247,15 @@ function filmographyRows(row, extra, kind) {
       return c ? {
         kind, providerId: c.providerId, numericId: c.numericId, slug: c.slug,
         title: c.title, year: c.year, date: c.date, studio: c.studio,
-        rating: c.rating, durationMin: c.runtime, imageUrl: c.imageUrl,
+        rating: c.rating, durationMin: c.runtime, performers: c.performers,
+        imageUrl: c.imageUrl, frontUrl: c.frontUrl, backUrl: c.backUrl,
+        posterUrl: c.posterUrl, backdropUrl: c.backdropUrl, coverSide: c.coverSide,
       } : (r && clean(r.title || r.name, 300) ? {
         kind, providerId: null, title: clean(r.title || r.name, 300),
         year: yearOf(r.year) || yearOf(dateOf(r.date)), date: dateOf(r.date),
         studio: clean(r.site && r.site.name, 200) || clean(r.studio, 200),
-        imageUrl: backdropOf(r) || posterOf(r),
+        performers: performers.performersOf(r),
+        ...coverOf(r, kind),
       } : null);
     })
     .filter(Boolean)
@@ -439,10 +436,83 @@ function sceneDetail(row, kind) {
       .map((r) => scenePerformer(r, c.date)).filter(Boolean).slice(0, 40),
     backdropUrl: c.backdropUrl,
     posterUrl: c.posterUrl,
+    frontUrl: c.frontUrl,
+    backUrl: c.backUrl,
+    coverSide: c.coverSide,
     imageUrl: c.imageUrl,
     added: dateOf(row.created || row.created_at || row.added),
     sourceUrl: httpsUrl(row.url),
     tpdbUrl: `https://theporndb.net/${kind === 'movie' ? 'movies' : 'scenes'}/${encodeURIComponent(c.slug || c.providerId)}`,
+  };
+}
+
+
+// --- Sites = studios (3.2.8) ------------------------------------------
+// A library studio links to a TPDB site. SiteResource shape: id
+// (uuid), _id, name, short_name, slug, url, logo (the site logo
+// image; poster/image spellings on some shapes), background/banner,
+// rating, parent/network { name }, scenes/movies counts. Defensive
+// parsing like everywhere else; only https pictures.
+const siteLogoOf = (row) => {
+  const r = row && typeof row === 'object' ? row : {};
+  const extra = extrasOf(r);
+  const pickImg = (v) => (typeof v === 'string' ? httpsUrl(v)
+    : v && typeof v === 'object'
+      ? httpsUrl(v.full || v.large || v.medium || v.url || v.src || v.image) : null);
+  return pickImg(r.logo) || pickImg(r.logo_url) || pickImg(extra.logo)
+    || pickImg(r.poster) || pickImg(r.image) || pickImg(extra.image);
+};
+const siteBannerOf = (row) => {
+  const r = row && typeof row === 'object' ? row : {};
+  const pickImg = (v) => (typeof v === 'string' ? httpsUrl(v)
+    : v && typeof v === 'object'
+      ? httpsUrl(v.full || v.large || v.medium || v.url || v.src || v.image) : null);
+  return pickImg(r.banner) || pickImg(r.background) || pickImg(r.cover);
+};
+function siteCandidate(row) {
+  if (!row || typeof row !== 'object') return null;
+  const providerId = row.id === undefined || row.id === null ? null : String(row.id).slice(0, 100);
+  const name = clean(row.name, 200);
+  if (!providerId || !name) return null;
+  const extra = extrasOf(row);
+  return {
+    provider: 'tpdb',
+    kind: 'studio',
+    providerId,
+    numericId: Number.isInteger(Number(row._id)) && Number(row._id) > 0 ? Number(row._id) : null,
+    slug: clean(row.slug, 200),
+    name,
+    shortName: clean(row.short_name || row.shortName || extra.short_name, 100),
+    url: httpsUrl(row.url || extra.url),
+    rating: performers.ratingOf(row.rating ?? row.score ?? extra.rating),
+    parent: clean(row.parent && (row.parent.name || row.parent), 200),
+    network: clean(row.network && (row.network.name || row.network), 200),
+    imageUrl: siteLogoOf(row),
+    logoUrl: siteLogoOf(row),
+    bannerUrl: siteBannerOf(row),
+  };
+}
+function siteDetail(row) {
+  const c = siteCandidate(row);
+  if (!c) return null;
+  const extra = extrasOf(row);
+  const scenes = filmographyRows(row, extra, 'scene');
+  const movies = filmographyRows(row, extra, 'movie');
+  const counts = row.counts && typeof row.counts === 'object' ? row.counts : {};
+  return {
+    ...c,
+    uuid: clean(row.uuid, 100) || (/^[0-9a-f-]{36}$/i.test(c.providerId) ? c.providerId : null),
+    scenes,
+    movies,
+    counts: {
+      scenes: countPick(row, extra, ['scenes_count', 'scene_count', 'total_scenes'])
+        ?? (Number.isInteger(counts.scenes) ? counts.scenes : null)
+        ?? (scenes.length || null),
+      movies: countPick(row, extra, ['movies_count', 'movie_count', 'total_movies'])
+        ?? (Number.isInteger(counts.movies) ? counts.movies : null)
+        ?? (movies.length || null),
+    },
+    tpdbUrl: `https://theporndb.net/sites/${encodeURIComponent(c.slug || c.providerId)}`,
   };
 }
 
@@ -662,6 +732,83 @@ function createProvider({
       }
       return performers.sanitiseDetail(detail) || detail;
     },
+    // Sites (studios): search, detail, filmography (3.2.8). Search
+    // only suggests; linking is the owner's manual confirm.
+    async searchSites(query) {
+      const q = clean(query, 200);
+      if (!q) return { candidates: [], warnings: [] };
+      const rows = await get('/sites', { q, per_page: String(PER_PAGE) });
+      const candidates = rows.map(siteCandidate).filter(Boolean);
+      return {
+        candidates: ranked(candidates, q,
+          (c) => [c.name, c.shortName].filter(Boolean).join(' ')),
+        warnings: [],
+      };
+    },
+    // One site filmography page: /scenes|/movies filtered by the
+    // numeric site_id, the /sites/<uuid>/... sub-resource as a
+    // type-filtered fallback. Distinct kinds, true totals, server
+    // search with a flagged client fallback; 429/auth stop.
+    async siteFilmography({ providerId, numericId = null, kind = 'scene', page = 1, q = '' } = {}) {
+      const id = clean(providerId === undefined || providerId === null ? null : String(providerId), 100);
+      if (!id) throw new TpdbError('bad-response', 'No TPDB site id to fetch');
+      const key = kind === 'movie' ? 'movies' : 'scenes';
+      const pageNum = Math.max(1, Math.min(10000, Math.floor(Number(page)) || 1));
+      const query = clean(q, 200);
+      const attempt = async (withQuery) => {
+        const params = { per_page: String(PER_PAGE), page: String(pageNum) };
+        if (withQuery && query) params.q = query;
+        if (Number.isInteger(Number(numericId)) && Number(numericId) > 0) {
+          return getPage(`/${key}`, { ...params, site_id: String(Number(numericId)) });
+        }
+        return getPage(`/sites/${encodeURIComponent(id)}/${key}`, params);
+      };
+      let result;
+      let searchMode = query ? 'server' : null;
+      try {
+        result = await attempt(true);
+      } catch (e) {
+        if (stopError(e) || !query) throw e;
+        result = await attempt(false);
+        searchMode = 'client';
+      }
+      const rows = filmographyRows({ [key]: result.rows }, {}, kind);
+      return {
+        kind, rows,
+        total: result.total,
+        page: result.page,
+        perPage: PER_PAGE,
+        hasMore: result.lastPage ? result.page < result.lastPage
+          : result.total !== null ? result.page * PER_PAGE < result.total
+            : result.rows.length >= PER_PAGE,
+        searchMode,
+      };
+    },
+    async siteDetail(providerId) {
+      const id = clean(providerId === undefined || providerId === null ? null : String(providerId), 100);
+      if (!id) throw new TpdbError('bad-response', 'No TPDB site id to fetch');
+      const body = await getRaw(`/sites/${encodeURIComponent(id)}`);
+      const row = Array.isArray(body) ? body[0]
+        : body && Array.isArray(body.data) ? body.data[0]
+          : body && body.data && typeof body.data === 'object' ? body.data
+            : body;
+      const detail = siteDetail(row);
+      if (!detail) throw new TpdbError('bad-response', 'TPDB sent no usable site detail');
+      for (const kind of ['scene', 'movie']) {
+        const key = kind === 'scene' ? 'scenes' : 'movies';
+        try {
+          const page = await this.siteFilmography({
+            providerId: id, numericId: detail.numericId, kind, page: 1,
+          });
+          if (page.rows.length || page.total === 0) detail[key] = page.rows;
+          if (page.total !== null) detail.counts[key] = page.total;
+          else if (page.rows.length && !detail.counts[key]) detail.counts[key] = page.rows.length;
+        } catch (e) {
+          if (stopError(e)) throw e;
+        }
+      }
+      return detail;
+    },
     // One scene/movie detail by provider id (3.2.7 video page).
     async videoDetail(kind, providerId) {
       const id = clean(providerId === undefined || providerId === null ? null : String(providerId), 100);
@@ -689,8 +836,11 @@ module.exports = {
   performerDetail,
   sceneDetail,
   scenePerformer,
+  siteCandidate,
+  siteDetail,
   backdropOf,
   posterOf,
+  coverOf,
   matchOf,
   createProvider,
 };

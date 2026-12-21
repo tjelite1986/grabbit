@@ -10,17 +10,20 @@
 // which returns the film/performer to exactly its library metadata.
 //
 // Shape:
-//   { version: 1,
+//   { version: 2,
 //     films:      { <film id (library-relative path)>: <film override> },
 //     performers: { <performer name as the cast lists spell it>:
-//                     <performer override> } }
+//                     <performer override> },
+//     studios:    { <studio folder name>: <TPDB site override> } }
+// Studios (3.2.8) are TPDB sites, linked only by the owner's manual
+// confirm in the picker; unlinking restores the local studio.
 // An override is the sanitised candidate the owner confirmed, plus
 // provider/kind/providerId and savedAt. Unknown fields are dropped on
 // the way in, so a hand-edited or future file degrades to the fields
 // this build understands instead of breaking the page.
 const stateFile = require('./state-file');
 
-const VERSION = 1;
+const VERSION = 2; // 3.2.8: front/back cover fields on film overrides
 
 const clean = (v, max = 300) => {
   const s = typeof v === 'string' ? v.replace(/\s+/g, ' ').trim() : '';
@@ -85,7 +88,20 @@ function sanitiseFilmOverride(candidate, savedAt) {
       : null,
     genres: namesOf(c.genres),
     actors: namesOf(c.actors),
-    imageUrl: httpsUrl(c.imageUrl),
+    // Front cover primary (3.2.8): imageUrl is the front when one is
+    // known; the back rides along for the detail toggle only. A
+    // pre-3.2.8 override kept only the old back-first imageUrl, so
+    // normalise marks it coverSide 'legacy' and the library picture
+    // outranks it until the owner re-confirms the match.
+    frontUrl: httpsUrl(c.frontUrl),
+    backUrl: httpsUrl(c.backUrl),
+    posterUrl: httpsUrl(c.posterUrl),
+    backdropUrl: httpsUrl(c.backdropUrl),
+    coverSide: ['front', 'back', 'legacy'].includes(c.coverSide) ? c.coverSide
+      : (httpsUrl(c.frontUrl) || httpsUrl(c.posterUrl) || httpsUrl(c.backdropUrl) ? 'front'
+        : httpsUrl(c.backUrl) ? 'back' : null),
+    imageUrl: httpsUrl(c.frontUrl) || httpsUrl(c.posterUrl) || httpsUrl(c.backdropUrl)
+      || httpsUrl(c.imageUrl) || httpsUrl(c.backUrl),
     savedAt,
   };
 }
@@ -114,20 +130,53 @@ function sanitisePerformerOverride(candidate, savedAt) {
   };
 }
 
+function sanitiseStudioOverride(candidate, savedAt) {
+  const c = candidate && typeof candidate === 'object' ? candidate : {};
+  const providerId = clean(c.providerId === undefined ? null : String(c.providerId), 100);
+  const name = clean(c.name, 200);
+  if (!providerId || !name) return null;
+  return {
+    provider: 'tpdb',
+    kind: 'studio',
+    providerId,
+    numericId: Number.isInteger(Number(c.numericId)) && Number(c.numericId) > 0 ? Number(c.numericId) : null,
+    slug: clean(c.slug, 200),
+    name,
+    shortName: clean(c.shortName || c.short_name, 100),
+    url: httpsUrl(c.url),
+    rating: (() => { const n = Number(c.rating); return Number.isFinite(n) && n > 0 && n <= 5 ? Math.round(n * 10) / 10 : null; })(),
+    parent: clean(c.parent && (c.parent.name || c.parent), 200),
+    network: clean(c.network && (c.network.name || c.network), 200),
+    logoUrl: httpsUrl(c.logoUrl || c.imageUrl),
+    bannerUrl: httpsUrl(c.bannerUrl),
+    imageUrl: httpsUrl(c.logoUrl || c.imageUrl),
+    savedAt,
+  };
+}
+
 // A stored file -> the in-memory shape, dropping anything unusable.
 // savedAt is kept as stored (it is display data, not a decision).
 function normalise(parsed) {
-  const out = { version: VERSION, films: {}, performers: {} };
+  const out = { version: VERSION, films: {}, performers: {}, studios: {} };
   if (!parsed || typeof parsed !== 'object') return out;
+  const legacy = Number(parsed.version) < VERSION;
   for (const [id, row] of Object.entries(
     parsed.films && typeof parsed.films === 'object' ? parsed.films : {})) {
-    const cleanRow = sanitiseFilmOverride(row, clean(row && row.savedAt, 40));
+    const cleanRow = sanitiseFilmOverride(
+      legacy && row && !row.frontUrl && !row.posterUrl && !row.backdropUrl && !row.backUrl
+        ? { ...row, coverSide: row.imageUrl ? 'legacy' : null } : row,
+      clean(row && row.savedAt, 40));
     if (cleanRow && id) out.films[id] = cleanRow;
   }
   for (const [name, row] of Object.entries(
     parsed.performers && typeof parsed.performers === 'object' ? parsed.performers : {})) {
     const cleanRow = sanitisePerformerOverride(row, clean(row && row.savedAt, 40));
     if (cleanRow && name) out.performers[name] = cleanRow;
+  }
+  for (const [name, row] of Object.entries(
+    parsed.studios && typeof parsed.studios === 'object' ? parsed.studios : {})) {
+    const cleanRow = sanitiseStudioOverride(row, clean(row && row.savedAt, 40));
+    if (cleanRow && name) out.studios[name] = cleanRow;
   }
   return out;
 }
@@ -148,6 +197,7 @@ function createStore(file, {
     all: () => load(),
     film: (id) => load().films[id] || null,
     performer: (name) => load().performers[name] || null,
+    studio: (name) => load().studios[name] || null,
     // Confirm = the owner's explicit pick. Returns the stored
     // override, or null when the candidate names no provider record
     // (nothing is written then).
@@ -174,6 +224,20 @@ function createStore(file, {
       save();
       return true;
     },
+    confirmStudio(name, candidate) {
+      if (typeof name !== 'string' || !name.trim()) return null;
+      const row = sanitiseStudioOverride(candidate, now());
+      if (!row) return null;
+      load().studios[name] = row;
+      save();
+      return row;
+    },
+    unlinkStudio(name) {
+      if (!load().studios[name]) return false;
+      delete load().studios[name];
+      save();
+      return true;
+    },
     unlinkPerformer(name) {
       if (!load().performers[name]) return false;
       delete load().performers[name];
@@ -187,6 +251,7 @@ module.exports = {
   VERSION,
   sanitiseFilmOverride,
   sanitisePerformerOverride,
+  sanitiseStudioOverride,
   normalise,
   createStore,
 };

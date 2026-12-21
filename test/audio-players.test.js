@@ -194,5 +194,5 @@ test('static: shell loads audio module, bar outside #view, log tab kept', () => 
   const audio = read('public/hub/audio.js');
   assert.ok(audio.includes('document.body.append(bar)'), 'persistent bar outside #view');
   assert.ok(audio.includes('mediaSession'));
-  assert.match(read('public/sw.js'), /const CACHE = 'grabbit-v52';/);
+  assert.match(read('public/sw.js'), /const CACHE = 'grabbit-v53';/);
 });

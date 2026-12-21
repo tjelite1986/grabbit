@@ -15,7 +15,7 @@
 // This is the product version, not the build identity: release.js still
 // owns the commit sha (RELEASE_SHA), which may be null on a build that
 // was not stamped.
-const VERSION = '3.2.7';
+const VERSION = '3.2.8';
 const [major, minor] = VERSION.split('.');
 const SERIES_LABEL = `Grabbit ${major}.${minor}`;
 const VERSION_LABEL = `v${VERSION}`;

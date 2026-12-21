@@ -1106,3 +1106,115 @@ kbd { white-space: nowrap; flex: none; }
   .adflix-gallery-item { flex-basis: calc((100% - 14px) / 2.35); }
   .adflix-video-performers { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
+
+/* 3.2.8 Adflix movie covers: front cover primary, portrait 2:3 movie
+   cards like TPDB (date/duration/studio overlay at the poster foot,
+   title below, gender-coloured performer chips, owned badge,
+   rating), scenes stay landscape 16:9. The back cover only appears
+   labelled: fallback badge, metadata secondary thumb, detail
+   Front/Back toggle. */
+.adflix-movie-grid { grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); align-items: start; }
+.adflix-filmography-poster.adflix-movie-poster { aspect-ratio: 2 / 3; border-radius: 12px; }
+.adflix-movie-overlay {
+  position: absolute; inset: auto 0 0 0; z-index: 2; padding: 22px 8px 7px;
+  color: #fff; font-size: 12px; font-weight: 600; line-height: 1.35;
+  background: linear-gradient(transparent, rgba(0, 0, 0, .85));
+  overflow-wrap: anywhere;
+}
+.adflix-movie-card .adflix-filmography-title { font-size: 15px; line-height: 1.3; }
+.adflix-performer-chips { display: flex; flex-wrap: wrap; gap: 4px; }
+.chip.adflix-performer-chip { font-size: 11px; padding: 2px 7px; color: #fff; }
+.chip.gender-female { background: #c2185b; }
+.chip.gender-male { background: #1565c0; }
+.chip.gender-trans { background: #6a1b9a; }
+.chip.gender-unknown { background: rgba(255, 255, 255, .16); }
+.chip.adflix-back-label {
+  position: absolute; left: 6px; bottom: 34px; z-index: 3;
+  background: rgba(0, 0, 0, .78); color: #ffd166; font-size: 11px;
+}
+.film-tile .chip.adflix-back-label { bottom: 78px; }
+.chip.adflix-back-label-hero { bottom: 52px; left: 12px; }
+.film-tile-movie { aspect-ratio: 2 / 3; }
+.film-grid, .film-row { align-items: start; }
+.film-tile .chip.adflix-rating-chip {
+  position: absolute; left: 6px; top: 34px; z-index: 2;
+  background: rgba(0, 0, 0, .72); color: #ffd166; font-weight: 700;
+}
+.film-tile-movie .chip.adflix-seen { top: 62px; }
+.adflix-meta-cover { position: relative; display: block; }
+.adflix-meta-card-movie > .adflix-meta-cover img { aspect-ratio: 2 / 3; }
+.adflix-meta-card-movie .adflix-meta-noimg { aspect-ratio: 2 / 3; }
+.adflix-meta-back { position: relative; display: block; }
+.adflix-meta-back img { aspect-ratio: 16 / 9; opacity: .92; }
+.adflix-meta-back .chip.adflix-back-label { bottom: 6px; }
+.adflix-video-hero-movie { display: grid; justify-items: center; }
+.adflix-video-hero-movie .adflix-video-backdrop {
+  width: min(420px, 100%); aspect-ratio: 2 / 3; object-fit: cover;
+}
+.adflix-video-hero-movie .adflix-video-bar { position: absolute; }
+.adflix-cover-toggle { display: flex; gap: 10px; margin: 10px 0 4px; }
+.adflix-cover-thumb {
+  display: grid; gap: 4px; justify-items: center; padding: 6px;
+  border: 2px solid transparent; border-radius: 12px; background: none;
+  color: inherit; font: inherit; font-size: 12px; cursor: pointer;
+}
+.adflix-cover-thumb.on { border-color: var(--accent); }
+.adflix-cover-thumb img {
+  width: 72px; aspect-ratio: 2 / 3; object-fit: cover; border-radius: 8px; display: block;
+}
+@media (max-width: 900px) {
+  .adflix-movie-grid { grid-template-columns: repeat(auto-fill, minmax(132px, 1fr)); }
+}
+@media (max-width: 560px) {
+  .adflix-movie-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .adflix-video-hero-movie .adflix-video-backdrop { width: min(320px, 100%); }
+}
+
+/* 3.2.8 Adflix studios = TPDB sites: logo cards (contain, initial
+   fallback), rating ribbon, letter filter, card/list toggle, logo
+   hero banner studio page. */
+.adflix-studio-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(180px, 1fr)); gap: 16px 12px; align-items: start; }
+.adflix-studio-row .adflix-studio-card { min-width: 0; }
+.adflix-studio-card { display: grid; gap: 3px; text-decoration: none; color: inherit; min-width: 0; }
+.adflix-studio-logo {
+  position: relative; display: grid; place-items: center; aspect-ratio: 16 / 9;
+  border-radius: 12px; overflow: hidden; background: #17122b; color: var(--muted);
+}
+.adflix-studio-logo img {
+  position: absolute; inset: 0; width: 100%; height: 100%;
+  object-fit: contain; padding: 10px; box-sizing: border-box; z-index: 1;
+}
+.adflix-studio-logo .adflix-filmography-initial { position: absolute; inset: 0; }
+.adflix-studio-logo .chip.aud { position: absolute; right: 6px; bottom: 6px; z-index: 2; }
+.adflix-studio-ribbon { z-index: 2; }
+.adflix-studio-name { font-weight: 650; overflow-wrap: anywhere; }
+.adflix-studio-list { display: grid; gap: 8px; }
+.adflix-studio-list-row {
+  grid-template-columns: 150px minmax(0, 1fr); grid-template-rows: auto auto;
+  column-gap: 14px; align-items: center;
+}
+.adflix-studio-list-row .adflix-studio-logo { grid-row: 1 / 3; }
+.adflix-studio-controls { display: grid; gap: 8px; margin: 10px 0; }
+.adflix-letter-filter { display: flex; flex-wrap: wrap; gap: 4px; }
+.adflix-letter-filter .btn { min-width: 34px; padding: 4px 8px; }
+.adflix-view-toggle { display: flex; gap: 6px; }
+.adflix-studio-hero { position: relative; border-radius: 16px; overflow: hidden; background: #17122b; margin-bottom: 10px; }
+.adflix-studio-banner { display: block; width: 100%; aspect-ratio: 16 / 6; object-fit: cover; }
+.adflix-studio-banner-logo { object-fit: contain; padding: 28px; box-sizing: border-box; }
+.adflix-studio-noimg { display: grid; place-items: center; font-size: 64px; font-weight: 700; color: #8f86b8; }
+.adflix-studio-hero-bar {
+  position: absolute; inset: auto 0 0 0; display: flex; gap: 12px; align-items: center;
+  padding: 30px 14px 10px; color: #fff;
+  background: linear-gradient(transparent, rgba(0, 0, 0, .85));
+}
+.adflix-studio-hero-logo { height: 44px; max-width: 180px; object-fit: contain; }
+.adflix-studio-title { margin: 0; font-size: 28px; overflow-wrap: anywhere; }
+.chip.adflix-exact-suggestion { background: #166534; color: #fff; margin-left: 8px; }
+@media (max-width: 560px) {
+  .adflix-studio-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .adflix-studio-list-row { grid-template-columns: 110px minmax(0, 1fr); }
+  .adflix-studio-banner { aspect-ratio: 16 / 9; }
+  .adflix-studio-title { font-size: 22px; }
+}
+
+.adflix-filmography-poster .adflix-rating-badge { z-index: 2; }

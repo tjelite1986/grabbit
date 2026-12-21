@@ -3092,10 +3092,18 @@
   // player is its own layer, driven by the `open` parameter like the viewer.
   const FILM_PAGE = 60;
   const filmFileUrl = (id, v, download) => `/api/hub/adflix/file?id=${encodeURIComponent(id)}&v=${v}${download ? '&download=1' : ''}`;
-  // A confirmed TPDB image outranks the library frame/poster.
-  const filmImage = (it) => (it.overrideImage
-    ? `/api/hub/adflix/film-image?id=${encodeURIComponent(it.id)}`
-    : it.thumb ? filmFileUrl(it.id, 'thumb') : it.poster ? filmFileUrl(it.id, 'poster') : null);
+  // A confirmed TPDB FRONT cover outranks the library frame/poster
+  // (3.2.8). A back-only or pre-3.2.8 legacy override image does not:
+  // the library picture is shown first and the override image is the
+  // last resort, so a back cover never poses as the front.
+  const filmImage = (it) => {
+    const override = it.overrideImage
+      ? `/api/hub/adflix/film-image?id=${encodeURIComponent(it.id)}` : null;
+    const local = it.thumb ? filmFileUrl(it.id, 'thumb')
+      : it.poster ? filmFileUrl(it.id, 'poster') : null;
+    return it.overrideCoverSide === 'back' || it.overrideCoverSide === 'legacy'
+      ? (local || override) : (override || local);
+  };
   const performerImage = (name) => FLIX.performerImageUrl(name, state.filmPerformers);
   let filmLoading = null;
   function loadFilms(fresh) {
@@ -3104,6 +3112,7 @@
       .then((d) => {
         state.films = d.items || [];
         state.filmPerformers = d.performers || {};
+        state.filmStudios = d.studios || {};
         state.filmState = d.state || {};
         migrateFilmProgress();
         state.tpdbConfigured = !!d.tpdbConfigured;
@@ -3190,8 +3199,10 @@
     const row = filmStateOf(it.id);
     const pct = FLIX.progressPct(row)
       || (progress && progress.d ? Math.max(2, Math.min(100, Math.round((progress.t / progress.d) * 100))) : null);
-    const sub = [it.studio, (it.actors || [])[0]].filter(Boolean).join(' - ');
-    return h('a', { class: `tile film-tile${img ? '' : ' no-thumb'}`, 'data-kind': 'video', href: FLIX.videoHref({ filmId: it.id }, ctx), title: [it.studio, it.title].filter(Boolean).join(' - ') },
+    const isMovie = FLIX.isMovieRow(it);
+    const sub = [it.date || it.year, it.studio, (it.actors || [])[0]]
+      .filter(Boolean).join(' - ');
+    return h('a', { class: `tile film-tile${isMovie ? ' film-tile-movie' : ''}${img ? '' : ' no-thumb'}`, 'data-kind': 'video', href: FLIX.videoHref({ filmId: it.id }, ctx), title: [it.studio, it.title].filter(Boolean).join(' - ') },
       pct ? h('span', { class: 'film-progress', 'aria-label': `Watched ${pct}%` }, h('span', { style: `width: ${pct}%` })) : null,
       img ? h('img', { src: img, alt: '', loading: 'lazy', 'data-media-bg': '1', onerror: dropBrokenImg }) : null,
       it.studio ? h('span', { class: 'chip site' }, it.studio) : null,
@@ -3200,6 +3211,11 @@
       row && row.seen ? h('span', { class: 'chip adflix-seen', title: 'Seen' }, 'Seen') : null,
       h('span', { class: 'chip adult aud' }, '18+'),
       it.runtime ? h('span', { class: 'chip film-dur' }, `${it.runtime} min`) : null,
+      it.rating ? h('span', { class: 'chip adflix-rating-chip' },
+        `★ ${Number(it.rating).toFixed(1)}`) : null,
+      FLIX.coverLabel(it.overrideCoverSide) && !it.thumb && !it.poster
+        ? h('span', { class: 'chip adflix-back-label' },
+          FLIX.coverLabel(it.overrideCoverSide)) : null,
       h('span', { class: 'play', 'aria-hidden': 'true' }, icon('play')),
       h('span', { class: 'cap' },
         h('span', { class: 'film-cap-title' }, it.year ? `${it.title} (${it.year})` : it.title),
@@ -3228,7 +3244,8 @@
     if (sub.view === 'metadata') return viewAdflixMetadata(params);
     if (sub.view === 'studios' || sub.view === 'performers' || sub.view === 'genres') return viewAdflixDirectory(sub.view);
     if (sub.view === 'performer') return viewAdflixPerformer(sub.name, params);
-    if (sub.view === 'studio' || sub.view === 'genre') return viewAdflixPage(sub.view, sub.name, params);
+    if (sub.view === 'studio') return viewAdflixStudio(sub.name, params);
+    if (sub.view === 'genre') return viewAdflixPage(sub.view, sub.name, params);
     if (sub.view === 'watch') return viewAdflixWatch(sub.id, params);
     if (sub.view === 'video') return viewAdflixVideo(sub, params);
     if (sub.view === 'tpdb-performer') return viewAdflixTpdbPerformer(sub.providerId, params);
@@ -3263,7 +3280,13 @@
         h('h2', { class: 'film-row-h' }, h('a', { href: row.href }, row.title), ' ', filmPlayButtons(row.films)),
         h('div', { class: 'film-row' }, row.films.map((it) => filmTile(it))),
       ]),
-      dirRow('Studios', FLIX.directoryView(FLIX.studiosFromFilms(state.films), {}).shown, FLIX.studioHref, filmCoverUrl),
+      (() => {
+        const cards = FLIX.studioListView(FLIX.studiosFromFilms(state.films), state.filmStudios, {}).shown;
+        return cards.length ? [
+          h('h2', { class: 'film-row-h' }, 'Studios'),
+          h('div', { class: 'film-row adflix-studio-row' }, cards.slice(0, 12).map((c) => studioCardNode(c))),
+        ] : null;
+      })(),
       (() => {
         const cards = FLIX.performerListView(FLIX.performersFromFilms(state.films), state.filmPerformers, {}).shown;
         return cards.length ? [
@@ -3393,7 +3416,7 @@
   // film counts only, the cover is a film frame/poster from the same
   // library, and following is never shown. Search and sorting run over
   // the loaded list and say so, like the P4/P5 directories.
-  const filmDirState = { studios: { q: '', sort: 'films' }, performers: { q: '', sort: 'films', filter: 'all' }, genres: { q: '', sort: 'films' } };
+  const filmDirState = { studios: { q: '', sort: 'films', letter: '', view: 'cards' }, performers: { q: '', sort: 'films', filter: 'all' }, genres: { q: '', sort: 'films' } };
   const filmCoverUrl = (entry) => (entry && entry.cover
     ? filmFileUrl(entry.cover.id, entry.cover.thumb ? 'thumb' : 'poster') : null);
   function filmCoverNode(vm) {
@@ -3444,6 +3467,33 @@
       `${num(card.films)} ${card.films === 1 ? 'film' : 'films'} in your library`,
       card.linked ? ' · TPDB' : ''));
   }
+  // 3.2.8 studio = TPDB site logo card: site logo (proxied/cached,
+  // contain, never stretched) or an initial tile, rating ribbon,
+  // name, owned count. List view is the same card in a row.
+  const studioLogoUrl = (name) =>
+    `/api/hub/adflix/studio-image?name=${encodeURIComponent(name)}&source=logo`;
+  function studioCardNode(card, listView = false) {
+    const initial = (String(card.name || '?').trim()[0] || '?').toUpperCase();
+    return h('a', {
+      class: `adflix-studio-card${listView ? ' adflix-studio-list-row' : ''}`,
+      href: FLIX.studioHref(card.name), title: card.name,
+      'aria-label': `${card.name} - ${num(card.films)} films in your library`,
+    },
+    h('span', { class: 'adflix-studio-logo' },
+      card.logo ? h('img', {
+        src: studioLogoUrl(card.name), alt: '', loading: 'lazy',
+        'data-media-bg': '1', onerror: dropBrokenImg,
+      }) : null,
+      h('span', { class: 'adflix-filmography-initial', 'aria-hidden': 'true' }, initial),
+      card.rating ? h('span', { class: 'adflix-rating-badge adflix-studio-ribbon' },
+        `★ ${Number(card.rating).toFixed(1)}`) : null,
+      card.favourite ? h('span', { class: 'adflix-card-fav' }, '♥') : null,
+      h('span', { class: 'chip adult aud' }, '18+')),
+    h('span', { class: 'adflix-studio-name' }, card.name),
+    h('span', { class: 'muted small' },
+      `${num(card.films)} ${card.films === 1 ? 'film' : 'films'} in your library`,
+      card.linked ? ' · TPDB site' : ''));
+  }
   function viewAdflixDirectory(kind) {
     if (!state.films && !state.filmsError) loadFilms(false);
     const studios = kind === 'studios';
@@ -3462,7 +3512,7 @@
     const sortSel = h('select', { class: 'field', 'aria-label': `Sort ${title.toLowerCase()}` },
       h('option', { value: 'films' }, performers ? 'Most films in your library' : 'Most films in Adflix'),
       h('option', { value: 'name' }, 'Name A-Z'),
-      performers ? h('option', { value: 'rating' }, 'Highest rating') : null,
+      performers || studios ? h('option', { value: 'rating' }, 'Highest rating') : null,
       h('option', { value: performers ? 'recent' : 'newest' }, performers ? 'Recently added' : 'Newest film first'));
     sortSel.value = ctl.sort;
     const filterSel = performers ? h('select', { class: 'field', 'aria-label': 'Filter performers' },
@@ -3479,11 +3529,13 @@
       if (waiting) { note.textContent = ''; listEl.replaceChildren(waiting); return; }
       const view = performers
         ? FLIX.performerListView(entries, state.filmPerformers, ctl)
-        : FLIX.directoryView(entries, ctl);
+        : studios ? FLIX.studioListView(entries, state.filmStudios, ctl)
+          : FLIX.directoryView(entries, ctl);
+      if (studios) paintStudioControls(view);
       note.textContent = `${num(view.total)} ${title.toLowerCase()} in the loaded film list. `
         + 'Search and sorting run over this loaded list in your browser; '
         + (studios
-          ? 'a studio is the folder its films sit under in the library. '
+          ? 'a studio is the folder its films sit under; link it to its TPDB site for the logo, rating and full filmography. '
           : genres ? 'a genre is a name in a film\'s genre list. '
             : 'a performer is a name in a film\'s cast list, where the library reported one. ')
         + 'Film counts are this library only.';
@@ -3499,9 +3551,14 @@
             onclick: () => { ctl.q = ''; input.value = ''; paint(); input.focus(); },
           }, 'Clear search')));
       } else {
-        listEl.replaceChildren(h('div', { class: performers ? 'adflix-performer-grid' : 'adflix-dir-grid' },
-          view.shown.map((entry) => {
-            if (performers) return performerCardNode(entry);
+        listEl.replaceChildren(h('div', {
+          class: performers ? 'adflix-performer-grid'
+            : studios ? (ctl.view === 'list' ? 'adflix-studio-list' : 'adflix-studio-grid')
+              : 'adflix-dir-grid',
+        },
+        view.shown.map((entry) => {
+          if (performers) return performerCardNode(entry);
+          if (studios) return studioCardNode(entry, ctl.view === 'list');
             if (genres) {
               const cover = filmCoverUrl(entry);
               return h('a', { class: 'tile film-tile adflix-home-tile', href: FLIX.genreHref(entry.name), title: entry.name },
@@ -3523,6 +3580,25 @@
           })));
       }
     }
+    const studioControls = studios ? h('div', { class: 'adflix-studio-controls' }) : null;
+    function paintStudioControls(view) {
+      if (!studioControls) return;
+      const letterBtn = (letter, label) => h('button', {
+        class: `btn small${(ctl.letter || '') === letter ? '' : ' ghost'}`,
+        type: 'button', 'aria-pressed': String((ctl.letter || '') === letter),
+        onclick: () => { ctl.letter = letter; paint(); },
+      }, label);
+      studioControls.replaceChildren(
+        h('div', { class: 'adflix-letter-filter', role: 'group', 'aria-label': 'Filter by first letter' },
+          letterBtn('', 'All'),
+          (view.letters || []).map((l) => letterBtn(l, l))),
+        h('div', { class: 'adflix-view-toggle', role: 'group', 'aria-label': 'Studios view' },
+          ['cards', 'list'].map((v) => h('button', {
+            class: `btn small${ctl.view === v ? '' : ' ghost'}`, type: 'button',
+            'aria-pressed': String(ctl.view === v),
+            onclick: () => { ctl.view = v; paint(); },
+          }, v === 'cards' ? 'Cards' : 'List'))));
+    }
     input.addEventListener('input', () => { ctl.q = input.value; paint(); });
     sortSel.addEventListener('change', () => { ctl.sort = sortSel.value; paint(); });
     if (filterSel) filterSel.addEventListener('change', () => { ctl.filter = filterSel.value; paint(); });
@@ -3530,6 +3606,7 @@
     return [
       ...adflixHead(kind),
       h('div', { class: 'creator-toolbar' }, input, sortSel, filterSel),
+      studioControls,
       note,
       listEl,
     ];
@@ -3646,22 +3723,42 @@
         ? FLIX.videoHref({ kind: row.kind, providerId: row.providerId }, ctx)
         : null;
     const initial = (String(row.title || '?').trim()[0] || '?').toUpperCase();
+    const isMovie = row.kind === 'movie';
+    const overlay = [row.date || row.year,
+      row.durationMin ? `${row.durationMin} min` : null, row.studio]
+      .filter(Boolean).join(' · ');
+    const chips = (row.performers || []).slice(0, 6);
     const body = [
-      row.image ? h('span', { class: 'adflix-filmography-poster' },
-        h('img', { src: row.image, alt: '', loading: 'lazy', 'data-media-bg': '1', onerror: dropBrokenImg }),
-        h('span', { class: 'adflix-filmography-initial', 'aria-hidden': 'true' }, initial))
-        : h('span', { class: 'adflix-filmography-poster adflix-filmography-noimg', 'aria-hidden': 'true' }, initial),
+      h('span', {
+        class: `adflix-filmography-poster${isMovie ? ' adflix-movie-poster' : ''}${row.image ? '' : ' adflix-filmography-noimg'}`,
+      },
+      row.image ? h('img', {
+        src: row.image, alt: '', loading: 'lazy', 'data-media-bg': '1', onerror: dropBrokenImg,
+      }) : null,
+      h('span', { class: 'adflix-filmography-initial', 'aria-hidden': 'true' }, initial),
+      row.rating ? h('span', { class: 'adflix-rating-badge' },
+        `★ ${Number(row.rating).toFixed(1)}`) : null,
+      FLIX.coverLabel(row.coverSide)
+        ? h('span', { class: 'chip adflix-back-label' }, FLIX.coverLabel(row.coverSide))
+        : null,
+      overlay ? h('span', { class: 'adflix-movie-overlay' }, overlay) : null),
       h('span', { class: 'adflix-filmography-title' }, row.title),
-      h('span', { class: 'muted small' },
-        [row.year, row.studio, row.durationMin ? `${row.durationMin} min` : null,
-          row.rating ? `★ ${Number(row.rating).toFixed(1)}` : null].filter(Boolean).join(' · ')),
+      chips.length ? h('span', { class: 'adflix-performer-chips' },
+        chips.map((perf) => h('span', {
+          class: `chip adflix-performer-chip ${FLIX.genderClass(perf.gender)}`,
+          title: perf.gender || undefined,
+        }, perf.name))) : null,
+      !isMovie ? h('span', { class: 'muted small' },
+        [row.year, row.studio, row.durationMin ? `${row.durationMin} min` : null]
+          .filter(Boolean).join(' · ')) : null,
       row.ownedFilmId
         ? h('span', { class: 'chip adflix-owned' }, 'In your library')
         : h('span', { class: 'chip adflix-not-owned' }, 'Not in your library'),
     ];
+    const cls = `adflix-filmography-card${isMovie ? ' adflix-movie-card' : ' adflix-scene-card'}`;
     return href
-      ? h('a', { class: 'adflix-filmography-card', 'data-kind': 'video', href, title: row.title }, body)
-      : h('div', { class: 'adflix-filmography-card not-owned' }, body);
+      ? h('a', { class: cls, 'data-kind': 'video', href, title: row.title }, body)
+      : h('div', { class: `${cls} not-owned` }, body);
   }
   const infoTableNode = (rows) => (rows && rows.length
     ? h('table', { class: 'adflix-info-table' },
@@ -3674,7 +3771,7 @@
   // TPDB page, search asks TPDB (client filter only when the route
   // refused the query, flagged by the server).
   const filmographyStates = {};
-  function filmographyPanelFor({ stateKey, kind, initialRows, total, share, query, ctx }) {
+  function filmographyPanelFor({ stateKey, kind, initialRows, total, share, query, ctx, endpoint = '/api/hub/adflix/performer/filmography' }) {
     const st = filmographyStates[stateKey] || (filmographyStates[stateKey] = {
       q: '', rows: null, total: null, page: 1, hasMore: null, loading: false, error: null, searchMode: null,
     });
@@ -3690,7 +3787,7 @@
       try {
         const params = new URLSearchParams({ ...query, kind, page: String(page) });
         if (q) params.set('q', q);
-        const d = await api(`/api/hub/adflix/performer/filmography?${params}`);
+        const d = await api(`${endpoint}?${params}`);
         st.rows = append ? FLIX.mergeFilmography(st.rows, d.rows) : d.rows;
         st.total = d.total;
         st.page = d.page;
@@ -3739,8 +3836,9 @@
         ? h('p', { class: 'empty' }, st.q
           ? `No ${kind} match this search.`
           : `No ${kind} reported by TPDB for this performer yet. Refresh from TPDB on the Info & sites tab.`)
-        : h('div', { class: 'adflix-filmography-grid' },
-          shownRows.map((row) => filmographyCard(row, ctx))),
+        : h('div', {
+          class: `adflix-filmography-grid${kind === 'movies' ? ' adflix-movie-grid' : ''}`,
+        }, shownRows.map((row) => filmographyCard(row, ctx))),
       st.hasMore && !st.loading ? h('p', null, h('button', {
         class: 'btn ghost', type: 'button',
         onclick: () => fetchPage(st.page + 1, st.q.trim(), true),
@@ -4048,6 +4146,239 @@
       lightbox,
     ];
   }
+
+  // --- Adflix studio page = TPDB site (3.2.8) ---------------------------
+  // Logo hero banner, name + site URL, TPDB + own rating, favourite,
+  // info table, collection share, and tabs: In your library /
+  // Scenes / Movies (distinct TPDB filmography, paged + searched,
+  // owned badges, portrait front-cover movie cards, landscape
+  // scenes) / Info & link. Linking is the manual picker confirm;
+  // unlink restores the local studio.
+  const studioPages = {};
+  const studioTabState = {};
+  function loadStudioPage(name, force = false) {
+    const row = studioPages[name];
+    if (row && (row.loading || (row.payload && !force))) return;
+    studioPages[name] = { loading: true, payload: row && row.payload, error: null };
+    api(`/api/hub/adflix/studio?name=${encodeURIComponent(name)}`)
+      .then((d) => { studioPages[name] = { loading: false, payload: d, error: null }; })
+      .catch((e) => { studioPages[name] = { loading: false, payload: null, error: e.message }; })
+      .finally(() => { if (route().id === 'adflix') render(false); });
+  }
+  function applyStudioPayload(name, payload) {
+    studioPages[name] = { loading: false, payload, error: null };
+    if (state.filmStudios) {
+      state.filmStudios[name] = {
+        linked: payload.linked, logo: payload.logo, banner: payload.banner,
+        rating: payload.rating, favourite: payload.favourite,
+        userRating: payload.userRating, override: payload.override,
+        detail: payload.detail || null,
+      };
+    }
+  }
+  async function saveStudioPrefs(name, patch) {
+    try {
+      const d = await api('/api/hub/adflix/studio/prefs', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ name, ...patch }),
+      });
+      applyStudioPayload(name, d.studio);
+      render(false);
+    } catch (e) { toast(`Could not save: ${e.message}`); }
+  }
+  function viewAdflixStudio(name, params) {
+    if (!state.films && !state.filmsError) loadFilms(false);
+    const head = adflixHead('studios');
+    const waiting = filmListState(() => { state.filmsError = null; loadFilms(true); render(false); });
+    if (waiting) return [...head, waiting];
+    const entry = FLIX.studiosFromFilms(state.films).find((e) => e.name === name);
+    if (!entry) {
+      return [...head,
+        h('p', { class: 'empty' }, 'That studio is not in the Adflix library any more.'),
+        h('p', null, h('a', { class: 'btn small ghost', href: '#/adflix/studios' }, 'All studios'))];
+    }
+    loadStudioPage(name);
+    const pageRow = studioPages[name] || {};
+    const payload = pageRow.payload;
+    const ownFilms = FLIX.filterFilms(state.films, { studio: name });
+    const ctl = studioTabState[name] || (studioTabState[name] = { libraryQ: '' });
+    const tab = ['library', 'scenes', 'movies', 'info'].includes(params.get('tab'))
+      ? params.get('tab') : 'library';
+    const tabHref = (id) => `${FLIX.studioHref(name)}${id === 'library' ? '' : `?tab=${id}`}`;
+    const tabs = [
+      { id: 'library', label: 'In your library', count: ownFilms.length },
+      { id: 'scenes', label: 'Scenes', count: payload && payload.counts ? payload.counts.scenes : null },
+      { id: 'movies', label: 'Movies', count: payload && payload.counts ? payload.counts.movies : null },
+      { id: 'info', label: 'Info & link', count: null },
+    ];
+    const initial = (String(name).trim()[0] || '?').toUpperCase();
+    const heroImg = payload && (payload.bannerImage || payload.logoImage);
+    const tpdbStars = payload && FLIX.starText(payload.rating)
+      ? h('span', { class: 'adflix-stars', title: `TPDB rating ${payload.rating} of 5` },
+        FLIX.starText(payload.rating), ` ${Number(payload.rating).toFixed(1)} TPDB`) : null;
+    const ownStars = h('span', { class: 'adflix-user-stars', role: 'group', 'aria-label': 'Your rating' },
+      [1, 2, 3, 4, 5].map((n) => h('button', {
+        class: `adflix-star-btn${payload && payload.userRating >= n ? ' on' : ''}`,
+        type: 'button', title: `Rate ${n} of 5`, 'aria-label': `Rate ${n} of 5`,
+        onclick: () => saveStudioPrefs(name, {
+          userRating: payload && payload.userRating === n ? null : n,
+        }),
+      }, '★')), h('span', { class: 'muted small' }, 'Your rating'));
+    const filmographyPanel = (kind) => (payload && payload.linked
+      ? filmographyPanelFor({
+        stateKey: `studio:${name}|${kind}|${payload.detailFetchedAt || ''}`,
+        kind,
+        initialRows: payload[kind],
+        total: payload.counts ? payload.counts[kind] : null,
+        share: payload.collection ? payload.collection[kind] : null,
+        query: { name },
+        ctx: { studio: name },
+        endpoint: '/api/hub/adflix/studio/filmography',
+      })
+      : h('p', { class: 'empty' },
+        'Link this studio to its TPDB site to see the full ',
+        kind, ' filmography. ',
+        h('a', { href: FLIX.metadataHref({ kind: 'studio', target: name }) }, 'Link studio')));
+    const libraryPanel = (() => {
+      const shownFilms = FLIX.filterFilms(ownFilms, { q: ctl.libraryQ });
+      const search = h('input', {
+        class: 'field small', type: 'search', value: ctl.libraryQ,
+        placeholder: "Search this studio's films", 'aria-label': 'Search these films',
+      });
+      search.addEventListener('input', () => { ctl.libraryQ = search.value; render(false); });
+      return h('div', null,
+        h('div', { class: 'toolbar' }, search, filmPlayButtons(shownFilms),
+          h('span', { class: 'muted small' }, `${num(shownFilms.length)} of ${num(ownFilms.length)} films`)),
+        shownFilms.length
+          ? h('div', { class: 'media-grid film-grid' },
+            shownFilms.slice(0, 120).map((it) => filmTile(it, new URLSearchParams({ studio: name }))))
+          : h('p', { class: 'empty' }, 'No films match this search.'),
+        shownFilms.length > 120 ? h('p', { class: 'muted small' }, 'First 120 shown.') : null,
+        entry.related.length ? h('div', { class: 'adflix-chips' },
+          h('span', { class: 'muted small' }, 'Performers named:'),
+          entry.related.map((rel) => h('a', {
+            class: 'chip', href: FLIX.performerHref(rel.name),
+            title: `${num(rel.films)} films in Adflix`,
+          }, `${rel.name} (${num(rel.films)})`))) : null);
+    })();
+    const linkPanel = h('div', { class: 'adflix-link-panel' },
+      h('h3', null, 'TPDB site link'),
+      payload && payload.linked
+        ? h('div', null,
+          h('p', null, h('span', { class: 'chip adflix-tpdb' }, 'TPDB'),
+            ` Linked as ${payload.siteName || name}`,
+            payload.detailStale ? ' (detail refreshing)' : ''),
+          h('div', { class: 'toolbar' },
+            h('button', {
+              class: 'btn small ghost', type: 'button',
+              onclick: async () => {
+                try {
+                  const d = await api('/api/hub/adflix/studio/refresh', {
+                    method: 'POST', headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ name }),
+                  });
+                  applyStudioPayload(name, d);
+                  toast('Studio refreshed from TPDB');
+                } catch (e) { toast(e.message); }
+                render(false);
+              },
+            }, 'Refresh from TPDB'),
+            h('a', {
+              class: 'btn small ghost',
+              href: FLIX.metadataHref({ kind: 'studio', target: name }),
+            }, 'Change site'),
+            h('button', {
+              class: 'btn small ghost', type: 'button',
+              onclick: async () => {
+                try {
+                  await api('/api/hub/adflix/meta/unlink', {
+                    method: 'POST', headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ targetType: 'studio', target: name }),
+                  });
+                  delete studioPages[name];
+                  state.films = null;
+                  loadFilms(true);
+                  toast('TPDB site unlinked; local studio restored');
+                } catch (e) { toast(e.message); }
+                render(false);
+              },
+            }, 'Unlink TPDB site')))
+        : h('div', null,
+          h('p', { class: 'muted small' },
+            'Not linked yet. Search TPDB sites and confirm the match yourself; ',
+            'an exact name match is only a suggestion, nothing is auto-linked.'),
+          state.tpdbConfigured
+            ? h('a', {
+              class: 'btn small',
+              href: FLIX.metadataHref({ kind: 'studio', target: name }),
+            }, 'Link to TPDB site')
+            : h('p', { class: 'muted small' },
+              'TPDB is not configured: set TPDB_API_KEY in the server environment to enable search.')));
+    const panels = {
+      library: libraryPanel,
+      scenes: filmographyPanel('scenes'),
+      movies: filmographyPanel('movies'),
+      info: h('div', { class: 'u-panel-body' },
+        (payload && infoTableNode(payload.infoRows)) || h('p', { class: 'muted small' },
+          payload && payload.linked
+            ? 'TPDB reported no extra info for this site yet.'
+            : 'No site info yet. Link this studio to its TPDB site.'),
+        linkPanel),
+    };
+    return [...head,
+      h('section', { class: 'adflix-studio-hero' },
+        heroImg ? h('img', {
+          class: `adflix-studio-banner${payload.bannerImage ? '' : ' adflix-studio-banner-logo'}`,
+          src: heroImg, alt: '', 'data-media-bg': '1', onerror: dropBrokenImg,
+        }) : h('span', { class: 'adflix-studio-banner adflix-studio-noimg', 'aria-hidden': 'true' }, initial),
+        h('div', { class: 'adflix-studio-hero-bar' },
+          payload && payload.logoImage && payload.bannerImage
+            ? h('img', {
+              class: 'adflix-studio-hero-logo', src: payload.logoImage, alt: '',
+              'data-media-bg': '1', onerror: dropBrokenImg,
+            }) : null,
+          h('h1', { class: 'adflix-studio-title' }, name, ' ',
+            h('span', { class: 'chip adult' }, '18+'),
+            payload && payload.linked ? h('span', { class: 'chip adflix-tpdb' }, 'TPDB site') : null))),
+      h('p', { class: 'muted adflix-performer-subline' },
+        [`${num(ownFilms.length)} ${ownFilms.length === 1 ? 'film' : 'films'} in your library`,
+          payload && payload.siteName && payload.siteName !== name ? `TPDB: ${payload.siteName}` : null,
+          payload && payload.shortName ? payload.shortName : null].filter(Boolean).join(' · '),
+        payload && payload.url ? h('span', null, ' · ',
+          h('a', { href: payload.url, target: '_blank', rel: 'noopener noreferrer' }, payload.url)) : null),
+      tpdbStars || ownStars
+        ? h('p', { class: 'adflix-performer-rating' }, tpdbStars, ' ', ownStars) : null,
+      payload && payload.collection && (payload.collection.scenes || payload.collection.movies)
+        ? h('div', { class: 'adflix-collection' },
+          ['scenes', 'movies'].map((kind) => {
+            const share = payload.collection[kind];
+            return share ? h('span', { class: 'adflix-collection-row' },
+              h('span', { class: 'adflix-collection-bar' },
+                h('span', { style: `width: ${share.pct}%` })),
+              `You own ${num(share.owned)} of ${num(share.total)} known ${kind} (${share.pct}%)`) : null;
+          })) : null,
+      h('div', { class: 'toolbar adflix-performer-actions' },
+        h('button', {
+          class: `btn small${payload && payload.favourite ? '' : ' ghost'}`, type: 'button',
+          'aria-pressed': payload && payload.favourite ? 'true' : 'false',
+          onclick: () => saveStudioPrefs(name, { favourite: !(payload && payload.favourite) }),
+        }, payload && payload.favourite ? '♥ Favourite' : '♡ Favourite'),
+        filmPlayButtons(ownFilms)),
+      pageRow.loading && !payload ? h('p', { class: 'muted small' }, 'Loading studio detail ...') : null,
+      pageRow.error ? h('p', { class: 'err' }, `Studio detail unavailable: ${pageRow.error}`,
+        ' ', h('button', {
+          class: 'btn small ghost', type: 'button',
+          onclick: () => { loadStudioPage(name, true); render(false); },
+        }, 'Try again')) : null,
+      payload && payload.warning ? h('p', { class: 'muted small' }, payload.warning) : null,
+      h('div', { class: 'toolbar adflix-performer-tabs', role: 'navigation', 'aria-label': 'Studio sections' },
+        tabs.map((t) => h('a', {
+          class: `btn small ${t.id === tab ? '' : 'ghost'}`, href: tabHref(t.id),
+          'aria-current': t.id === tab ? 'page' : null,
+        }, t.count !== null && t.count !== undefined ? `${t.label} (${num(t.count)})` : t.label))),
+      panels[tab],
+    ];
+  }
   // One studio or performer: shared header, related chips (performers on
   // a studio page, studios on a performer page, each linking to its real
   // page), genre chips into the films search, and the films grid with
@@ -4260,8 +4591,28 @@
     }
     const { video, owned, warning } = row.payload;
     const localFilm = owned ? state.films.find((f) => f.id === owned.filmId) : null;
-    const heroImg = video.backdrop || video.poster
-      || (localFilm ? filmImage(localFilm) : null);
+    const isMovie = video.kind === 'movie';
+    // Front cover large (portrait for movies); the back cover is a
+    // labelled secondary behind the Front/Back toggle (3.2.8).
+    const heroImg = (isMovie ? (video.front || video.poster) : (video.backdrop || video.front))
+      || video.poster || (localFilm ? filmImage(localFilm) : null) || video.back;
+    const coverToggle = video.back && heroImg && video.back !== heroImg
+      ? (() => {
+        const mk = (label, src, side) => h('button', {
+          class: `adflix-cover-thumb${side === 'front' ? ' on' : ''}`,
+          type: 'button', 'data-cover-side': side,
+          onclick: (e) => {
+            const hero = e.currentTarget.closest('.adflix-video-detail')
+              .querySelector('.adflix-video-backdrop');
+            if (hero && hero.tagName === 'IMG') hero.src = src;
+            e.currentTarget.parentElement.querySelectorAll('.adflix-cover-thumb')
+              .forEach((b) => b.classList.toggle('on', b === e.currentTarget));
+          },
+        }, h('img', { src, alt: '', loading: 'lazy', 'data-media-bg': '1', onerror: dropBrokenImg }),
+        h('span', null, label));
+        return h('div', { class: 'adflix-cover-toggle', 'aria-label': 'Front and back cover' },
+          mk('Front cover', heroImg, 'front'), mk('Back cover', video.back, 'back'));
+      })() : null;
     const initial = (String(video.title || '?').trim()[0] || '?').toUpperCase();
     const barBits = [video.studio, video.date || (video.year ? String(video.year) : null),
       FLIX.durationText(video.durationSec)].filter(Boolean);
@@ -4347,16 +4698,24 @@
         }))
       : null;
     return [...head,
-      h('section', { class: 'adflix-video-hero', 'data-kind': 'video' },
-        heroImg ? h('img', {
-          class: 'adflix-video-backdrop', src: heroImg, alt: '', 'data-media-bg': '1',
-          onerror: dropBrokenImg,
-        }) : h('span', { class: 'adflix-video-backdrop adflix-video-noimg', 'aria-hidden': 'true' }, initial),
-        h('div', { class: 'adflix-video-bar' },
-          barBits.map((bit) => h('span', null, bit)),
-          h('span', { class: 'chip adult' }, '18+'),
-          owned ? h('span', { class: 'chip adflix-owned' }, 'In your library')
-            : h('span', { class: 'chip adflix-not-owned' }, 'Not in your library'))),
+      h('div', { class: 'adflix-video-detail' },
+      h('section', {
+        class: `adflix-video-hero${isMovie ? ' adflix-video-hero-movie' : ''}`,
+        'data-kind': 'video',
+      },
+      heroImg ? h('img', {
+        class: 'adflix-video-backdrop', src: heroImg, alt: '', 'data-media-bg': '1',
+        onerror: dropBrokenImg,
+      }) : h('span', { class: 'adflix-video-backdrop adflix-video-noimg', 'aria-hidden': 'true' }, initial),
+      FLIX.coverLabel(video.coverSide) && heroImg === video.back
+        ? h('span', { class: 'chip adflix-back-label adflix-back-label-hero' },
+          FLIX.coverLabel(video.coverSide)) : null,
+      h('div', { class: 'adflix-video-bar' },
+        barBits.map((bit) => h('span', null, bit)),
+        h('span', { class: 'chip adult' }, '18+'),
+        owned ? h('span', { class: 'chip adflix-owned' }, 'In your library')
+          : h('span', { class: 'chip adflix-not-owned' }, 'Not in your library'))),
+      coverToggle),
       h('h1', { class: 'adflix-video-title' }, video.title),
       tpdbStars || ownStars ? h('p', { class: 'adflix-performer-rating' }, tpdbStars, ' ', ownStars) : null,
       actions,
@@ -4766,19 +5125,27 @@
     const head = adflixHead('metadata');
     const waiting = filmListState(() => { state.filmsError = null; loadFilms(true); render(false); });
     if (waiting) return [...head, waiting];
-    const kind = params.get('kind') === 'performer' ? 'performer' : 'film';
+    const kind = params.get('kind') === 'performer' ? 'performer'
+      : params.get('kind') === 'studio' ? 'studio' : 'film';
     const films = state.films || [];
     const performerNames = FLIX.performersFromFilms(films).map((e) => e.name)
+      .sort((a, b) => a.localeCompare(b));
+    const studioNames = FLIX.studiosFromFilms(films).map((e) => e.name)
       .sort((a, b) => a.localeCompare(b));
     let target = params.get('target') || '';
     if (kind === 'film' && !films.some((f) => f.id === target)) target = films.length ? films[0].id : '';
     if (kind === 'performer' && !performerNames.includes(target)) target = performerNames[0] || '';
+    if (kind === 'studio' && !studioNames.includes(target)) target = studioNames[0] || '';
     const targetFilm = kind === 'film' ? films.find((f) => f.id === target) : null;
     const meta = kind === 'performer' ? FLIX.performerMeta(target, state.filmPerformers) : null;
+    const studioMeta = kind === 'studio' ? FLIX.studioMeta(target, state.filmStudios) : null;
     const currentOverride = kind === 'film'
       ? (targetFilm && targetFilm.override
         ? { ...targetFilm.override, heading: targetFilm.title } : null)
-      : (meta && meta.override ? { ...meta.override, heading: meta.override.name } : null);
+      : kind === 'studio'
+        ? (studioMeta && studioMeta.override
+          ? { ...studioMeta.override, heading: studioMeta.override.name } : null)
+        : (meta && meta.override ? { ...meta.override, heading: meta.override.name } : null);
 
     const kindBtn = (id, label) => h('a', {
       class: `btn small ${kind === id ? '' : 'ghost'}`,
@@ -4786,17 +5153,19 @@
       'aria-current': kind === id ? 'page' : null,
     }, label);
     const targetPick = h('select', {
-      class: 'field', 'aria-label': kind === 'film' ? 'Film' : 'Performer',
+      class: 'field', 'aria-label': kind === 'film' ? 'Film' : kind === 'studio' ? 'Studio' : 'Performer',
       onchange: (e) => { location.hash = FLIX.metadataHref({ kind, target: e.target.value }); },
     },
     kind === 'film'
       ? films.map((f) => h('option', { value: f.id, selected: f.id === target },
         `${f.title}${f.year ? ` (${f.year})` : ''}${f.metaSource === 'tpdb' ? ' · TPDB' : ''}`))
-      : performerNames.map((n) => h('option', { value: n, selected: n === target }, n)));
+      : (kind === 'studio' ? studioNames : performerNames)
+        .map((n) => h('option', { value: n, selected: n === target }, n)));
     const search = h('input', {
       class: 'field', type: 'search', autocomplete: 'off',
       value: kind === 'film' ? (targetFilm ? targetFilm.title : '') : target,
-      placeholder: kind === 'film' ? 'Search TPDB scenes and movies' : 'Search TPDB performers',
+      placeholder: kind === 'film' ? 'Search TPDB scenes and movies'
+        : kind === 'studio' ? 'Search TPDB sites' : 'Search TPDB performers',
       'aria-label': 'TPDB search',
     });
     const results = h('div', { class: 'adflix-meta-results', role: 'status' });
@@ -4810,6 +5179,7 @@
           body: JSON.stringify({ targetType: kind, target, candidate }),
         });
         toast('TPDB metadata saved');
+        if (kind === 'studio') delete studioPages[target];
         reload();
       } catch (e) {
         toast(e.message);
@@ -4823,6 +5193,7 @@
           body: JSON.stringify({ targetType: kind, target }),
         });
         toast('TPDB metadata removed');
+        if (kind === 'studio') delete studioPages[target];
         reload();
       } catch (e) {
         toast(e.message);
@@ -4846,13 +5217,21 @@
             `${candidates.length} candidates from TPDB. Nothing is saved until you confirm one.`),
           h('div', { class: 'adflix-meta-grid' }, candidates.map((c) => {
             const v = FLIX.candidateView(c);
-            return h('div', { class: 'adflix-meta-card' },
+            return h('div', { class: `adflix-meta-card${v.isMovie ? ' adflix-meta-card-movie' : ''}` },
               v.image
-                ? h('img', { src: v.image, alt: '', loading: 'lazy', onerror: dropBrokenImg })
+                ? h('span', { class: 'adflix-meta-cover' },
+                  h('img', { src: v.image, alt: '', loading: 'lazy', onerror: dropBrokenImg }),
+                  v.coverLabel ? h('span', { class: 'chip adflix-back-label' }, v.coverLabel) : null)
                 : h('div', { class: 'adflix-meta-noimg', 'aria-hidden': 'true' },
                   v.heading.slice(0, 1).toUpperCase()),
+              v.backImage ? h('span', { class: 'adflix-meta-back' },
+                h('img', { src: v.backImage, alt: '', loading: 'lazy', onerror: dropBrokenImg }),
+                h('span', { class: 'chip adflix-back-label' }, 'Back cover')) : null,
               h('div', { class: 'adflix-meta-body' },
-                h('p', { class: 'adflix-meta-title' }, `${v.mark} ${v.heading}`),
+                h('p', { class: 'adflix-meta-title' }, `${v.mark} ${v.heading}`,
+                  kind === 'studio' && FLIX.isExactSiteSuggestion(c, target)
+                    ? h('span', { class: 'chip adflix-exact-suggestion' }, 'Exact name match')
+                    : null),
                 v.subline ? h('p', { class: 'muted small' }, v.subline) : null,
                 v.actors.length ? h('p', { class: 'muted small' }, v.actors.join(', ')) : null,
                 v.aliases.length ? h('p', { class: 'muted small' }, `Also: ${v.aliases.join(', ')}`) : null,
@@ -4860,7 +5239,8 @@
                 h('button', {
                   class: 'btn small', type: 'button',
                   onclick: () => confirm(c),
-                }, kind === 'film' ? 'Use for this film' : 'Use for this performer')));
+                }, kind === 'film' ? 'Use for this film'
+                  : kind === 'studio' ? 'Link this site' : 'Use for this performer')));
           })));
       } catch (e) {
         results.replaceChildren(h('p', { class: 'err' }, e.message));
@@ -4873,12 +5253,13 @@
         'Match a film or performer against ThePornDB (TPDB). '
         + 'A confirmed match is stored on this server and labelled TPDB; '
         + 'the library files are never changed.'),
-      h('div', { class: 'toolbar' }, kindBtn('film', 'Film'), kindBtn('performer', 'Performer')),
+      h('div', { class: 'toolbar' }, kindBtn('film', 'Film'), kindBtn('performer', 'Performer'), kindBtn('studio', 'Studio')),
       target
         ? h('div', { class: 'creator-toolbar' }, targetPick)
         : h('p', { class: 'empty' }, kind === 'film'
           ? 'No films in the Adflix library yet.'
-          : 'No performers named in the Adflix library yet.'),
+          : kind === 'studio' ? 'No studios in the Adflix library yet.'
+            : 'No performers named in the Adflix library yet.'),
       currentOverride
         ? h('div', { class: 'adflix-meta-current' },
           h('p', null, h('span', { class: 'chip adflix-tpdb' }, 'TPDB'),

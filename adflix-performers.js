@@ -6,7 +6,7 @@
 // data dir (`adflix-performer-cache.json`), written atomically through
 // state-file.js like every other Grabbit state file:
 //
-//   { version: 1,
+//   { version: 2,
 //     details: { <cast name>: { providerId, fetchedAt, detail } },
 //     prefs:   { <cast name>: { favourite, following, userRating,
 //                               primaryImage } } }
@@ -30,7 +30,7 @@
 // missing one.
 const stateFile = require('./state-file');
 
-const VERSION = 1;
+const VERSION = 2; // 3.2.8: front-cover filmography rows; v1 details are stale
 const DETAIL_TTL_MS = 7 * 24 * 60 * 60000; // a week; manual refresh beats it
 const MAX_IMAGES = 500; // 3.2.7: all reported pictures, sanity cap only
 const MAX_SITES = 60;
@@ -88,6 +88,94 @@ const namesOf = (list, max = 30) => {
 // External sites: https only, no credentials in the URL, deduped by
 // URL. The label is the reported name or the host -- never invented
 // beyond that.
+
+// --- Cover selection (3.2.8) ------------------------------------------
+// TPDB artwork field mapping, from the SceneResource/MovieResource
+// shape: the FRONT cover is `posters` (portrait sizes object, or an
+// ordered array on some shapes), `poster_image`/`poster` (portrait
+// strings) and `background` (wide sizes object); the BACK cover is
+// `background_back` (sizes object) and `back_image` (string). The
+// 3.2.7 code preferred the back fields for the tile image, so movie
+// tiles showed the back-cover collage landscape-cropped. Now the
+// front is primary everywhere and the back is only a labelled
+// fallback. `image` is ambiguous (on some rows it equals the back
+// image), so it counts as front only when it differs from the back.
+const sizeUrl = (v) => {
+  if (typeof v === 'string') return httpsUrl(v);
+  if (!v || typeof v !== 'object') return null;
+  return httpsUrl(v.full || v.large || v.medium || v.small || v.url || v.src
+    || v.image || v.poster || v.href);
+};
+const sideOfEntry = (v) => {
+  const t = String((v && (v.side || v.type || v.label || v.kind)) || '').toLowerCase();
+  return /back|rear/.test(t) ? 'back' : /front/.test(t) ? 'front' : null;
+};
+const listUrl = (list, side) => {
+  const rows = (Array.isArray(list) ? list : []).slice()
+    .sort((a, b) => (Number(a && a.order) || 0) - (Number(b && b.order) || 0));
+  for (const v of rows) {
+    const sd = sideOfEntry(v);
+    if (side === 'back' ? sd === 'back' : sd !== 'back') {
+      const url = sizeUrl(v);
+      if (url) return url;
+    }
+  }
+  return null;
+};
+function coverOf(row, kind) {
+  const r = row && typeof row === 'object' ? row : {};
+  const posters = r.posters && typeof r.posters === 'object' && !Array.isArray(r.posters)
+    ? r.posters : {};
+  const back = httpsUrl(r.backUrl) || sizeUrl(r.background_back) || sizeUrl(r.back_image)
+    || sizeUrl(r.back_cover) || sizeUrl(r.cover_back) || sizeUrl(r.poster_back)
+    || sizeUrl(r.back_poster) || sizeUrl(posters.back) || sizeUrl(posters.back_cover)
+    || listUrl(r.posters, 'back') || listUrl(r.covers, 'back');
+  const poster = httpsUrl(r.posterUrl) || sizeUrl(r.front_cover) || sizeUrl(r.cover_front)
+    || sizeUrl(r.front_image) || sizeUrl(posters.front) || sizeUrl(posters.front_cover)
+    || sizeUrl(posters) || listUrl(r.posters, 'front') || sizeUrl(r.poster_image)
+    || sizeUrl(r.poster);
+  let backdrop = sizeUrl(r.background_front) || sizeUrl(r.front_background)
+    || sizeUrl(r.background) || httpsUrl(r.backdropUrl) || sizeUrl(r.backdrop);
+  if (backdrop && backdrop === back && poster && poster !== back) backdrop = null;
+  const image = httpsUrl(r.image) || httpsUrl(r.thumb) || httpsUrl(r.thumbnail);
+  if (!backdrop && image && image !== back) backdrop = image;
+  const front = httpsUrl(r.frontUrl)
+    || (kind === 'movie' ? (poster || backdrop) : (backdrop || poster));
+  const frontDistinct = front && front !== back ? front : null;
+  const sameFile = front && front === back ? front : null;
+  const primary = frontDistinct || sameFile || back || image || httpsUrl(r.imageUrl);
+  return {
+    frontUrl: frontDistinct || sameFile || null,
+    backUrl: back && back !== frontDistinct && back !== sameFile ? back : null,
+    posterUrl: poster && poster !== back ? poster
+      : (sameFile && poster === sameFile ? poster : null),
+    backdropUrl: backdrop && backdrop !== back ? backdrop : null,
+    imageUrl: primary,
+    coverSide: frontDistinct || sameFile ? 'front' : primary ? 'back' : null,
+  };
+}
+const performersOf = (row) => {
+  const out = [];
+  const push = (name, gender) => {
+    const n = clean(name, 200);
+    if (n && !out.some((x) => x.name === n)) out.push({ name: n, gender: clean(gender, 60) });
+  };
+  for (const perf of Array.isArray(row && row.performers) ? row.performers : []) {
+    if (typeof perf === 'string') push(perf, null);
+    else if (perf) {
+      const parent = perf.parent && typeof perf.parent === 'object' ? perf.parent : {};
+      const extra = parent.extras && typeof parent.extras === 'object' ? parent.extras : {};
+      push(parent.name || perf.name, perf.gender || parent.gender || extra.gender
+        || (perf.extras && perf.extras.gender));
+    }
+    if (out.length >= 12) break;
+  }
+  if (!out.length) {
+    for (const a of Array.isArray(row && row.actors) ? row.actors : []) push(a, null);
+  }
+  return out.slice(0, 12);
+};
+
 function sanitiseSites(list) {
   const out = [];
   const seen = new Set();
@@ -104,7 +192,7 @@ function sanitiseSites(list) {
   return out;
 }
 
-function sanitiseFilmography(list, kind) {
+function sanitiseFilmography(list, kind, { legacyCover = false } = {}) {
   const out = [];
   const seen = new Set();
   for (const row of Array.isArray(list) ? list : []) {
@@ -118,8 +206,7 @@ function sanitiseFilmography(list, kind) {
     if (seen.has(key)) continue;
     seen.add(key);
     const date = dateOf(row.date || row.release_date);
-    const bg = row.background && typeof row.background === 'object' ? row.background : {};
-    const posters = row.posters && typeof row.posters === 'object' && !Array.isArray(row.posters) ? row.posters : {};
+    const cover = coverOf(row, kind);
     const duration = Number(row.durationMin ?? row.duration);
     out.push({
       kind,
@@ -135,11 +222,19 @@ function sanitiseFilmography(list, kind) {
       rating: ratingOf(row.rating),
       durationMin: Number.isFinite(duration) && duration > 0
         ? Math.round(duration > 600 ? duration / 60 : duration) : null,
-      // Blank-thumb fix (3.2.7): every poster/backdrop spelling TPDB
-      // uses, in backdrop-first order for the wide tile.
-      imageUrl: httpsUrl(row.imageUrl || row.backdropUrl || row.back_image || row.background_back?.full
-        || bg.full || bg.large || bg.medium || row.image || row.poster_image || row.poster
-        || posters.full || posters.large || posters.medium || row.thumb || row.thumbnail),
+      // Front cover primary (3.2.8); the back cover rides along
+      // separately for the detail toggle, never as the tile image
+      // when a front exists. A v1 cached row only kept the old
+      // (back-first) imageUrl, so it is marked legacy and the detail
+      // is stale until the automatic refresh replaces it.
+      imageUrl: legacyCover && !row.frontUrl && !row.posterUrl && !row.backdropUrl
+        ? httpsUrl(row.imageUrl) : cover.imageUrl,
+      frontUrl: legacyCover ? null : cover.frontUrl,
+      backUrl: legacyCover ? null : cover.backUrl,
+      posterUrl: legacyCover ? null : cover.posterUrl,
+      backdropUrl: legacyCover ? null : cover.backdropUrl,
+      coverSide: legacyCover && !row.frontUrl ? (row.imageUrl ? 'legacy' : null) : cover.coverSide,
+      performers: performersOf(row),
     });
     if (out.length >= MAX_FILMOGRAPHY) break;
   }
@@ -156,7 +251,7 @@ const INFO_FIELDS = [
 // One performer detail (tpdb.js output or a stored row) -> the stored
 // shape, or null when it names no provider record. Unknown fields are
 // dropped; missing fields stay null/absent, never filled in.
-function sanitiseDetail(detail) {
+function sanitiseDetail(detail, opts = {}) {
   const d = detail && typeof detail === 'object' ? detail : {};
   const providerId = d.providerId === undefined || d.providerId === null
     ? null : clean(String(d.providerId), 100);
@@ -175,8 +270,8 @@ function sanitiseDetail(detail) {
     aliases: namesOf(d.aliases),
     images: [],
     sites: sanitiseSites(d.sites),
-    scenes: sanitiseFilmography(d.scenes, 'scene'),
-    movies: sanitiseFilmography(d.movies, 'movie'),
+    scenes: sanitiseFilmography(d.scenes, 'scene', opts),
+    movies: sanitiseFilmography(d.movies, 'movie', opts),
     counts: {
       scenes: countOf(d.counts && d.counts.scenes),
       movies: countOf(d.counts && d.counts.movies),
@@ -224,13 +319,19 @@ const prefsEmpty = (p) => !p.favourite && !p.following && !p.userRating && !p.pr
 function normalise(parsed) {
   const out = { version: VERSION, details: {}, prefs: {} };
   if (!parsed || typeof parsed !== 'object') return out;
+  // Cache migration (3.2.8): a pre-v2 file kept only the old
+  // back-first tile image per filmography row. Keep the detail (so
+  // the page still works offline) but mark it stale -- fetchedAt
+  // cleared -- so the next performer view refreshes it from TPDB
+  // automatically, no manual cache clear. Prefs are untouched.
+  const legacy = Number(parsed.version) < VERSION;
   for (const [name, row] of Object.entries(
     parsed.details && typeof parsed.details === 'object' ? parsed.details : {})) {
-    const detail = sanitiseDetail(row && row.detail);
+    const detail = sanitiseDetail(row && row.detail, { legacyCover: legacy });
     if (!name || !detail) continue;
     out.details[name] = {
       providerId: detail.providerId,
-      fetchedAt: clean(row.fetchedAt, 40),
+      fetchedAt: legacy ? null : clean(row.fetchedAt, 40),
       detail,
     };
   }
@@ -499,6 +600,8 @@ module.exports = {
   httpsUrl,
   ratingOf,
   sanitiseSites,
+  coverOf,
+  performersOf,
   sanitiseFilmography,
   sanitiseDetail,
   sanitisePrefs,

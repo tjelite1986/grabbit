@@ -54,7 +54,7 @@ test('the dashboard lead reads the stamped meta, not a literal series', () => {
 });
 
 test('the service worker cache moved with the stamped shell', () => {
-  assert.match(read('public/sw.js'), /const CACHE = 'grabbit-v52';/);
+  assert.match(read('public/sw.js'), /const CACHE = 'grabbit-v53';/);
 });
 
 // --- Over HTTP: the shell the owner actually opens -------------------------

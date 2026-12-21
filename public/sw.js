@@ -41,8 +41,9 @@
 // v50: 3.2.5 capture topmost layer (Now Playing/sheets/viewers), shield lift.
 // v51: 3.2.6 Adflix performers (portrait cards, performer page, TPDB detail).
 // v52: 3.2.7 Adflix performer fixes + video detail page.
+// v53: 3.2.8 Adflix movie front covers + portrait movie cards.
 // v42: 3.1.7 full-page capture black-top fix (phone drawer spacer).
-const CACHE = 'grabbit-v52';
+const CACHE = 'grabbit-v53';
 const SHELL = [
   '/',
   '/share',

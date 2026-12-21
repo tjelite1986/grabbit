@@ -44,7 +44,7 @@ test('confirm stores a sanitised override; unlink removes it', () => {
 
   // The file on disk is the whole state, atomically written JSON.
   const onDisk = JSON.parse(fs.readFileSync(file, 'utf8'));
-  assert.equal(onDisk.version, 1);
+  assert.equal(onDisk.version, 2, '3.2.8 front/back cover fields');
   assert.equal(onDisk.films['adults/Studio A/one.mp4'].title, 'Night Shift');
   assert.equal(onDisk.performers['Jane Example'].providerId, 'perf-1');
 
@@ -60,7 +60,7 @@ test('confirm stores a sanitised override; unlink removes it', () => {
   assert.equal(store.film('adults/Studio A/one.mp4'), null);
   assert.equal(store.unlinkPerformer('Jane Example'), true);
   assert.deepEqual(JSON.parse(fs.readFileSync(file, 'utf8')),
-    { version: 1, films: {}, performers: {} });
+    { version: 2, films: {}, performers: {}, studios: {} });
 });
 
 test('a candidate naming no provider record confirms nothing', () => {
@@ -89,9 +89,9 @@ test('sanitising caps fields and refuses non-https images', () => {
 
 test('a damaged or foreign file degrades to usable entries only', () => {
   assert.deepEqual(overrides.normalise(null),
-    { version: 1, films: {}, performers: {} });
+    { version: 2, films: {}, performers: {}, studios: {} });
   assert.deepEqual(overrides.normalise('junk'),
-    { version: 1, films: {}, performers: {} });
+    { version: 2, films: {}, performers: {}, studios: {} });
   const out = overrides.normalise({
     version: 99,
     films: {

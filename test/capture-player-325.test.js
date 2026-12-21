@@ -182,13 +182,13 @@ test('FAB lift is wired to np-open and never rewrites the saved pos', () => {
   assert.match(css, /body\.np-open \.privacy-live-pill \{ bottom: calc\(148px/);
 });
 
-test('version 3.2.7 and service-worker cache v52 are pinned together', () => {
-  assert.equal(require('../version.js').VERSION, '3.2.7');
-  assert.equal(JSON.parse(read('package.json')).version, '3.2.7');
+test('version 3.2.8 and service-worker cache v53 are pinned together', () => {
+  assert.equal(require('../version.js').VERSION, '3.2.8');
+  assert.equal(JSON.parse(read('package.json')).version, '3.2.8');
   const lock = JSON.parse(read('package-lock.json'));
-  assert.equal(lock.version, '3.2.7');
-  assert.equal(lock.packages[''].version, '3.2.7');
-  assert.match(read('public/sw.js'), /const CACHE = 'grabbit-v52';/);
+  assert.equal(lock.version, '3.2.8');
+  assert.equal(lock.packages[''].version, '3.2.8');
+  assert.match(read('public/sw.js'), /const CACHE = 'grabbit-v53';/);
   assert.match(read('public/sw.js'), /v50: 3\.2\.5 capture topmost layer/);
-  assert.match(read('README.md'), /version-3\.2\.7-/);
+  assert.match(read('README.md'), /version-3\.2\.8-/);
 });

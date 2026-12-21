@@ -48,6 +48,7 @@ const adshortisLibrary = require('./adshortis-library');
 const adflixLibrary = require('./adflix-library');
 const adflixOverrides = require('./adflix-overrides');
 const adflixPerformers = require('./adflix-performers');
+const adflixStudios = require('./adflix-studios');
 const adflixState = require('./adflix-state');
 const audioLibrary = require('./audio-library');
 const audioState = require('./audio-state');
@@ -7197,6 +7198,8 @@ const ADFLIX_OVERRIDES = adflixOverrides.createStore(path.join(DATA_DIR, 'adflix
 // 3.2.6: cached TPDB performer detail + local performer prefs
 // (favourite/follow/own rating/primary picture), data dir only.
 const ADFLIX_PERFORMERS = adflixPerformers.createStore(path.join(DATA_DIR, 'adflix-performer-cache.json'));
+// 3.2.8: studios are TPDB sites -- cached site detail + local prefs.
+const ADFLIX_STUDIOS = adflixStudios.createStore(path.join(DATA_DIR, 'adflix-studio-cache.json'));
 const ADFLIX_STATE = adflixState.createStore(path.join(DATA_DIR, 'adflix-state.json'));
 const ADFLIX_IMAGE_CACHE = adflixImages.createImageCache(path.join(DATA_DIR, 'adflix-image-cache'));
 const TPDB_PROVIDER = tpdb.createProvider();
@@ -7212,7 +7215,8 @@ function rememberCandidateImages(candidates) {
   }
   for (const c of candidates) {
     const urls = typeof c === 'string' ? [c]
-      : [c && c.imageUrl, c && c.backdropUrl, c && c.posterUrl];
+      : [c && c.imageUrl, c && c.frontUrl, c && c.backUrl,
+        c && c.backdropUrl, c && c.posterUrl];
     for (const url of urls) {
       if (url) adflixCandidateImages.set(url, now + 60 * 60000);
     }
@@ -7327,6 +7331,20 @@ function adflixPerformerSummary(name) {
 const adflixPerformerImageSrc = (name, source, url) =>
   `/api/hub/adflix/performer-image?name=${encodeURIComponent(name)}&source=${source}`
   + (url ? `&url=${encodeURIComponent(url)}` : '');
+// One filmography row for the page (3.2.8): raw TPDB URLs never leave
+// the server; `image` is the FRONT cover (back only as the labelled
+// fallback coverSide 'back'/'legacy'), `backImage` the secondary back
+// cover for the detail toggle. srcOf addresses a URL through the
+// gated image route for this context.
+function adflixCoverRow(row, srcOf) {
+  return {
+    ...row,
+    imageUrl: undefined, frontUrl: undefined, backUrl: undefined,
+    posterUrl: undefined, backdropUrl: undefined,
+    image: row.imageUrl ? srcOf(row.imageUrl) : null,
+    backImage: row.backUrl && row.backUrl !== row.imageUrl ? srcOf(row.backUrl) : null,
+  };
+}
 // Gallery entries for the performer page: library pictures first,
 // then TPDB pictures, each addressed through the gated image route.
 function adflixPerformerGallery(name) {
@@ -7351,11 +7369,8 @@ function adflixPerformerPayload(name, warning = null) {
   const films = adflixDisplayedFilms();
   const ownedFilms = films.filter((f) => f.actors.includes(name));
   const filmography = (rows) => adflixPerformers.matchOwned(rows || [], films)
-    .map((row) => ({
-      ...row,
-      imageUrl: undefined,
-      image: row.imageUrl ? adflixPerformerImageSrc(name, 'filmography', row.imageUrl) : null,
-    }));
+    .map((row) => adflixCoverRow(row,
+      (url) => adflixPerformerImageSrc(name, 'filmography', url)));
   const scenes = detail ? filmography(detail.scenes) : [];
   const movies = detail ? filmography(detail.movies) : [];
   const ownedIds = new Set(ownedFilms.map((f) => f.id));
@@ -7480,6 +7495,8 @@ app.get('/api/hub/adflix', (req, res) => {
       metaSource: o ? 'tpdb' : null,
       rating: o ? o.rating : null,
       overrideImage: !!(o && o.imageUrl),
+      overrideCoverSide: o ? o.coverSide || null : null,
+      overrideBackImage: !!(o && o.backUrl),
       override: o ? {
         provider: o.provider, kind: o.kind, providerId: o.providerId,
         studio: o.studio, savedAt: o.savedAt,
@@ -7490,12 +7507,17 @@ app.get('/api/hub/adflix', (req, res) => {
   const named = new Set();
   for (const i of items) for (const name of i.actors) named.add(name);
   for (const name of named) performers[name] = adflixPerformerSummary(name);
+  const studios = {};
+  for (const name of new Set(items.map((i) => i.studio).filter(Boolean))) {
+    studios[name] = adflixStudioSummary(name);
+  }
   res.setHeader('Cache-Control', 'private, no-store');
   res.json({
     ok: true,
     total: items.length,
     items,
     performers,
+    studios,
     // 3.1.3 viewing state (favourites/seen/resume/history), keyed by
     // film id; only films still listed are reported.
     state: Object.fromEntries(Object.entries(ADFLIX_STATE.all())
@@ -7549,7 +7571,8 @@ app.get('/api/hub/adflix/performer-image', async (req, res) => {
   if (source === 'filmography') {
     const cached = ADFLIX_PERFORMERS.detail(name);
     const rows = cached ? [...cached.detail.scenes, ...cached.detail.movies] : [];
-    return rows.some((r) => r.imageUrl === url)
+    return rows.some((r) => [r.imageUrl, r.frontUrl, r.backUrl, r.posterUrl, r.backdropUrl]
+      .includes(url))
       ? sendAdflixRemoteImage(res, url) : noPicture();
   }
   if (source) return noPicture();
@@ -7684,15 +7707,10 @@ app.get('/api/hub/adflix/performer/filmography', async (req, res) => {
     });
     const films = adflixDisplayedFilms();
     const rows = adflixPerformers.matchOwned(page.rows, films).map((row) => {
-      if (!name && row.imageUrl) rememberCandidateImages([row.imageUrl]);
-      return {
-        ...row,
-        imageUrl: undefined,
-        image: row.imageUrl
-          ? (name ? adflixPerformerImageSrc(name, 'filmography', row.imageUrl)
-            : adflixProxyImage(row.imageUrl))
-          : null,
-      };
+      if (!name) rememberCandidateImages([row]);
+      return adflixCoverRow(row, (url) => (name
+        ? adflixPerformerImageSrc(name, 'filmography', url)
+        : adflixProxyImage(url)));
     });
     if (detail) {
       const merged = [...detail[key]];
@@ -7726,6 +7744,282 @@ app.get('/api/hub/adflix/performer/filmography', async (req, res) => {
       ok: false, code: e.code || 'http', error: String(e.message || e),
     });
   }
+});
+
+
+// --- Adflix studios = TPDB sites (3.2.8) -------------------------------
+// A studio is the folder name its films sit under; linking it to a
+// TPDB site is the owner's manual confirm in the picker (exact-name
+// suggestion only). The site logo/banner and filmography pictures
+// ride the gated studio-image route (allowlist = confirmed override
+// + cached detail), never hotlinked. Unlink restores the local
+// studio; local favourite/own rating stay.
+const adflixNamedStudios = () => new Set(
+  adflixDisplayedFilms().map((f) => f.studio).filter(Boolean));
+const adflixStudioImageSrc = (name, source, url) =>
+  `/api/hub/adflix/studio-image?name=${encodeURIComponent(name)}&source=${source}`
+  + (url ? `&url=${encodeURIComponent(url)}` : '');
+function adflixStudioSummary(name) {
+  const o = ADFLIX_OVERRIDES.studio(name);
+  const cached = o ? ADFLIX_STUDIOS.detail(name) : null;
+  const detail = cached && cached.providerId === o.providerId ? cached.detail : null;
+  const prefs = ADFLIX_STUDIOS.prefs(name);
+  return {
+    linked: !!o,
+    logo: !!((detail && detail.logoUrl) || (o && o.logoUrl)),
+    banner: !!((detail && detail.bannerUrl) || (o && o.bannerUrl)),
+    rating: (detail && detail.rating) ?? (o && o.rating) ?? null,
+    favourite: prefs.favourite,
+    userRating: prefs.userRating,
+    override: o ? {
+      provider: o.provider, providerId: o.providerId, name: o.name,
+      shortName: o.shortName, url: o.url, parent: o.parent,
+      network: o.network, savedAt: o.savedAt,
+    } : null,
+    detail: detail ? {
+      uuid: detail.uuid || null, numericId: detail.numericId || null,
+      slug: detail.slug || null, counts: detail.counts,
+      fetchedAt: cached.fetchedAt,
+      stale: !ADFLIX_STUDIOS.isFresh(name, o.providerId),
+    } : null,
+  };
+}
+function adflixStudioPayload(name, warning = null) {
+  const summary = adflixStudioSummary(name);
+  const o = ADFLIX_OVERRIDES.studio(name);
+  const cached = o ? ADFLIX_STUDIOS.detail(name) : null;
+  const detail = cached && cached.providerId === o.providerId ? cached.detail : null;
+  const films = adflixDisplayedFilms();
+  const own = films.filter((f) => f.studio === name);
+  const filmography = (rows) => adflixPerformers.matchOwned(rows || [], films)
+    .map((row) => adflixCoverRow(row,
+      (url) => adflixStudioImageSrc(name, 'filmography', url)));
+  const scenes = detail ? filmography(detail.scenes) : [];
+  const movies = detail ? filmography(detail.movies) : [];
+  const ownedIds = new Set(own.map((f) => f.id));
+  const share = (rows, total, proven) => adflixPerformers.collectionShare(
+    Math.max(rows.filter((r) => r.ownedFilmId).length,
+      (proven || []).filter((id) => ownedIds.has(id)).length), total);
+  const scenesShare = detail ? share(scenes, detail.counts.scenes ?? (scenes.length || null), detail.owned?.scenes) : null;
+  const moviesShare = detail ? share(movies, detail.counts.movies ?? (movies.length || null), detail.owned?.movies) : null;
+  const infoSource = detail || (o ? { ...o } : null);
+  return {
+    ok: true,
+    name,
+    ...summary,
+    tpdbConfigured: TPDB_PROVIDER.isConfigured(),
+    siteName: (detail && detail.name) || (o && o.name) || null,
+    shortName: (detail && detail.shortName) || (o && o.shortName) || null,
+    url: (detail && detail.url) || (o && o.url) || null,
+    logoImage: summary.logo ? adflixStudioImageSrc(name, 'logo') : null,
+    bannerImage: summary.banner ? adflixStudioImageSrc(name, 'banner') : null,
+    infoRows: infoSource ? adflixStudios.infoRows(infoSource) : [],
+    libraryFilmIds: own.map((f) => f.id),
+    scenes,
+    movies,
+    counts: detail ? detail.counts : { scenes: null, movies: null },
+    collection: { scenes: scenesShare, movies: moviesShare },
+    detailFetchedAt: detail ? cached.fetchedAt : null,
+    detailStale: o ? !ADFLIX_STUDIOS.isFresh(name, o.providerId) : false,
+    warning,
+  };
+}
+async function adflixRefreshStudio(name) {
+  const o = ADFLIX_OVERRIDES.studio(name);
+  if (!o) {
+    const e = new Error('That studio is not linked to a TPDB site yet');
+    e.code = 'not-linked';
+    throw e;
+  }
+  const detail = await TPDB_PROVIDER.siteDetail(o.providerId);
+  if (String(detail.providerId) !== String(o.providerId)) {
+    throw new tpdb.TpdbError('bad-response', 'TPDB answered with a different site record');
+  }
+  // Owned proof like the performer refresh: exact matches only,
+  // title search per kind for this studio's library films, capped;
+  // a 429 stops the checks and keeps the detail with a warning.
+  const films = adflixDisplayedFilms();
+  const own = films.filter((f) => f.studio === name).slice(0, 30);
+  const owned = { scenes: [], movies: [] };
+  let warning = null;
+  const proven = (kind, film) => {
+    const key = kind === 'scene' ? 'scenes' : 'movies';
+    if (!owned[key].includes(film.id)) owned[key].push(film.id);
+  };
+  for (const film of own) {
+    if (film.override && film.override.providerId) {
+      proven(film.override.kind === 'movie' ? 'movie' : 'scene', film);
+      continue;
+    }
+    for (const kind of ['scene', 'movie']) {
+      const key = kind === 'scene' ? 'scenes' : 'movies';
+      if (adflixPerformers.matchOwned(detail[key], [film]).some((r) => r.ownedFilmId)) {
+        proven(kind, film);
+        continue;
+      }
+      try {
+        const page = await TPDB_PROVIDER.siteFilmography({
+          providerId: o.providerId, numericId: detail.numericId, kind, page: 1, q: film.title,
+        });
+        if (adflixPerformers.matchOwned(page.rows, [film]).some((r) => r.ownedFilmId)) {
+          proven(kind, film);
+        }
+      } catch (e) {
+        warning = String(e.message || e);
+        if (e instanceof tpdb.TpdbError && e.code === 'rate-limited') break;
+      }
+    }
+    if (warning && /rate limit/i.test(warning)) break;
+  }
+  detail.owned = owned;
+  ADFLIX_STUDIOS.putDetail(name, detail);
+  return adflixStudioPayload(name, warning);
+}
+
+// GET /api/hub/adflix/studio?name=<studio> -> site payload; a linked
+// studio whose cached detail is missing/stale refreshes once here
+// when TPDB is configured (failure keeps the cached payload).
+app.get('/api/hub/adflix/studio', async (req, res) => {
+  if (!ADFLIX_LIBRARY) return adflixNotConfigured(res);
+  const name = String(req.query.name || '');
+  if (!adflixNamedStudios().has(name)) {
+    return res.status(404).json({ ok: false, error: 'That studio is not in the Adflix library' });
+  }
+  const o = ADFLIX_OVERRIDES.studio(name);
+  let warning = null;
+  if (o && TPDB_PROVIDER.isConfigured() && !ADFLIX_STUDIOS.isFresh(name, o.providerId)) {
+    try {
+      await adflixRefreshStudio(name);
+    } catch (e) {
+      warning = String(e.message || e);
+    }
+  } else if (o && !TPDB_PROVIDER.isConfigured() && !ADFLIX_STUDIOS.detail(name)) {
+    warning = 'TPDB is not configured: set TPDB_API_KEY in the server environment';
+  }
+  res.setHeader('Cache-Control', 'private, no-store');
+  res.json(adflixStudioPayload(name, warning));
+});
+app.post('/api/hub/adflix/studio/refresh', async (req, res) => {
+  if (!ADFLIX_LIBRARY) return adflixNotConfigured(res);
+  const body = req.body && typeof req.body === 'object' ? req.body : {};
+  const name = typeof body.name === 'string' ? body.name : '';
+  if (!adflixNamedStudios().has(name)) {
+    return res.status(404).json({ ok: false, error: 'That studio is not in the Adflix library' });
+  }
+  try {
+    const payload = await adflixRefreshStudio(name);
+    res.setHeader('Cache-Control', 'private, no-store');
+    res.json(payload);
+  } catch (e) {
+    res.status(adflixTpdbErrorStatus(e)).json({
+      ok: false, code: e.code || 'http', error: String(e.message || e),
+    });
+  }
+});
+app.post('/api/hub/adflix/studio/prefs', (req, res) => {
+  if (!ADFLIX_LIBRARY) return adflixNotConfigured(res);
+  const body = req.body && typeof req.body === 'object' ? req.body : {};
+  const name = typeof body.name === 'string' ? body.name : '';
+  if (!adflixNamedStudios().has(name)) {
+    return res.status(404).json({ ok: false, error: 'That studio is not in the Adflix library' });
+  }
+  const patch = {};
+  if (typeof body.favourite === 'boolean') patch.favourite = body.favourite;
+  if ('userRating' in body) {
+    const n = body.userRating === null ? null : Number(body.userRating);
+    if (n !== null && !(Number.isInteger(n) && n >= 1 && n <= 5)) {
+      return res.status(400).json({ ok: false, error: 'userRating must be 1-5 or null' });
+    }
+    patch.userRating = n;
+  }
+  const prefs = ADFLIX_STUDIOS.updatePrefs(name, patch);
+  res.setHeader('Cache-Control', 'private, no-store');
+  res.json({ ok: true, name, prefs, studio: adflixStudioPayload(name) });
+});
+// GET /api/hub/adflix/studio/filmography?name=&kind=scenes|movies
+// &page=&q= -> one TPDB site filmography page, distinct kinds,
+// true total, exact owned matches, rows merged into the cache.
+app.get('/api/hub/adflix/studio/filmography', async (req, res) => {
+  if (!ADFLIX_LIBRARY) return adflixNotConfigured(res);
+  const name = String(req.query.name || '');
+  const kind = req.query.kind === 'movies' ? 'movie' : 'scene';
+  const key = kind === 'movie' ? 'movies' : 'scenes';
+  if (!adflixNamedStudios().has(name)) {
+    return res.status(404).json({ ok: false, error: 'That studio is not in the Adflix library' });
+  }
+  const o = ADFLIX_OVERRIDES.studio(name);
+  if (!o) return res.status(400).json({ ok: false, error: 'That studio is not linked to a TPDB site yet' });
+  const cached = ADFLIX_STUDIOS.detail(name);
+  const detail = cached && cached.providerId === o.providerId ? cached.detail : null;
+  try {
+    const page = await TPDB_PROVIDER.siteFilmography({
+      providerId: o.providerId,
+      numericId: detail ? detail.numericId : o.numericId,
+      kind,
+      page: Number(req.query.page) || 1,
+      q: String(req.query.q || ''),
+    });
+    const films = adflixDisplayedFilms();
+    const rows = adflixPerformers.matchOwned(page.rows, films)
+      .map((row) => adflixCoverRow(row,
+        (url) => adflixStudioImageSrc(name, 'filmography', url)));
+    if (detail) {
+      const merged = [...detail[key]];
+      for (const row of page.rows) {
+        if (!merged.some((r) => r.providerId && row.providerId && r.providerId === row.providerId)) {
+          merged.push(row);
+        }
+      }
+      const owned = {
+        scenes: [...(detail.owned?.scenes || [])],
+        movies: [...(detail.owned?.movies || [])],
+      };
+      for (const row of rows) {
+        if (row.ownedFilmId && !owned[key].includes(row.ownedFilmId)) owned[key].push(row.ownedFilmId);
+      }
+      ADFLIX_STUDIOS.putDetail(name, {
+        ...detail,
+        [key]: merged.slice(0, adflixPerformers.MAX_FILMOGRAPHY),
+        counts: { ...detail.counts, [key]: page.total ?? detail.counts[key] },
+        owned,
+      }, { keepFetchedAt: true });
+    }
+    res.setHeader('Cache-Control', 'private, no-store');
+    res.json({
+      ok: true, name, kind: key, rows,
+      total: page.total, page: page.page, perPage: page.perPage,
+      hasMore: page.hasMore, searchMode: page.searchMode,
+    });
+  } catch (e) {
+    res.status(adflixTpdbErrorStatus(e)).json({
+      ok: false, code: e.code || 'http', error: String(e.message || e),
+    });
+  }
+});
+// GET /api/hub/adflix/studio-image?name=&source=logo|banner|
+// filmography&url= -> one site picture through the cache. The URL
+// must be named by the confirmed override or cached detail.
+app.get('/api/hub/adflix/studio-image', async (req, res) => {
+  if (!ADFLIX_LIBRARY) return adflixNotConfigured(res);
+  const name = String(req.query.name || '');
+  const source = String(req.query.source || '');
+  const url = String(req.query.url || '');
+  const noPicture = () => res.status(404).json({ ok: false, error: 'No picture available' });
+  if (!adflixNamedStudios().has(name)) return noPicture();
+  const o = ADFLIX_OVERRIDES.studio(name);
+  const cached = o ? ADFLIX_STUDIOS.detail(name) : null;
+  const detail = cached && cached.providerId === o.providerId ? cached.detail : null;
+  if (source === 'logo' || source === 'banner') {
+    const target = detail && (source === 'logo' ? detail.logoUrl : detail.bannerUrl)
+      || o && (source === 'logo' ? o.logoUrl : o.bannerUrl);
+    return target ? sendAdflixRemoteImage(res, target) : noPicture();
+  }
+  if (source === 'filmography' && detail) {
+    const rows = [...detail.scenes, ...detail.movies];
+    return rows.some((r) => [r.imageUrl, r.frontUrl, r.backUrl, r.posterUrl, r.backdropUrl]
+      .includes(url)) ? sendAdflixRemoteImage(res, url) : noPicture();
+  }
+  return noPicture();
 });
 
 // --- Adflix video detail (3.2.7) --------------------------------------
@@ -7776,7 +8070,7 @@ function adflixVideoPayload(detail, ownedFilm) {
       favourite: prefs ? prefs.favourite : false,
     };
   });
-  rememberCandidateImages([detail.backdropUrl, detail.posterUrl, detail.imageUrl].filter(Boolean));
+  rememberCandidateImages([detail]);
   const state = ownedFilm ? ADFLIX_STATE.get(ownedFilm.id) : null;
   return {
     ok: true,
@@ -7784,9 +8078,16 @@ function adflixVideoPayload(detail, ownedFilm) {
       ...detail,
       backdropUrl: undefined,
       posterUrl: undefined,
+      frontUrl: undefined,
+      backUrl: undefined,
       imageUrl: undefined,
-      backdrop: adflixProxyImage(detail.backdropUrl || detail.imageUrl),
-      poster: adflixProxyImage(detail.posterUrl || detail.imageUrl),
+      // Front cover primary (3.2.8); the back is secondary only.
+      front: adflixProxyImage(detail.frontUrl || detail.posterUrl || detail.backdropUrl),
+      back: detail.backUrl && detail.backUrl !== detail.imageUrl
+        ? adflixProxyImage(detail.backUrl) : null,
+      backdrop: adflixProxyImage(detail.backdropUrl),
+      poster: adflixProxyImage(detail.posterUrl || detail.frontUrl
+        || (['back','legacy'].includes(detail.coverSide) ? detail.imageUrl : null)),
       performers,
     },
     owned: ownedFilm ? {
@@ -7825,8 +8126,11 @@ function adflixLibraryVideoDetail(film) {
     genres: o && o.genres.length ? o.genres : i.genres,
     directors: [],
     performers: film.actors.map((name) => ({ name, providerId: null })),
-    backdropUrl: null,
-    posterUrl: null,
+    backdropUrl: o ? o.backdropUrl : null,
+    posterUrl: o ? o.posterUrl : null,
+    frontUrl: o ? o.frontUrl : null,
+    backUrl: o ? o.backUrl : null,
+    coverSide: o ? o.coverSide : null,
     imageUrl: o ? o.imageUrl : null,
     added: null,
     sourceUrl: null,
@@ -7861,8 +8165,13 @@ app.get('/api/hub/adflix/video', async (req, res) => {
         }
       }
       const payload = adflixVideoPayload(detail, film);
-      if (!payload.video.backdrop && detail.libraryImage) payload.video.backdrop = detail.libraryImage;
-      if (!payload.video.poster && detail.libraryImage) payload.video.poster = detail.libraryImage;
+      // Library picture first when TPDB has no front (or only a
+      // legacy/back image): the local poster/thumb is the owner's.
+      if (detail.libraryImage && (!payload.video.front || detail.coverSide === 'legacy')) {
+        payload.video.front = detail.libraryImage;
+        payload.video.poster = detail.libraryImage;
+        if (!payload.video.backdrop) payload.video.backdrop = detail.libraryImage;
+      }
       res.setHeader('Cache-Control', 'private, no-store');
       return res.json({ ...payload, warning });
     }
@@ -7910,8 +8219,8 @@ app.get('/api/hub/adflix/tpdb-performer', async (req, res) => {
       : (detail.aliases || []).find((a) => named.has(a)) || null;
     rememberCandidateImages(detail.images);
     const filmography = (rows) => adflixPerformers.matchOwned(rows || [], films).map((row) => {
-      if (row.imageUrl) rememberCandidateImages([row.imageUrl]);
-      return { ...row, imageUrl: undefined, image: adflixProxyImage(row.imageUrl) };
+      rememberCandidateImages([row]);
+      return adflixCoverRow(row, adflixProxyImage);
     });
     const scenes = filmography(detail.scenes);
     const movies = filmography(detail.movies);
@@ -7946,15 +8255,17 @@ app.get('/api/hub/adflix/tpdb-performer', async (req, res) => {
   }
 });
 
-// GET /api/hub/adflix/film-image?id=<film id> -> the confirmed TPDB
-// override's image for a film, through the cache. 404 without one;
-// the tile keeps its library frame/poster.
+// GET /api/hub/adflix/film-image?id=<film id>[&side=back] -> the
+// confirmed TPDB override's FRONT cover for a film (the back only
+// when side=back is asked for explicitly), through the cache. 404
+// without one; the tile keeps its library frame/poster.
 app.get('/api/hub/adflix/film-image', async (req, res) => {
   if (!ADFLIX_LIBRARY) return adflixNotConfigured(res);
   const id = String(req.query.id || '');
   const o = ADFLIX_LIBRARY.get(id) ? ADFLIX_OVERRIDES.film(id) : null;
-  if (!o || !o.imageUrl) return res.status(404).json({ ok: false, error: 'No picture available' });
-  return sendAdflixRemoteImage(res, o.imageUrl);
+  const url = o && (req.query.side === 'back' ? o.backUrl : o.imageUrl);
+  if (!url) return res.status(404).json({ ok: false, error: 'No picture available' });
+  return sendAdflixRemoteImage(res, url);
 });
 
 // POST /api/hub/adflix/state { id, favourite?, seen?, position?,
@@ -8110,13 +8421,16 @@ app.get('/api/hub/adflix/meta/status', (req, res) => {
 // addressed through the candidate-image route, never hotlinked.
 app.get('/api/hub/adflix/meta/search', async (req, res) => {
   if (!ADFLIX_LIBRARY) return adflixNotConfigured(res);
-  const kind = req.query.kind === 'performer' ? 'performer' : 'film';
+  const kind = req.query.kind === 'performer' ? 'performer'
+    : req.query.kind === 'studio' ? 'studio' : 'film';
   const q = String(req.query.q || '').trim().slice(0, 200);
   if (!q) return res.status(400).json({ ok: false, error: 'Missing q' });
   try {
     const { candidates, warnings } = kind === 'performer'
       ? await TPDB_PROVIDER.searchPerformers(q)
-      : await TPDB_PROVIDER.searchFilms(q);
+      : kind === 'studio'
+        ? await TPDB_PROVIDER.searchSites(q)
+        : await TPDB_PROVIDER.searchFilms(q);
     rememberCandidateImages(candidates);
     res.setHeader('Cache-Control', 'private, no-store');
     res.json({
@@ -8125,8 +8439,12 @@ app.get('/api/hub/adflix/meta/search', async (req, res) => {
       warnings,
       candidates: candidates.map((c) => ({
         ...c,
+        // Front cover primary; the back is a labelled secondary.
         image: c.imageUrl
           ? `/api/hub/adflix/meta/candidate-image?url=${encodeURIComponent(c.imageUrl)}`
+          : null,
+        backImage: c.backUrl && c.backUrl !== c.imageUrl
+          ? `/api/hub/adflix/meta/candidate-image?url=${encodeURIComponent(c.backUrl)}`
           : null,
       })),
     });
@@ -8164,6 +8482,15 @@ app.post('/api/hub/adflix/meta/confirm', (req, res) => {
       return res.status(404).json({ ok: false, error: 'That film is not in the Adflix library' });
     }
     row = ADFLIX_OVERRIDES.confirmFilm(target, body.candidate);
+  } else if (body.targetType === 'studio') {
+    if (!ADFLIX_LIBRARY.list().some((i) => i.studio === target)) {
+      return res.status(404).json({ ok: false, error: 'That studio is not in the Adflix library' });
+    }
+    const previous = ADFLIX_OVERRIDES.studio(target);
+    row = ADFLIX_OVERRIDES.confirmStudio(target, body.candidate);
+    if (row && previous && previous.providerId !== row.providerId) {
+      ADFLIX_STUDIOS.clearDetail(target);
+    }
   } else if (body.targetType === 'performer') {
     const named = ADFLIX_LIBRARY.list()
       .some((i) => (i.actors || []).includes(target));
@@ -8178,7 +8505,7 @@ app.post('/api/hub/adflix/meta/confirm', (req, res) => {
       ADFLIX_PERFORMERS.clearDetail(target);
     }
   } else {
-    return res.status(400).json({ ok: false, error: 'targetType must be film or performer' });
+    return res.status(400).json({ ok: false, error: 'targetType must be film, performer or studio' });
   }
   if (!row) return res.status(400).json({ ok: false, error: 'The candidate names no TPDB record' });
   res.json({ ok: true, override: row });
@@ -8192,7 +8519,10 @@ app.post('/api/hub/adflix/meta/unlink', (req, res) => {
   const target = typeof body.target === 'string' ? body.target : '';
   let removed;
   if (body.targetType === 'film') removed = ADFLIX_OVERRIDES.unlinkFilm(target);
-  else if (body.targetType === 'performer') {
+  else if (body.targetType === 'studio') {
+    removed = ADFLIX_OVERRIDES.unlinkStudio(target);
+    if (removed) ADFLIX_STUDIOS.clearDetail(target);
+  } else if (body.targetType === 'performer') {
     removed = ADFLIX_OVERRIDES.unlinkPerformer(target);
     // Unlink restores the library metadata: the cached TPDB detail
     // and any TPDB primary picture go with the override (3.2.6).

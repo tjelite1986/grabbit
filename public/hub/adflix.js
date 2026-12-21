@@ -245,10 +245,27 @@
   // film id) or performer (target = cast name).
   function metadataHref({ kind = 'film', target = '' } = {}) {
     const params = new URLSearchParams();
-    params.set('kind', kind === 'performer' ? 'performer' : 'film');
+    params.set('kind', kind === 'performer' ? 'performer' : kind === 'studio' ? 'studio' : 'film');
     if (target) params.set('target', target);
     return `#/adflix/metadata?${params}`;
   }
+
+  // Cover side label (3.2.8): the back cover is only ever shown
+  // labelled, and a pre-3.2.8 cached image is honest about possibly
+  // being the back until the automatic refresh replaces it.
+  const coverLabel = (side) => (side === 'back' ? 'Back cover only'
+    : side === 'legacy' ? 'Cover refreshing' : null);
+  // Performer chip colour by reported gender (TPDB-style): female
+  // pink, male blue, trans purple, anything else/unknown neutral.
+  const genderClass = (gender) => {
+    const g = String(gender || '').toLowerCase();
+    if (/trans/.test(g)) return 'gender-trans';
+    if (/female|woman/.test(g)) return 'gender-female';
+    if (/male|man/.test(g)) return 'gender-male';
+    return 'gender-unknown';
+  };
+  const isMovieRow = (row) => !!row && (row.kind === 'movie'
+    || (row.override && row.override.kind === 'movie'));
 
   // One TPDB candidate as the picker shows it: a heading, a subline
   // (year, studio, kind), the match mark the music picker uses, and
@@ -261,13 +278,20 @@
     if (Number.isFinite(cand.year)) bits.push(String(cand.year));
     if (cleanName(cand.studio)) bits.push(cand.studio);
     if (cleanName(cand.nationality)) bits.push(cand.nationality);
-    if (cand.kind) bits.push(cand.kind === 'performer' ? 'Performer' : cand.kind === 'movie' ? 'Movie' : 'Scene');
+    if (cand.kind) bits.push(cand.kind === 'performer' ? 'Performer' : cand.kind === 'movie' ? 'Movie' : cand.kind === 'studio' ? 'Site' : 'Scene');
+    if (cleanName(cand.shortName)) bits.push(cand.shortName);
+    if (cleanName(cand.parent)) bits.push(cand.parent);
+    if (cleanName(cand.network)) bits.push(cand.network);
     return {
       heading,
       subline: bits.join(' · '),
       mark: MATCH_MARKS[cand.match] || '?',
       match: cand.match || 'none',
       image: typeof cand.image === 'string' && cand.image ? cand.image : null,
+      backImage: typeof cand.backImage === 'string' && cand.backImage ? cand.backImage : null,
+      coverSide: cand.coverSide || null,
+      coverLabel: coverLabel(cand.coverSide),
+      isMovie: cand.kind === 'movie',
       actors: namesOf(cand.actors),
       aliases: namesOf(cand.aliases),
       plot: cleanName(cand.plot),
@@ -652,12 +676,91 @@
     ];
   }
 
+
+  // --- 3.2.8 studios = TPDB sites ---------------------------------------
+  // The server payload's studios map names every library studio
+  // (linked site summary, logo/banner presence, rating, local
+  // favourite/own rating). Cards are logo cards like TPDB's sites
+  // list; an unlinked studio keeps an honest initial tile.
+  const studioMeta = (name, studios) =>
+    (studios && typeof studios === 'object' ? studios[name] : null) || null;
+  function studioCard(entry, studios) {
+    const row = studioMeta(entry && entry.name, studios) || {};
+    const detail = row.detail || {};
+    const override = row.override || {};
+    return {
+      ...entry,
+      linked: !!row.linked,
+      logo: !!row.logo,
+      banner: !!row.banner,
+      rating: row.rating ?? null,
+      favourite: !!row.favourite,
+      userRating: row.userRating || null,
+      siteName: override.name || null,
+      shortName: override.shortName || null,
+      counts: detail.counts || { scenes: null, movies: null },
+      stale: !!detail.stale,
+    };
+  }
+  const STUDIO_SORTS = ['films', 'name', 'rating', 'newest'];
+  const STUDIO_LETTERS = ['#', ...'ABCDEFGHIJKLMNOPQRSTUVWXYZ'];
+  const studioLetter = (name) => {
+    const first = foldText(name).charAt(0).toUpperCase();
+    return /[A-Z]/.test(first) ? first : '#';
+  };
+  function studioListView(entries, studios, { q = '', sort = 'films', letter = '' } = {}) {
+    const cards = (Array.isArray(entries) ? entries : []).map((e) => studioCard(e, studios));
+    const needle = foldText(q);
+    const mode = STUDIO_SORTS.includes(sort) ? sort : 'films';
+    const shown = cards.filter((c) => {
+      if (letter && studioLetter(c.name) !== letter) return false;
+      if (!needle) return true;
+      return foldText(c.name).includes(needle)
+        || foldText(c.siteName).includes(needle)
+        || foldText(c.shortName).includes(needle)
+        || (c.related || []).some((r) => foldText(r.name).includes(needle));
+    });
+    const indexed = shown.map((card, i) => [card, i]);
+    if (mode === 'name') indexed.sort((a, b) => foldText(a[0].name).localeCompare(foldText(b[0].name)) || a[1] - b[1]);
+    else if (mode === 'rating') indexed.sort((a, b) => (b[0].rating ?? -1) - (a[0].rating ?? -1) || b[0].films - a[0].films || a[1] - b[1]);
+    else if (mode === 'newest') indexed.sort((a, b) => (b[0].newestAt ?? -1) - (a[0].newestAt ?? -1) || a[1] - b[1]);
+    else indexed.sort((a, b) => b[0].films - a[0].films || a[1] - b[1]);
+    return {
+      shown: indexed.map(([card]) => card),
+      total: cards.length,
+      letters: STUDIO_LETTERS.filter((l) => cards.some((c) => studioLetter(c.name) === l)),
+      emptyKind: !cards.length ? 'empty' : !indexed.length ? 'no-match' : null,
+      sort: mode,
+      letter: letter || '',
+    };
+  }
+  function studioInfoRows(detail) {
+    const d = detail || {};
+    const rows = [
+      ['UUID', d.uuid || (/^[0-9a-f-]{36}$/i.test(String(d.providerId || '')) ? d.providerId : null)],
+      ['ID', d.numericId !== null && d.numericId !== undefined ? String(d.numericId) : null],
+      ['Short name', d.shortName],
+      ['Parent', d.parent],
+      ['Network', d.network],
+      ['Site', d.url],
+    ];
+    return rows.filter(([, v]) => cleanName(v))
+      .map(([label, value]) => ({ label, value: cleanName(value) }));
+  }
+  // Exact-name suggestion only: a candidate whose folded name or
+  // short name equals the studio name is marked, never auto-linked.
+  const isExactSiteSuggestion = (candidate, studioName) => {
+    const wanted = foldText(studioName);
+    return !!wanted && [candidate && candidate.name, candidate && candidate.shortName]
+      .some((n) => foldText(n) === wanted);
+  };
+
   const api = {
     foldText, filmText, filterFilms, studiosFromFilms, performersFromFilms,
     genresFromFilms, directoryView, pageView, studioHref, performerHref,
     genreHref, filmsHref, watchHref, sectionTabs, resolveSub, SORTS,
     performerImageUrl, performerMeta, metadataHref, candidateView,
-    metaSourceLabel, MATCH_MARKS,
+    metaSourceLabel, MATCH_MARKS, coverLabel, genderClass, isMovieRow,
     stateOf, progressPct, isSeenAt, SEEN_FRACTION, stateLists, homeRows,
     upNext, searchAll, makeQueue, queueCurrent, queueStep, queueMove,
     queueRemove, queueAdd, shuffled,
@@ -665,7 +768,8 @@
     videoHref, tpdbPerformerHref, GALLERY_STEP, galleryStep, galleryWheel, galleryDrag,
     countryFlag, durationText, videoInfoRows, mergeFilmography,
     PERFORMER_SORTS, PERFORMER_FILTERS, filmographyView, sitesView,
-    infoRows, performerTabs,
+    infoRows, performerTabs, studioMeta, studioCard, studioListView,
+    STUDIO_SORTS, STUDIO_LETTERS, studioLetter, studioInfoRows, isExactSiteSuggestion,
   };
   root.GrabbitAdflix = api;
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
