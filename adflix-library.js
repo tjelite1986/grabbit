@@ -410,23 +410,36 @@ function createLibrary(
   // then the `.actors` folder. (A confirmed TPDB override, held by the
   // server, outranks all three; no picture means the initial disc.)
   // Only a name a listed film's cast actually reports can resolve.
-  function performerImageSource(name) {
-    if (typeof name !== "string" || !name.trim()) return null;
+  // Every library picture source a named performer has (3.2.6):
+  // { named, nfo, actors } where each source is { kind, rel|url, via }
+  // or null. The gallery and the primary-picture choice need the
+  // tiers separately; performerImageSource keeps the old best-of.
+  function performerImageSources(name) {
+    if (typeof name !== "string" || !name.trim()) return { named: false, nfo: null, actors: null };
     const { items, actorImages } = load(false);
-    let remote = null;
+    let nfoLocal = null;
+    let nfoRemote = null;
     let named = false;
     for (const it of items) {
       for (const d of it.actorDetails || []) {
         if (d.name !== name) continue;
         named = true;
-        if (d.thumbLocal) return { kind: "local", rel: d.thumbLocal, via: "nfo" };
-        if (!remote && d.thumbRemote) remote = d.thumbRemote;
+        if (!nfoLocal && d.thumbLocal) nfoLocal = d.thumbLocal;
+        if (!nfoRemote && d.thumbRemote) nfoRemote = d.thumbRemote;
       }
     }
-    if (!named) return null;
-    if (remote) return { kind: "remote", url: remote, via: "nfo" };
+    if (!named) return { named: false, nfo: null, actors: null };
     const rel = actorImages.get(name.trim().toLowerCase());
-    return rel ? { kind: "local", rel, via: "actors" } : null;
+    return {
+      named: true,
+      nfo: nfoLocal ? { kind: "local", rel: nfoLocal, via: "nfo" }
+        : nfoRemote ? { kind: "remote", url: nfoRemote, via: "nfo" } : null,
+      actors: rel ? { kind: "local", rel, via: "actors" } : null,
+    };
+  }
+  function performerImageSource(name) {
+    const sources = performerImageSources(name);
+    return sources.nfo || sources.actors || null;
   }
   return {
     root,
@@ -451,6 +464,18 @@ function createLibrary(
       return insideRoots(path.join(root, ...segs), [root], realpath);
     },
     performerImageSource,
+    performerImageSources,
+    // One named tier ('nfo' | 'actors') as a real path inside the
+    // root, or null (absent, or remote -- the server fetches that
+    // through its cache instead).
+    resolvePerformerImageTier(name, tier) {
+      const src = performerImageSources(name)[tier];
+      if (!src || src.kind !== "local") return null;
+      const segs = src.rel.split("/");
+      if (!segs.every((seg) => seg === ACTORS_DIR || isPlainName(seg))) return null;
+      if (kindOfName(src.rel) !== "image") return null;
+      return insideRoots(path.join(root, ...segs), [root], realpath);
+    },
     // A performer's local library picture as a real path inside the
     // root, or null (no picture, or a remote one the server fetches
     // into its cache instead). The `.actors` segment is the one dot

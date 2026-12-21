@@ -138,13 +138,13 @@ test('fab, panel and pill stay excluded from captures', () => {
   assert.match(privacy, /filter: \(n\) => !\(n\.dataset && n\.dataset\.screenshotHide === '1'\)/);
 });
 
-test('version 3.2.5 and service-worker cache v50 are pinned together', () => {
-  assert.equal(require('../version.js').VERSION, '3.2.5');
-  assert.equal(JSON.parse(read('package.json')).version, '3.2.5');
+test('version 3.2.6 and service-worker cache v51 are pinned together', () => {
+  assert.equal(require('../version.js').VERSION, '3.2.6');
+  assert.equal(JSON.parse(read('package.json')).version, '3.2.6');
   const lock = JSON.parse(read('package-lock.json'));
-  assert.equal(lock.version, '3.2.5');
-  assert.equal(lock.packages[''].version, '3.2.5');
-  assert.match(read('public/sw.js'), /const CACHE = 'grabbit-v50';/);
+  assert.equal(lock.version, '3.2.6');
+  assert.equal(lock.packages[''].version, '3.2.6');
+  assert.match(read('public/sw.js'), /const CACHE = 'grabbit-v51';/);
   assert.match(read('public/sw.js'), /v47: 3\.2\.2 screenshot-icon restore/);
-  assert.match(read('README.md'), /badge\/version-3\.2\.5-/);
+  assert.match(read('README.md'), /badge\/version-3\.2\.6-/);
 });

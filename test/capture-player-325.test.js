@@ -1,5 +1,5 @@
 'use strict';
-// 3.2.5: capture must render the topmost visible layer, not the page
+// 3.2.6: capture must render the topmost visible layer, not the page
 // behind it, and the shield must not overlap the Now Playing footer.
 //
 // Hand test behind this (21 Dec 2026): with the full-screen music
@@ -182,13 +182,13 @@ test('FAB lift is wired to np-open and never rewrites the saved pos', () => {
   assert.match(css, /body\.np-open \.privacy-live-pill \{ bottom: calc\(148px/);
 });
 
-test('version 3.2.5 and service-worker cache v50 are pinned together', () => {
-  assert.equal(require('../version.js').VERSION, '3.2.5');
-  assert.equal(JSON.parse(read('package.json')).version, '3.2.5');
+test('version 3.2.6 and service-worker cache v51 are pinned together', () => {
+  assert.equal(require('../version.js').VERSION, '3.2.6');
+  assert.equal(JSON.parse(read('package.json')).version, '3.2.6');
   const lock = JSON.parse(read('package-lock.json'));
-  assert.equal(lock.version, '3.2.5');
-  assert.equal(lock.packages[''].version, '3.2.5');
-  assert.match(read('public/sw.js'), /const CACHE = 'grabbit-v50';/);
+  assert.equal(lock.version, '3.2.6');
+  assert.equal(lock.packages[''].version, '3.2.6');
+  assert.match(read('public/sw.js'), /const CACHE = 'grabbit-v51';/);
   assert.match(read('public/sw.js'), /v50: 3\.2\.5 capture topmost layer/);
-  assert.match(read('README.md'), /version-3\.2\.5-/);
+  assert.match(read('README.md'), /version-3\.2\.6-/);
 });

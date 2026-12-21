@@ -187,9 +187,9 @@ test('back handling: sheet first, then player, playback untouched', () => {
   assert.match(css, /\.np-min\{[^}]*min-width:48px;min-height:48px;[^}]*pointer-events:auto/);
 });
 
-test('version 3.2.5 and service-worker cache v50 are pinned together', () => {
-  assert.equal(require('../version.js').VERSION, '3.2.5');
-  assert.equal(JSON.parse(read('package.json')).version, '3.2.5');
-  assert.match(read('public/sw.js'), /const CACHE = 'grabbit-v50';/);
+test('version 3.2.6 and service-worker cache v51 are pinned together', () => {
+  assert.equal(require('../version.js').VERSION, '3.2.6');
+  assert.equal(JSON.parse(read('package.json')).version, '3.2.6');
+  assert.match(read('public/sw.js'), /const CACHE = 'grabbit-v51';/);
   assert.match(read('public/sw.js'), /v49: 3\.2\.4 SW update reliability/);
 });

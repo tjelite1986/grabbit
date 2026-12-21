@@ -47,6 +47,7 @@ const mediaViewer = require('./media-viewer');
 const adshortisLibrary = require('./adshortis-library');
 const adflixLibrary = require('./adflix-library');
 const adflixOverrides = require('./adflix-overrides');
+const adflixPerformers = require('./adflix-performers');
 const adflixState = require('./adflix-state');
 const audioLibrary = require('./audio-library');
 const audioState = require('./audio-state');
@@ -7193,6 +7194,9 @@ if (ADS_FOLDER_PAGE) app.get('/api/hub/adshortis/file', (req, res) => {
 // reaches the dashboard, general search or the nav counters.
 const ADFLIX_LIBRARY = process.env.ADFLIX_LIBRARY ? adflixLibrary.createLibrary(process.env.ADFLIX_LIBRARY) : null;
 const ADFLIX_OVERRIDES = adflixOverrides.createStore(path.join(DATA_DIR, 'adflix-overrides.json'));
+// 3.2.6: cached TPDB performer detail + local performer prefs
+// (favourite/follow/own rating/primary picture), data dir only.
+const ADFLIX_PERFORMERS = adflixPerformers.createStore(path.join(DATA_DIR, 'adflix-performer-cache.json'));
 const ADFLIX_STATE = adflixState.createStore(path.join(DATA_DIR, 'adflix-state.json'));
 const ADFLIX_IMAGE_CACHE = adflixImages.createImageCache(path.join(DATA_DIR, 'adflix-image-cache'));
 const TPDB_PROVIDER = tpdb.createProvider();
@@ -7232,16 +7236,178 @@ async function sendAdflixRemoteImage(res, url) {
   }
 }
 
+
+// --- Adflix performers (3.2.6) ---------------------------------------
+// Every cast name the displayed film list reports (library cast, or a
+// confirmed film override's cast). Performer routes only ever answer
+// for one of these names, behind the same mounted-library gate.
+function adflixDisplayedFilms() {
+  return ADFLIX_LIBRARY.list().map((i) => {
+    const o = ADFLIX_OVERRIDES.film(i.id);
+    return {
+      id: i.id,
+      title: (o && o.title) || i.title,
+      year: (o && o.year) || i.year,
+      actors: o && o.actors.length ? o.actors : i.actors,
+      override: o ? { providerId: o.providerId, kind: o.kind } : null,
+    };
+  });
+}
+const adflixNamedPerformers = () => {
+  const named = new Set();
+  for (const i of adflixDisplayedFilms()) for (const name of i.actors) named.add(name);
+  return named;
+};
+// TPDB picture URLs this performer may show: the confirmed override's
+// image plus the cached detail's gallery. Nothing else is ever
+// fetched for a performer -- the image route checks this list, so it
+// cannot become an open proxy.
+function adflixTpdbImageUrls(name) {
+  const urls = [];
+  const o = ADFLIX_OVERRIDES.performer(name);
+  if (o && o.imageUrl) urls.push(o.imageUrl);
+  const cached = ADFLIX_PERFORMERS.detail(name);
+  if (cached && o && cached.providerId === o.providerId) {
+    for (const url of cached.detail.images) if (!urls.includes(url)) urls.push(url);
+  }
+  return urls;
+}
+function adflixPerformerImage(name) {
+  const sources = ADFLIX_LIBRARY.performerImageSources(name);
+  const tpdbUrls = adflixTpdbImageUrls(name);
+  const prefs = ADFLIX_PERFORMERS.prefs(name);
+  const resolved = adflixPerformers.resolveImageTier({
+    nfo: !!sources.nfo, actors: !!sources.actors,
+    tpdb: tpdbUrls[0] || null, tpdbUrls,
+  }, prefs.primaryImage);
+  return { sources, tpdbUrls, prefs, resolved };
+}
+// The list-payload row for one performer: picture tier by the 3.2.6
+// priority (chosen primary > .nfo > .actors > confirmed TPDB >
+// initial), link state, detail summary and local prefs.
+function adflixPerformerSummary(name) {
+  const o = ADFLIX_OVERRIDES.performer(name);
+  const cached = o ? ADFLIX_PERFORMERS.detail(name) : null;
+  const detail = cached && cached.providerId === o.providerId ? cached.detail : null;
+  const { prefs, resolved } = adflixPerformerImage(name);
+  return {
+    image: resolved.tier,
+    metaSource: o ? 'tpdb' : null,
+    override: o ? {
+      provider: o.provider, providerId: o.providerId, name: o.name,
+      aliases: o.aliases, gender: o.gender, birthday: o.birthday,
+      nationality: o.nationality, birthplace: o.birthplace || null,
+      rating: o.rating ?? null, bio: o.bio || null, savedAt: o.savedAt,
+    } : null,
+    detail: detail ? {
+      rating: detail.rating, gender: detail.gender, birthday: detail.birthday,
+      nationality: detail.nationality, birthplace: detail.birthplace,
+      aliases: detail.aliases, counts: detail.counts,
+      fetchedAt: cached.fetchedAt,
+      stale: !ADFLIX_PERFORMERS.isFresh(name, o.providerId),
+    } : null,
+    favourite: prefs.favourite,
+    following: prefs.following,
+    userRating: prefs.userRating,
+    primaryImage: prefs.primaryImage,
+  };
+}
+const adflixPerformerImageSrc = (name, source, url) =>
+  `/api/hub/adflix/performer-image?name=${encodeURIComponent(name)}&source=${source}`
+  + (url ? `&url=${encodeURIComponent(url)}` : '');
+// Gallery entries for the performer page: library pictures first,
+// then TPDB pictures, each addressed through the gated image route.
+function adflixPerformerGallery(name) {
+  const { sources, tpdbUrls, prefs } = adflixPerformerImage(name);
+  const out = [];
+  if (sources.nfo) out.push({ key: 'nfo', source: 'Library (.nfo)', src: adflixPerformerImageSrc(name, 'nfo') });
+  if (sources.actors) out.push({ key: 'actors', source: 'Library (.actors)', src: adflixPerformerImageSrc(name, 'actors') });
+  for (const url of tpdbUrls) {
+    out.push({ key: `tpdb:${url}`, source: 'TPDB', src: adflixPerformerImageSrc(name, 'tpdb', url) });
+  }
+  return out.map((g) => ({ ...g, primary: prefs.primaryImage === g.key }));
+}
+// The full performer page payload. Filmography rows carry the exact
+// owned match (provider id, else exact normalised title -- see
+// adflix-performers.js) and a proxied picture address; not-owned
+// rows are marked by ownedFilmId: null and get no download action.
+function adflixPerformerPayload(name, warning = null) {
+  const summary = adflixPerformerSummary(name);
+  const o = ADFLIX_OVERRIDES.performer(name);
+  const cached = o ? ADFLIX_PERFORMERS.detail(name) : null;
+  const detail = cached && cached.providerId === o.providerId ? cached.detail : null;
+  const films = adflixDisplayedFilms();
+  const ownedFilms = films.filter((f) => f.actors.includes(name));
+  const filmography = (rows) => adflixPerformers.matchOwned(rows || [], films)
+    .map((row) => ({
+      ...row,
+      imageUrl: undefined,
+      image: row.imageUrl ? adflixPerformerImageSrc(name, 'filmography', row.imageUrl) : null,
+    }));
+  const scenes = detail ? filmography(detail.scenes) : [];
+  const movies = detail ? filmography(detail.movies) : [];
+  const share = (rows, total) => adflixPerformers.collectionShare(
+    rows.filter((r) => r.ownedFilmId).length, total);
+  const scenesShare = detail ? share(scenes, detail.counts.scenes ?? (scenes.length || null)) : null;
+  const moviesShare = detail ? share(movies, detail.counts.movies ?? (movies.length || null)) : null;
+  const allShare = scenesShare && moviesShare
+    ? adflixPerformers.collectionShare(
+      scenesShare.owned + moviesShare.owned, scenesShare.total + moviesShare.total)
+    : (scenesShare || moviesShare);
+  const infoSource = detail || (o ? { ...o } : null);
+  return {
+    ok: true,
+    name,
+    ...summary,
+    linked: !!o,
+    tpdbConfigured: TPDB_PROVIDER.isConfigured(),
+    bio: (detail && detail.bio) || (o && o.bio) || null,
+    rating: (detail && detail.rating) ?? (o && o.rating) ?? null,
+    infoRows: infoSource ? adflixPerformers.infoRows(infoSource) : [],
+    sites: detail ? detail.sites : [],
+    gallery: adflixPerformerGallery(name),
+    libraryFilmIds: ownedFilms.map((f) => f.id),
+    scenes,
+    movies,
+    counts: detail ? detail.counts : { scenes: null, movies: null },
+    collection: { scenes: scenesShare, movies: moviesShare, all: allShare },
+    detailFetchedAt: detail ? cached.fetchedAt : null,
+    detailStale: o ? !ADFLIX_PERFORMERS.isFresh(name, o.providerId) : false,
+    warning,
+  };
+}
+// Fetch + cache the detail for a confirmed performer. Throws a
+// TpdbError (not-configured / rate-limited / auth / http / network /
+// bad-response); a 429 is surfaced, never retried.
+async function adflixRefreshPerformer(name) {
+  const o = ADFLIX_OVERRIDES.performer(name);
+  if (!o) {
+    const e = new Error('That performer is not linked to TPDB yet');
+    e.code = 'not-linked';
+    throw e;
+  }
+  const detail = await TPDB_PROVIDER.performerDetail(o.providerId);
+  if (String(detail.providerId) !== String(o.providerId)) {
+    throw new tpdb.TpdbError('bad-response', 'TPDB answered with a different performer record');
+  }
+  ADFLIX_PERFORMERS.putDetail(name, detail);
+  return adflixPerformerPayload(name);
+}
+const adflixTpdbErrorStatus = (e) => (e && e.code === 'not-linked' ? 400
+  : e instanceof tpdb.TpdbError && e.code === 'not-configured' ? 503
+    : e instanceof tpdb.TpdbError && e.code === 'rate-limited' ? 429 : 502);
+
 // GET /api/hub/adflix -> every film with its metadata, newest first.
 // A confirmed TPDB override replaces the descriptive fields (title,
 // year, date, plot, runtime, genres, cast) and is labelled metaSource
 // 'tpdb'; the studio stays the library folder name, because that is
 // what groups the film, and the override's studio rides along in the
-// override summary. `performers` names every cast member who has a
-// picture (override > .nfo thumb > .actors) or a TPDB override.
+// override summary. `performers` names every cast member (3.2.6):
+// picture tier (chosen primary > .nfo thumb > .actors > confirmed
+// TPDB > initial disc), link state, cached-detail summary and local
+// favourite/follow/own-rating prefs for the portrait cards.
 app.get('/api/hub/adflix', (req, res) => {
   if (!ADFLIX_LIBRARY) return adflixNotConfigured(res);
-  const imageKinds = ADFLIX_LIBRARY.performerImageKinds();
   const items = ADFLIX_LIBRARY.list({ fresh: req.query.fresh === '1' }).map((i) => {
     const o = ADFLIX_OVERRIDES.film(i.id);
     return {
@@ -7269,20 +7435,7 @@ app.get('/api/hub/adflix', (req, res) => {
   const performers = {};
   const named = new Set();
   for (const i of items) for (const name of i.actors) named.add(name);
-  for (const name of named) {
-    const o = ADFLIX_OVERRIDES.performer(name);
-    const image = o && o.imageUrl ? 'override' : imageKinds[name] || null;
-    if (!image && !o) continue;
-    performers[name] = {
-      image,
-      metaSource: o ? 'tpdb' : null,
-      override: o ? {
-        provider: o.provider, providerId: o.providerId, name: o.name,
-        aliases: o.aliases, gender: o.gender, birthday: o.birthday,
-        nationality: o.nationality, savedAt: o.savedAt,
-      } : null,
-    };
-  }
+  for (const name of named) performers[name] = adflixPerformerSummary(name);
   res.setHeader('Cache-Control', 'private, no-store');
   res.json({
     ok: true,
@@ -7311,20 +7464,133 @@ app.get('/api/hub/adflix/file', (req, res) => {
   });
 });
 
-// GET /api/hub/adflix/performer-image?name=<cast name> -> the
-// performer's picture by priority: confirmed TPDB override image,
-// then the library's own (.nfo thumb, then .actors). 404 = no
-// picture; the page shows the initial disc.
+// GET /api/hub/adflix/performer-image?name=<cast name>[&source=...]
+// -> one performer picture through the server cache, never hotlinked.
+// No source: the resolved picture by priority (chosen primary >
+// .nfo thumb > .actors > confirmed TPDB). source=nfo|actors: that
+// library tier. source=tpdb&url=...: a TPDB picture the confirmed
+// override or cached detail named for this performer.
+// source=filmography&url=...: a cached filmography row's picture.
+// Any other URL is refused: this route is not an open proxy.
+// 404 = no picture; the page shows the initial disc.
 app.get('/api/hub/adflix/performer-image', async (req, res) => {
   if (!ADFLIX_LIBRARY) return adflixNotConfigured(res);
   const name = String(req.query.name || '');
+  const source = String(req.query.source || '');
+  const url = String(req.query.url || '');
+  const noPicture = () => res.status(404).json({ ok: false, error: 'No picture available' });
+  if (!adflixNamedPerformers().has(name)) return noPicture();
+  const serveTier = (tier) => {
+    const local = ADFLIX_LIBRARY.resolvePerformerImageTier(name, tier);
+    if (local) return sendAdflixImage(res, local);
+    const src = ADFLIX_LIBRARY.performerImageSources(name)[tier];
+    if (src && src.kind === 'remote') return sendAdflixRemoteImage(res, src.url);
+    return noPicture();
+  };
+  if (source === 'nfo' || source === 'actors') return serveTier(source);
+  if (source === 'tpdb') {
+    return adflixTpdbImageUrls(name).includes(url)
+      ? sendAdflixRemoteImage(res, url) : noPicture();
+  }
+  if (source === 'filmography') {
+    const cached = ADFLIX_PERFORMERS.detail(name);
+    const rows = cached ? [...cached.detail.scenes, ...cached.detail.movies] : [];
+    return rows.some((r) => r.imageUrl === url)
+      ? sendAdflixRemoteImage(res, url) : noPicture();
+  }
+  if (source) return noPicture();
+  const { resolved } = adflixPerformerImage(name);
+  if (!resolved.tier) return noPicture();
+  if (resolved.source === 'tpdb') return sendAdflixRemoteImage(res, resolved.url);
+  return serveTier(resolved.source);
+});
+
+// GET /api/hub/adflix/performer?name=<cast name> -> the performer
+// page payload (3.2.6): summary, bio, info rows, sites, gallery,
+// library film ids, cached TPDB filmography with exact owned
+// matches and collection share. A linked performer whose cached
+// detail is missing/stale is refreshed once here when TPDB is
+// configured; a failure (including a 429, never retried) returns
+// the cached payload with a warning instead of an error page.
+app.get('/api/hub/adflix/performer', async (req, res) => {
+  if (!ADFLIX_LIBRARY) return adflixNotConfigured(res);
+  const name = String(req.query.name || '');
+  if (!adflixNamedPerformers().has(name)) {
+    return res.status(404).json({ ok: false, error: 'That performer is not named in the Adflix library' });
+  }
   const o = ADFLIX_OVERRIDES.performer(name);
-  if (o && o.imageUrl) return sendAdflixRemoteImage(res, o.imageUrl);
-  const local = ADFLIX_LIBRARY.resolvePerformerImage(name);
-  if (local) return sendAdflixImage(res, local);
-  const src = ADFLIX_LIBRARY.performerImageSource(name);
-  if (src && src.kind === 'remote') return sendAdflixRemoteImage(res, src.url);
-  return res.status(404).json({ ok: false, error: 'No picture available' });
+  let warning = null;
+  if (o && TPDB_PROVIDER.isConfigured() && !ADFLIX_PERFORMERS.isFresh(name, o.providerId)) {
+    try {
+      await adflixRefreshPerformer(name);
+    } catch (e) {
+      warning = String(e.message || e);
+    }
+  } else if (o && !TPDB_PROVIDER.isConfigured() && !ADFLIX_PERFORMERS.detail(name)) {
+    warning = 'TPDB is not configured: set TPDB_API_KEY in the server environment';
+  }
+  res.setHeader('Cache-Control', 'private, no-store');
+  res.json(adflixPerformerPayload(name, warning));
+});
+
+// POST /api/hub/adflix/performer/refresh { name } -> manual TPDB
+// detail refresh for a confirmed performer, bypassing the cache TTL.
+app.post('/api/hub/adflix/performer/refresh', async (req, res) => {
+  if (!ADFLIX_LIBRARY) return adflixNotConfigured(res);
+  const body = req.body && typeof req.body === 'object' ? req.body : {};
+  const name = typeof body.name === 'string' ? body.name : '';
+  if (!adflixNamedPerformers().has(name)) {
+    return res.status(404).json({ ok: false, error: 'That performer is not named in the Adflix library' });
+  }
+  try {
+    const payload = await adflixRefreshPerformer(name);
+    res.setHeader('Cache-Control', 'private, no-store');
+    res.json(payload);
+  } catch (e) {
+    res.status(adflixTpdbErrorStatus(e)).json({
+      ok: false, code: e.code || 'http', error: String(e.message || e),
+    });
+  }
+});
+
+// POST /api/hub/adflix/performer/prefs { name, favourite?, following?,
+// userRating?, primaryImage? } -> local performer prefs. The primary
+// picture key must name a picture that exists for this performer
+// ('nfo', 'actors', or 'tpdb:<url>' from the confirmed/cached TPDB
+// data); anything else is refused, so prefs cannot point the image
+// route at an arbitrary URL.
+app.post('/api/hub/adflix/performer/prefs', (req, res) => {
+  if (!ADFLIX_LIBRARY) return adflixNotConfigured(res);
+  const body = req.body && typeof req.body === 'object' ? req.body : {};
+  const name = typeof body.name === 'string' ? body.name : '';
+  if (!adflixNamedPerformers().has(name)) {
+    return res.status(404).json({ ok: false, error: 'That performer is not named in the Adflix library' });
+  }
+  const patch = {};
+  if (typeof body.favourite === 'boolean') patch.favourite = body.favourite;
+  if (typeof body.following === 'boolean') patch.following = body.following;
+  if ('userRating' in body) {
+    const n = body.userRating === null ? null : Number(body.userRating);
+    if (n !== null && !(Number.isInteger(n) && n >= 1 && n <= 5)) {
+      return res.status(400).json({ ok: false, error: 'userRating must be 1-5 or null' });
+    }
+    patch.userRating = n;
+  }
+  if ('primaryImage' in body) {
+    const key = body.primaryImage;
+    if (key !== null) {
+      const { sources, tpdbUrls } = adflixPerformerImage(name);
+      const valid = (key === 'nfo' && sources.nfo) || (key === 'actors' && sources.actors)
+        || (typeof key === 'string' && key.startsWith('tpdb:') && tpdbUrls.includes(key.slice(5)));
+      if (!valid) {
+        return res.status(400).json({ ok: false, error: 'That picture is not available for this performer' });
+      }
+    }
+    patch.primaryImage = key;
+  }
+  const prefs = ADFLIX_PERFORMERS.updatePrefs(name, patch);
+  res.setHeader('Cache-Control', 'private, no-store');
+  res.json({ ok: true, name, prefs, performer: adflixPerformerPayload(name) });
 });
 
 // GET /api/hub/adflix/film-image?id=<film id> -> the confirmed TPDB
@@ -7547,7 +7813,13 @@ app.post('/api/hub/adflix/meta/confirm', (req, res) => {
     if (!named) {
       return res.status(404).json({ ok: false, error: 'That performer is not named in the Adflix library' });
     }
+    const previous = ADFLIX_OVERRIDES.performer(target);
     row = ADFLIX_OVERRIDES.confirmPerformer(target, body.candidate);
+    // A different TPDB record invalidates the old cached detail and
+    // any TPDB primary picture at once (3.2.6).
+    if (row && previous && previous.providerId !== row.providerId) {
+      ADFLIX_PERFORMERS.clearDetail(target);
+    }
   } else {
     return res.status(400).json({ ok: false, error: 'targetType must be film or performer' });
   }
@@ -7563,7 +7835,12 @@ app.post('/api/hub/adflix/meta/unlink', (req, res) => {
   const target = typeof body.target === 'string' ? body.target : '';
   let removed;
   if (body.targetType === 'film') removed = ADFLIX_OVERRIDES.unlinkFilm(target);
-  else if (body.targetType === 'performer') removed = ADFLIX_OVERRIDES.unlinkPerformer(target);
+  else if (body.targetType === 'performer') {
+    removed = ADFLIX_OVERRIDES.unlinkPerformer(target);
+    // Unlink restores the library metadata: the cached TPDB detail
+    // and any TPDB primary picture go with the override (3.2.6).
+    if (removed) ADFLIX_PERFORMERS.clearDetail(target);
+  }
   else return res.status(400).json({ ok: false, error: 'targetType must be film or performer' });
   res.json({ ok: true, removed });
 });

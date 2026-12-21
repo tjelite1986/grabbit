@@ -6,7 +6,7 @@
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/version-3.2.5-7c4dff?style=flat-square" alt="Version 3.2.5">
+  <img src="https://img.shields.io/badge/version-3.2.6-7c4dff?style=flat-square" alt="Version 3.2.6">
   <img src="https://img.shields.io/badge/license-MIT-4f8bff?style=flat-square" alt="MIT License">
   <img src="https://img.shields.io/badge/self--hosted-Docker-2496ed?style=flat-square&logo=docker&logoColor=white" alt="Self-hosted with Docker">
   <img src="https://img.shields.io/badge/linux-arm64%20%7C%20amd64-5a4fcf?style=flat-square&logo=linux&logoColor=white" alt="linux/arm64 and linux/amd64">

@@ -395,6 +395,159 @@
       .sort((a, b) => hash(seed + a) - hash(seed + b) || String(a).localeCompare(String(b)));
   }
 
+
+  // --- 3.2.6 performers -------------------------------------------------
+  // The server payload's performers map now names every cast member
+  // (picture tier, confirmed override summary, cached-detail summary,
+  // local favourite/follow/own rating). These helpers shape the list
+  // cards and the performer page tabs; nothing here invents a field
+  // the payload did not carry.
+  const ageOf = (birthday, at = new Date()) => {
+    if (!/^\d{4}-\d{2}-\d{2}/.test(String(birthday || ''))) return null;
+    const [y, m, d] = String(birthday).slice(0, 10).split('-').map(Number);
+    let age = at.getFullYear() - y;
+    if (at.getMonth() + 1 < m || (at.getMonth() + 1 === m && at.getDate() < d)) age -= 1;
+    return age >= 0 && age <= 130 ? age : null;
+  };
+  // 0-5 rating -> five star slots ('full' | 'half' | 'empty'), or null
+  // when no rating is known (no empty stars pretending a zero).
+  function stars(rating) {
+    const n = Number(rating);
+    if (!Number.isFinite(n) || n <= 0 || n > 5) return null;
+    return [1, 2, 3, 4, 5].map((i) => (n >= i - 0.25 ? 'full' : n >= i - 0.75 ? 'half' : 'empty'));
+  }
+  const starText = (rating) => {
+    const slots = stars(rating);
+    return slots ? slots.map((s) => (s === 'full' ? '★' : s === 'half' ? '⯨' : '☆')).join('') : null;
+  };
+
+  // One directory entry + its payload row -> a list card model.
+  function performerCard(entry, performers) {
+    const row = performerMeta(entry && entry.name, performers) || {};
+    const detail = row.detail || {};
+    const override = row.override || {};
+    const rating = detail.rating ?? override.rating ?? row.userRating ?? null;
+    const birthday = detail.birthday || override.birthday || null;
+    return {
+      ...entry,
+      image: row.image || null,
+      linked: !!row.override,
+      favourite: !!row.favourite,
+      following: !!row.following,
+      userRating: row.userRating || null,
+      rating,
+      gender: detail.gender || override.gender || null,
+      country: detail.nationality || override.nationality || null,
+      age: ageOf(birthday),
+      aliases: detail.aliases && detail.aliases.length ? detail.aliases : (override.aliases || []),
+    };
+  }
+  const PERFORMER_SORTS = ['films', 'name', 'rating', 'recent'];
+  const PERFORMER_FILTERS = ['all', 'favourites', 'following', 'linked', 'picture'];
+  // Search (name, aliases, studios), filter and sort for the
+  // performers list. Unknown rating/age sorts last, never as zero
+  // pretending to be a real value; ties keep library order.
+  function performerListView(entries, performers, { q = '', sort = 'films', filter = 'all' } = {}) {
+    const cards = (Array.isArray(entries) ? entries : []).map((e) => performerCard(e, performers));
+    const needle = foldText(q);
+    const mode = PERFORMER_SORTS.includes(sort) ? sort : 'films';
+    const keep = PERFORMER_FILTERS.includes(filter) ? filter : 'all';
+    const shown = cards.filter((c) => {
+      if (keep === 'favourites' && !c.favourite) return false;
+      if (keep === 'following' && !c.following) return false;
+      if (keep === 'linked' && !c.linked) return false;
+      if (keep === 'picture' && !c.image) return false;
+      if (!needle) return true;
+      return foldText(c.name).includes(needle)
+        || c.aliases.some((a) => foldText(a).includes(needle))
+        || (c.related || []).some((r) => foldText(r.name).includes(needle))
+        || foldText(c.country).includes(needle);
+    });
+    const indexed = shown.map((card, i) => [card, i]);
+    if (mode === 'name') indexed.sort((a, b) => foldText(a[0].name).localeCompare(foldText(b[0].name)) || a[1] - b[1]);
+    else if (mode === 'rating') indexed.sort((a, b) => (b[0].rating ?? -1) - (a[0].rating ?? -1) || b[0].films - a[0].films || a[1] - b[1]);
+    else if (mode === 'recent') indexed.sort((a, b) => (b[0].newestAt ?? -1) - (a[0].newestAt ?? -1) || a[1] - b[1]);
+    else indexed.sort((a, b) => b[0].films - a[0].films || a[1] - b[1]);
+    return {
+      shown: indexed.map(([card]) => card),
+      total: cards.length,
+      emptyKind: !cards.length ? 'empty' : !indexed.length ? 'no-match' : null,
+      sort: mode,
+      filter: keep,
+    };
+  }
+
+  // Filmography tab (Scenes / Movies): client-side search over the
+  // cached rows plus paging. Owned rows keep their library jump;
+  // not-owned rows are marked, never given a download action.
+  function filmographyView(rows, { q = '', shown = 24 } = {}) {
+    const list = Array.isArray(rows) ? rows : [];
+    const needle = foldText(q);
+    const matched = needle
+      ? list.filter((r) => foldText(r.title).includes(needle) || foldText(r.studio).includes(needle)
+        || String(r.year || '').includes(needle))
+      : list.slice();
+    const limit = Math.max(1, Math.min(Number(shown) || 24, matched.length || 1));
+    return {
+      shown: matched.slice(0, limit),
+      total: list.length,
+      matched: matched.length,
+      owned: list.filter((r) => r.ownedFilmId).length,
+      hasMore: matched.length > limit,
+      emptyKind: !list.length ? 'empty' : !matched.length ? 'no-match' : null,
+    };
+  }
+
+  // External sites with a show-more cut. Only https rows the server
+  // already sanitised are linked; anything else is dropped here too.
+  function sitesView(sites, { expanded = false, limit = 6 } = {}) {
+    const list = (Array.isArray(sites) ? sites : [])
+      .filter((s) => s && typeof s.url === 'string' && s.url.startsWith('https://'));
+    return {
+      shown: expanded ? list : list.slice(0, limit),
+      total: list.length,
+      hasMore: !expanded && list.length > limit,
+    };
+  }
+
+  // Info table rows from a detail/override summary: real data only.
+  function infoRows(detail, at = new Date()) {
+    const d = detail || {};
+    const age = ageOf(d.birthday, at);
+    const rows = [
+      ['Gender', d.gender],
+      ['Birthday', d.birthday ? (age !== null ? `${d.birthday} (age ${age})` : d.birthday) : null],
+      ['Birthplace', d.birthplace],
+      ['Nationality', d.nationality],
+      ['Ethnicity', d.ethnicity],
+      ['Career', d.career],
+      ['Height', d.height],
+      ['Weight', d.weight],
+      ['Measurements', d.measurements],
+      ['Hair', d.hair],
+      ['Eyes', d.eyes],
+      ['Tattoos', d.tattoos],
+      ['Piercings', d.piercings],
+      ['Aliases', Array.isArray(d.aliases) && d.aliases.length ? d.aliases.join(', ') : null],
+    ];
+    return rows.filter(([, v]) => cleanName(v)).map(([label, value]) => ({ label, value: cleanName(value) }));
+  }
+
+  // Performer page tabs. Scenes/Movies exist only with a confirmed
+  // TPDB link (their counts may still be unknown); Info & sites and
+  // Accounts always exist so the link state is reachable.
+  function performerTabs({ linked = false, libraryCount = 0, scenesCount = null, moviesCount = null } = {}) {
+    return [
+      { id: 'library', label: 'In your library', count: libraryCount },
+      ...(linked ? [
+        { id: 'scenes', label: 'Scenes', count: scenesCount },
+        { id: 'movies', label: 'Movies', count: moviesCount },
+      ] : []),
+      { id: 'info', label: 'Info & sites', count: null },
+      { id: 'accounts', label: 'Accounts', count: null },
+    ];
+  }
+
   const api = {
     foldText, filmText, filterFilms, studiosFromFilms, performersFromFilms,
     genresFromFilms, directoryView, pageView, studioHref, performerHref,
@@ -404,6 +557,9 @@
     stateOf, progressPct, isSeenAt, SEEN_FRACTION, stateLists, homeRows,
     upNext, searchAll, makeQueue, queueCurrent, queueStep, queueMove,
     queueRemove, queueAdd, shuffled,
+    ageOf, stars, starText, performerCard, performerListView,
+    PERFORMER_SORTS, PERFORMER_FILTERS, filmographyView, sitesView,
+    infoRows, performerTabs,
   };
   root.GrabbitAdflix = api;
   if (typeof module !== 'undefined' && module.exports) module.exports = api;

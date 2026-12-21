@@ -3227,7 +3227,8 @@
     const sub = FLIX.resolveSub(r && r.sub);
     if (sub.view === 'metadata') return viewAdflixMetadata(params);
     if (sub.view === 'studios' || sub.view === 'performers' || sub.view === 'genres') return viewAdflixDirectory(sub.view);
-    if (sub.view === 'studio' || sub.view === 'performer' || sub.view === 'genre') return viewAdflixPage(sub.view, sub.name, params);
+    if (sub.view === 'performer') return viewAdflixPerformer(sub.name, params);
+    if (sub.view === 'studio' || sub.view === 'genre') return viewAdflixPage(sub.view, sub.name, params);
     if (sub.view === 'watch') return viewAdflixWatch(sub.id, params);
     if (sub.view === 'history' || sub.view === 'favourites') return viewAdflixStateList(sub.view);
     if (sub.view === 'search') return viewAdflixSearch(params);
@@ -3261,7 +3262,13 @@
         h('div', { class: 'film-row' }, row.films.map((it) => filmTile(it))),
       ]),
       dirRow('Studios', FLIX.directoryView(FLIX.studiosFromFilms(state.films), {}).shown, FLIX.studioHref, filmCoverUrl),
-      dirRow('Performers', FLIX.directoryView(FLIX.performersFromFilms(state.films), {}).shown, FLIX.performerHref, (e) => performerImage(e.name)),
+      (() => {
+        const cards = FLIX.performerListView(FLIX.performersFromFilms(state.films), state.filmPerformers, {}).shown;
+        return cards.length ? [
+          h('h2', { class: 'film-row-h' }, 'Performers'),
+          h('div', { class: 'film-row adflix-performer-row' }, cards.slice(0, 12).map(performerCardNode)),
+        ] : null;
+      })(),
       dirRow('Genres', FLIX.directoryView(FLIX.genresFromFilms(state.films), {}).shown, FLIX.genreHref, filmCoverUrl),
     ];
   }
@@ -3384,7 +3391,7 @@
   // film counts only, the cover is a film frame/poster from the same
   // library, and following is never shown. Search and sorting run over
   // the loaded list and say so, like the P4/P5 directories.
-  const filmDirState = { studios: { q: '', sort: 'films' }, performers: { q: '', sort: 'films' }, genres: { q: '', sort: 'films' } };
+  const filmDirState = { studios: { q: '', sort: 'films' }, performers: { q: '', sort: 'films', filter: 'all' }, genres: { q: '', sort: 'films' } };
   const filmCoverUrl = (entry) => (entry && entry.cover
     ? filmFileUrl(entry.cover.id, entry.cover.thumb ? 'thumb' : 'poster') : null);
   function filmCoverNode(vm) {
@@ -3405,6 +3412,36 @@
     if (!state.films) return h('p', { class: 'empty' }, 'Loading ... (the first scan of a large library takes a few seconds)');
     return null;
   }
+
+  // 3.2.6 portrait performer card: proper portrait picture (object-fit
+  // in CSS, never stretched), rating badge, age/country/gender when
+  // known, owned film count. The picture carries the creator class +
+  // data-kind="avatar" so Live Show placeholders replace it like any
+  // other creator face; a broken picture falls back to the initial.
+  function performerCardNode(card) {
+    const img = performerImage(card.name);
+    const sub = [card.age !== null && card.age !== undefined ? `${card.age}` : null,
+      card.country, card.gender].filter(Boolean).join(' · ');
+    return h('a', {
+      class: 'adflix-performer-card creator-tile-card', href: FLIX.performerHref(card.name),
+      title: card.name, 'data-kind': 'avatar',
+      'aria-label': `${card.name} - ${num(card.films)} films in your library`,
+    },
+    h('span', { class: 'adflix-performer-portrait creator-face' },
+      img ? h('img', {
+        class: 'creator-face', src: img, alt: '', loading: 'lazy',
+        'data-kind': 'avatar', 'data-media-bg': '1', onerror: dropBrokenImg,
+      }) : CR.avatarDisc(card, { big: true }),
+      card.rating ? h('span', { class: 'adflix-rating-badge', title: `Rating ${card.rating} of 5` },
+        `★ ${Number(card.rating).toFixed(1)}`) : null,
+      card.favourite ? h('span', { class: 'adflix-card-fav', title: 'Favourite' }, '♥') : null,
+      h('span', { class: 'chip adult aud' }, '18+')),
+    h('span', { class: 'adflix-performer-name performer-name' }, card.name),
+    sub ? h('span', { class: 'adflix-performer-sub muted small' }, sub) : null,
+    h('span', { class: 'adflix-performer-count muted small' },
+      `${num(card.films)} ${card.films === 1 ? 'film' : 'films'} in your library`,
+      card.linked ? ' · TPDB' : ''));
+  }
   function viewAdflixDirectory(kind) {
     if (!state.films && !state.filmsError) loadFilms(false);
     const studios = kind === 'studios';
@@ -3419,17 +3456,28 @@
       placeholder: studios ? 'Search studios or performers' : genres ? 'Search genres or studios' : 'Search performers or studios',
       'aria-label': `Search ${title.toLowerCase()}`, autocomplete: 'off', autocapitalize: 'off', spellcheck: 'false',
     });
+    const performers = kind === 'performers';
     const sortSel = h('select', { class: 'field', 'aria-label': `Sort ${title.toLowerCase()}` },
-      h('option', { value: 'films' }, 'Most films in Adflix'),
+      h('option', { value: 'films' }, performers ? 'Most films in your library' : 'Most films in Adflix'),
       h('option', { value: 'name' }, 'Name A-Z'),
-      h('option', { value: 'newest' }, 'Newest film first'));
+      performers ? h('option', { value: 'rating' }, 'Highest rating') : null,
+      h('option', { value: performers ? 'recent' : 'newest' }, performers ? 'Recently added' : 'Newest film first'));
     sortSel.value = ctl.sort;
+    const filterSel = performers ? h('select', { class: 'field', 'aria-label': 'Filter performers' },
+      h('option', { value: 'all' }, 'All performers'),
+      h('option', { value: 'favourites' }, 'Favourites'),
+      h('option', { value: 'following' }, 'Following'),
+      h('option', { value: 'linked' }, 'Linked to TPDB'),
+      h('option', { value: 'picture' }, 'With picture')) : null;
+    if (filterSel) filterSel.value = ctl.filter || 'all';
     const note = h('p', { class: 'muted small', role: 'status' });
     const listEl = h('div', null);
     function paint() {
       const waiting = filmListState(() => { state.filmsError = null; loadFilms(true); render(false); });
       if (waiting) { note.textContent = ''; listEl.replaceChildren(waiting); return; }
-      const view = FLIX.directoryView(entries, ctl);
+      const view = performers
+        ? FLIX.performerListView(entries, state.filmPerformers, ctl)
+        : FLIX.directoryView(entries, ctl);
       note.textContent = `${num(view.total)} ${title.toLowerCase()} in the loaded film list. `
         + 'Search and sorting run over this loaded list in your browser; '
         + (studios
@@ -3449,8 +3497,9 @@
             onclick: () => { ctl.q = ''; input.value = ''; paint(); input.focus(); },
           }, 'Clear search')));
       } else {
-        listEl.replaceChildren(h('div', { class: 'adflix-dir-grid' },
+        listEl.replaceChildren(h('div', { class: performers ? 'adflix-performer-grid' : 'adflix-dir-grid' },
           view.shown.map((entry) => {
+            if (performers) return performerCardNode(entry);
             if (genres) {
               const cover = filmCoverUrl(entry);
               return h('a', { class: 'tile film-tile adflix-home-tile', href: FLIX.genreHref(entry.name), title: entry.name },
@@ -3474,12 +3523,351 @@
     }
     input.addEventListener('input', () => { ctl.q = input.value; paint(); });
     sortSel.addEventListener('change', () => { ctl.sort = sortSel.value; paint(); });
+    if (filterSel) filterSel.addEventListener('change', () => { ctl.filter = filterSel.value; paint(); });
     paint();
     return [
       ...adflixHead(kind),
-      h('div', { class: 'creator-toolbar' }, input, sortSel),
+      h('div', { class: 'creator-toolbar' }, input, sortSel, filterSel),
       note,
       listEl,
+    ];
+  }
+  // --- Adflix performer page (3.2.6) ------------------------------------
+  // TPDB-style layout in Grabbit's design: hero gallery strip with
+  // lightbox + primary-picture choice, name/bio/rating, local
+  // favourite/follow/own stars, info table (real data only), external
+  // sites, collection share, and tabs: In your library (existing watch
+  // route), Scenes, Movies (cached TPDB filmography, exact owned
+  // badges, no download automation), Info & sites, Accounts (the
+  // universal profile link panel + TPDB link state). The detail comes
+  // from GET /api/hub/adflix/performer (server-cached, TTL + manual
+  // refresh); an unlinked performer gets the existing metadata picker.
+  const performerPages = {}; // name -> { loading, payload, error }
+  const performerTabState = {}; // name|kind -> { q, shown, sitesExpanded }
+  let performerLightbox = null; // { name, index }
+  function loadPerformerPage(name, force = false) {
+    const row = performerPages[name];
+    if (row && (row.loading || (row.payload && !force))) return;
+    performerPages[name] = { loading: true, payload: row && row.payload, error: null };
+    api(`/api/hub/adflix/performer?name=${encodeURIComponent(name)}`)
+      .then((d) => { performerPages[name] = { loading: false, payload: d, error: null }; })
+      .catch((e) => { performerPages[name] = { loading: false, payload: null, error: e.message }; })
+      .finally(() => { if (route().id === 'adflix') render(false); });
+  }
+  function applyPerformerPayload(name, payload) {
+    performerPages[name] = { loading: false, payload, error: null };
+    if (state.filmPerformers) {
+      state.filmPerformers[name] = {
+        image: payload.image, metaSource: payload.metaSource, override: payload.override,
+        detail: payload.detail || null, favourite: payload.favourite,
+        following: payload.following, userRating: payload.userRating,
+        primaryImage: payload.primaryImage,
+      };
+    }
+  }
+  async function savePerformerPrefs(name, patch) {
+    try {
+      const d = await api('/api/hub/adflix/performer/prefs', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ name, ...patch }),
+      });
+      applyPerformerPayload(name, d.performer);
+      render(false);
+    } catch (e) { toast(`Could not save: ${e.message}`); }
+  }
+  function viewAdflixPerformer(name, params) {
+    if (!state.films && !state.filmsError) loadFilms(false);
+    const head = adflixHead('performers');
+    const waiting = filmListState(() => { state.filmsError = null; loadFilms(true); render(false); });
+    if (waiting) return [...head, waiting];
+    const entry = FLIX.performersFromFilms(state.films).find((e) => e.name === name);
+    if (!entry) {
+      return [...head,
+        h('p', { class: 'empty' }, 'That performer is not named in the Adflix library any more.'),
+        h('p', null, h('a', { class: 'btn small ghost', href: '#/adflix/performers' }, 'All performers'))];
+    }
+    loadPerformerPage(name);
+    const pageRow = performerPages[name] || {};
+    const payload = pageRow.payload;
+    const card = FLIX.performerCard(entry, state.filmPerformers);
+    const ownFilms = FLIX.filterFilms(state.films, { actor: name });
+    const tabStateKey = `${name}|tab`;
+    const ctl = performerTabState[tabStateKey]
+      || (performerTabState[tabStateKey] = { q: '', shown: 24, sitesExpanded: false, libraryQ: '' });
+    const tabs = FLIX.performerTabs({
+      linked: !!(payload && payload.linked),
+      libraryCount: ownFilms.length,
+      scenesCount: payload && payload.counts ? payload.counts.scenes : null,
+      moviesCount: payload && payload.counts ? payload.counts.movies : null,
+    });
+    const activeTab = tabs.some((t) => t.id === params.get('tab')) ? params.get('tab') : 'library';
+    const tabHref = (id) => `${FLIX.performerHref(name)}${id === 'library' ? '' : `?tab=${id}`}`;
+    const rating = payload ? payload.rating : card.rating;
+    const starRow = FLIX.starText(rating)
+      ? h('span', { class: 'adflix-stars', title: `TPDB rating ${rating} of 5` },
+        FLIX.starText(rating), ` ${Number(rating).toFixed(1)}`)
+      : null;
+    const userStars = h('span', { class: 'adflix-user-stars', role: 'group', 'aria-label': 'Your rating' },
+      [1, 2, 3, 4, 5].map((n) => h('button', {
+        class: `adflix-star-btn${payload && payload.userRating >= n ? ' on' : ''}`,
+        type: 'button', title: `Rate ${n} of 5`, 'aria-label': `Rate ${n} of 5`,
+        onclick: () => savePerformerPrefs(name, {
+          userRating: payload && payload.userRating === n ? null : n,
+        }),
+      }, '★')));
+    const gallery = payload && payload.gallery && payload.gallery.length
+      ? payload.gallery
+      : (performerImage(name)
+        ? [{ key: 'current', source: 'Library', src: performerImage(name), primary: false }] : []);
+    const galleryNode = gallery.length
+      ? h('div', { class: 'adflix-gallery creator', 'data-kind': 'avatar', 'aria-label': `${name} pictures` },
+        gallery.map((g, i) => h('button', {
+          class: `adflix-gallery-item creator-face${g.primary ? ' primary' : ''}`,
+          type: 'button', 'data-kind': 'avatar',
+          title: `${g.source}${g.primary ? ' (primary picture)' : ''} - tap to enlarge`,
+          onclick: () => { performerLightbox = { name, index: i }; render(false); },
+        },
+        h('img', {
+          class: 'creator-face', src: g.src, alt: '', loading: 'lazy',
+          'data-kind': 'avatar', 'data-media-bg': '1', onerror: dropBrokenImg,
+        }),
+        g.primary ? h('span', { class: 'adflix-primary-badge' }, 'Primary') : null)))
+      : h('div', { class: 'adflix-gallery adflix-gallery-empty creator', 'data-kind': 'avatar' },
+        CR.avatarDisc(card, { big: true }));
+    const lightboxItem = performerLightbox && performerLightbox.name === name
+      ? gallery[Math.min(performerLightbox.index, gallery.length - 1)] : null;
+    const lightbox = lightboxItem ? h('div', {
+      class: 'adflix-lightbox creator', role: 'dialog', 'aria-label': `${name} picture`,
+      'data-kind': 'avatar',
+      onclick: (e) => { if (e.target === e.currentTarget) { performerLightbox = null; render(false); } },
+    },
+    h('img', {
+      class: 'creator-face', src: lightboxItem.src, alt: '', 'data-kind': 'avatar',
+      onerror: dropBrokenImg,
+    }),
+    h('div', { class: 'adflix-lightbox-bar' },
+      h('span', { class: 'muted small' }, `${lightboxItem.source} · ${performerLightbox.index + 1} of ${gallery.length}`),
+      gallery.length > 1 ? h('button', {
+        class: 'btn small ghost', type: 'button',
+        onclick: () => {
+          performerLightbox.index = (performerLightbox.index - 1 + gallery.length) % gallery.length;
+          render(false);
+        },
+      }, 'Previous') : null,
+      gallery.length > 1 ? h('button', {
+        class: 'btn small ghost', type: 'button',
+        onclick: () => {
+          performerLightbox.index = (performerLightbox.index + 1) % gallery.length;
+          render(false);
+        },
+      }, 'Next') : null,
+      lightboxItem.key !== 'current' && !lightboxItem.primary ? h('button', {
+        class: 'btn small', type: 'button',
+        onclick: () => savePerformerPrefs(name, { primaryImage: lightboxItem.key }),
+      }, 'Set as primary picture') : null,
+      lightboxItem.primary ? h('span', { class: 'chip' }, 'Primary picture') : null,
+      h('button', {
+        class: 'btn small ghost', type: 'button',
+        onclick: () => { performerLightbox = null; render(false); },
+      }, 'Close'))) : null;
+    const collection = payload && payload.collection && payload.collection.all;
+    const infoTable = payload && payload.infoRows && payload.infoRows.length
+      ? h('table', { class: 'adflix-info-table' },
+        h('tbody', null, payload.infoRows.map((row) => h('tr', null,
+          h('th', null, row.label), h('td', null, row.value)))))
+      : null;
+    const sites = payload ? FLIX.sitesView(payload.sites, { expanded: ctl.sitesExpanded }) : { shown: [], total: 0, hasMore: false };
+    const sitesNode = sites.total ? h('div', { class: 'adflix-sites' },
+      h('h3', null, 'External sites'),
+      h('div', { class: 'adflix-chips' }, sites.shown.map((site) => h('a', {
+        class: 'chip', href: site.url, target: '_blank', rel: 'noopener noreferrer',
+      }, site.name))),
+      sites.hasMore ? h('button', {
+        class: 'btn small ghost', type: 'button',
+        onclick: () => { ctl.sitesExpanded = true; render(false); },
+      }, `Show more (${num(sites.total - sites.shown.length)} more)`) : null,
+      ctl.sitesExpanded && sites.total > 6 ? h('button', {
+        class: 'btn small ghost', type: 'button',
+        onclick: () => { ctl.sitesExpanded = false; render(false); },
+      }, 'Show less') : null) : null;
+    const linkPanel = !payload ? null : payload.linked
+      ? h('div', { class: 'adflix-link-panel' },
+        h('p', { class: 'muted small' },
+          `Linked to TPDB${payload.override ? ` as ${payload.override.name}` : ''}. `,
+          payload.detailFetchedAt
+            ? `Detail fetched ${payload.detailFetchedAt.slice(0, 10)}${payload.detailStale ? ' (stale)' : ''}.`
+            : 'No detail cached yet.'),
+        h('div', { class: 'toolbar' },
+          h('button', {
+            class: 'btn small', type: 'button',
+            onclick: async () => {
+              try {
+                const d = await api('/api/hub/adflix/performer/refresh', {
+                  method: 'POST', headers: { 'Content-Type': 'application/json' },
+                  body: JSON.stringify({ name }),
+                });
+                applyPerformerPayload(name, d);
+                toast('Performer detail refreshed');
+                render(false);
+              } catch (e) { toast(`Refresh failed: ${e.message}`); }
+            },
+          }, 'Refresh from TPDB'),
+          h('a', { class: 'btn small ghost', href: FLIX.metadataHref({ kind: 'performer', target: name }) },
+            'Change TPDB match'),
+          h('button', {
+            class: 'btn small ghost', type: 'button',
+            onclick: async () => {
+              try {
+                await api('/api/hub/adflix/meta/unlink', {
+                  method: 'POST', headers: { 'Content-Type': 'application/json' },
+                  body: JSON.stringify({ targetType: 'performer', target: name }),
+                });
+                delete performerPages[name];
+                state.films = null;
+                loadFilms(false);
+                toast('TPDB link removed; library metadata restored');
+                render(false);
+              } catch (e) { toast(`Unlink failed: ${e.message}`); }
+            },
+          }, 'Unlink TPDB')))
+      : h('div', { class: 'adflix-link-panel' },
+        h('p', { class: 'muted small' },
+          'Not linked to TPDB yet. Linking adds bio, pictures, sites and filmography; ',
+          'nothing is applied until you pick and confirm a match.'),
+        payload.tpdbConfigured
+          ? h('a', { class: 'btn small', href: FLIX.metadataHref({ kind: 'performer', target: name }) },
+            'Find on TPDB')
+          : h('p', { class: 'muted small' },
+            'TPDB is not configured: set TPDB_API_KEY in the server environment to enable search.'));
+    const filmographyPanel = (kind) => {
+      const rows = payload ? (kind === 'scenes' ? payload.scenes : payload.movies) : [];
+      const view = FLIX.filmographyView(rows, { q: ctl.q, shown: ctl.shown });
+      const search = h('input', {
+        class: 'field small', type: 'search', value: ctl.q,
+        placeholder: `Search ${kind}`, 'aria-label': `Search ${kind}`,
+      });
+      search.addEventListener('input', () => { ctl.q = search.value; ctl.shown = 24; render(false); });
+      const share = payload && payload.collection ? payload.collection[kind] : null;
+      return h('div', null,
+        h('div', { class: 'toolbar' }, search,
+          h('span', { class: 'muted small' },
+            `${num(view.owned)} of ${num(view.total)} in your library`,
+            share ? ` (${share.pct}% of ${num(share.total)} known)` : '')),
+        view.emptyKind === 'empty'
+          ? h('p', { class: 'empty' }, `No ${kind} reported by TPDB for this performer yet. Refresh from TPDB on the Info & sites tab.`)
+          : view.emptyKind === 'no-match'
+            ? h('p', { class: 'empty' }, `No ${kind} match this search.`)
+            : [h('div', { class: 'adflix-filmography-grid' }, view.shown.map((row) => {
+              const body = [
+                row.image ? h('span', { class: 'adflix-filmography-poster' },
+                  h('img', { src: row.image, alt: '', loading: 'lazy', 'data-media-bg': '1', onerror: dropBrokenImg }))
+                  : h('span', { class: 'adflix-filmography-poster adflix-filmography-noimg', 'aria-hidden': 'true' }, 'Film'),
+                h('span', { class: 'adflix-filmography-title' }, row.title),
+                h('span', { class: 'muted small' },
+                  [row.year, row.studio].filter(Boolean).join(' · ')),
+                row.ownedFilmId
+                  ? h('span', { class: 'chip adflix-owned' }, 'In your library')
+                  : h('span', { class: 'chip adflix-not-owned' }, 'Not in your library'),
+              ];
+              return row.ownedFilmId
+                ? h('a', {
+                  class: 'adflix-filmography-card', 'data-kind': 'video',
+                  href: FLIX.watchHref(row.ownedFilmId, { actor: name }),
+                  title: `Watch ${row.title}`,
+                }, body)
+                : h('div', { class: 'adflix-filmography-card not-owned' }, body);
+            })),
+            view.hasMore ? h('p', null, h('button', {
+              class: 'btn ghost', type: 'button',
+              onclick: () => { ctl.shown += 24; render(false); },
+            }, `Show more (${num(view.matched - view.shown.length)} more)`)) : null]);
+    };
+    const libraryPanel = (() => {
+      const shownFilms = FLIX.filterFilms(ownFilms, { q: ctl.libraryQ });
+      const search = h('input', {
+        class: 'field small', type: 'search', value: ctl.libraryQ,
+        placeholder: "Search this performer's films", 'aria-label': 'Search these films',
+      });
+      search.addEventListener('input', () => { ctl.libraryQ = search.value; render(false); });
+      return h('div', null,
+        h('div', { class: 'toolbar' }, search, filmPlayButtons(shownFilms),
+          h('span', { class: 'muted small' }, `${num(shownFilms.length)} of ${num(ownFilms.length)} films`)),
+        shownFilms.length
+          ? h('div', { class: 'media-grid film-grid' },
+            shownFilms.slice(0, 120).map((it) => filmTile(it, new URLSearchParams({ actor: name }))))
+          : h('p', { class: 'empty' }, 'No films match this search.'),
+        shownFilms.length > 120 ? h('p', { class: 'muted small' }, 'First 120 shown.') : null);
+    })();
+    const relatedChips = entry.related.length
+      ? h('div', { class: 'adflix-chips' },
+        h('span', { class: 'muted small' }, 'Studios:'),
+        entry.related.map((rel) => h('a', {
+          class: 'chip', href: FLIX.studioHref(rel.name), title: `${num(rel.films)} films in Adflix`,
+        }, `${rel.name} (${num(rel.films)})`))) : null;
+    const panels = {
+      library: libraryPanel,
+      scenes: filmographyPanel('scenes'),
+      movies: filmographyPanel('movies'),
+      info: h('div', { class: 'u-panel-body' },
+        infoTable || h('p', { class: 'muted small' },
+          payload && payload.linked
+            ? 'TPDB reported no extra info for this performer yet.'
+            : 'No performer info yet. Link this performer to TPDB to add bio, details and sites.'),
+        sitesNode, relatedChips, linkPanel),
+      accounts: h('div', { class: 'u-panel-body' },
+        h('p', { class: 'muted small' },
+          payload && payload.linked
+            ? `TPDB: linked${payload.override ? ` as ${payload.override.name}` : ''}. `
+            : 'TPDB: not linked. ',
+          h('a', { href: tabHref('info') }, 'Performer info & link state')),
+        PL.externalLinkPanel(
+          { app: 'adflix', kind: 'performer', refId: name, name, audience: 'adult' },
+          { onChanged: () => render(false) })),
+    };
+    return [
+      ...head,
+      h('section', { class: 'adflix-performer-hero creator', 'data-kind': 'avatar' },
+        galleryNode,
+        h('div', { class: 'adflix-performer-main' },
+          h('h1', { class: 'adflix-performer-title performer-name' }, name, ' ',
+            h('span', { class: 'chip adult' }, '18+'),
+            payload && payload.linked ? h('span', { class: 'chip adflix-tpdb' }, 'TPDB') : null),
+          h('p', { class: 'muted adflix-performer-subline' },
+            [card.age !== null ? `${card.age} years` : null, card.country, card.gender,
+              `${num(ownFilms.length)} ${ownFilms.length === 1 ? 'film' : 'films'} in your library`]
+              .filter(Boolean).join(' · ')),
+          starRow || userStars ? h('p', { class: 'adflix-performer-rating' }, starRow, ' ', userStars) : null,
+          payload && payload.bio ? h('p', { class: 'adflix-performer-bio' }, payload.bio) : null,
+          collection ? h('p', { class: 'adflix-collection' },
+            h('span', { class: 'adflix-collection-bar' },
+              h('span', { style: `width: ${collection.pct}%` })),
+            `You own ${num(collection.owned)} of ${num(collection.total)} known scenes/movies (${collection.pct}%)`) : null,
+          h('div', { class: 'toolbar adflix-performer-actions' },
+            h('button', {
+              class: `btn small${payload && payload.favourite ? '' : ' ghost'}`, type: 'button',
+              'aria-pressed': payload && payload.favourite ? 'true' : 'false',
+              onclick: () => savePerformerPrefs(name, { favourite: !(payload && payload.favourite) }),
+            }, payload && payload.favourite ? '♥ Favourite' : '♡ Favourite'),
+            h('button', {
+              class: `btn small${payload && payload.following ? '' : ' ghost'}`, type: 'button',
+              'aria-pressed': payload && payload.following ? 'true' : 'false',
+              onclick: () => savePerformerPrefs(name, { following: !(payload && payload.following) }),
+            }, payload && payload.following ? 'Following' : 'Follow'),
+            filmPlayButtons(ownFilms)),
+          pageRow.loading && !payload ? h('p', { class: 'muted small' }, 'Loading performer detail ...') : null,
+          pageRow.error ? h('p', { class: 'err' }, `Performer detail unavailable: ${pageRow.error}`,
+            ' ', h('button', {
+              class: 'btn small ghost', type: 'button',
+              onclick: () => { loadPerformerPage(name, true); render(false); },
+            }, 'Try again')) : null,
+          payload && payload.warning ? h('p', { class: 'muted small' }, payload.warning) : null)),
+      h('div', { class: 'toolbar adflix-performer-tabs', role: 'navigation', 'aria-label': 'Performer sections' },
+        tabs.map((tab) => h('a', {
+          class: `btn small ${tab.id === activeTab ? '' : 'ghost'}`, href: tabHref(tab.id),
+          'aria-current': tab.id === activeTab ? 'page' : null,
+        }, tab.count !== null && tab.count !== undefined ? `${tab.label} (${num(tab.count)})` : tab.label))),
+      panels[activeTab],
+      lightbox,
     ];
   }
   // One studio or performer: shared header, related chips (performers on
@@ -3891,8 +4279,8 @@
       row.plays ? `Played ${num(row.plays)}x` : null].filter(Boolean).join(' - ');
     const performerChip = (name) => {
       const img = performerImage(name);
-      return h('a', { class: 'chip adflix-person-chip', href: FLIX.performerHref(name) },
-        img ? h('img', { src: img, alt: '', loading: 'lazy', onerror: dropBrokenImg }) : null, name);
+      return h('a', { class: 'chip adflix-person-chip creator', href: FLIX.performerHref(name), 'data-kind': 'avatar' },
+        img ? h('img', { class: 'creator-face', src: img, alt: '', loading: 'lazy', 'data-kind': 'avatar', onerror: dropBrokenImg }) : null, name);
     };
     const queuePanel = inQueue && queueFilms.length ? h('section', { class: 'adflix-queue-panel', 'aria-label': 'Play queue' },
       h('h3', null, `Queue (${num(queueFilms.length)})`),

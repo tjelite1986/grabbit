@@ -52,6 +52,7 @@ test('metadata routes: not-configured search, confirm, apply, unlink', async (t)
     '/api/hub/adflix/meta/status',
     '/api/hub/adflix/meta/search?kind=film&q=Night',
     '/api/hub/adflix/performer-image?name=Jane%20Example',
+    '/api/hub/adflix/performer?name=Jane%20Example',
   ]) {
     const r = await s.call(p);
     assert.equal(r.status, 404, `${p} without a library`);
@@ -76,10 +77,17 @@ test('with a library: pictures, overrides and isolation', async (t) => {
   assert.equal(list.body.tpdbConfigured, false, 'no key in this env');
   assert.equal(list.body.items.length, 1);
   assert.equal(list.body.items[0].metaSource, null);
+  // 3.2.6: every cast member is named, with picture tier, link state
+  // and local prefs; No Picture has no tier (initial disc).
+  const blank = {
+    metaSource: null, override: null, detail: null,
+    favourite: false, following: false, userRating: null, primaryImage: null,
+  };
   assert.deepEqual(list.body.performers, {
-    'Jane Example': { image: 'nfo', metaSource: null, override: null },
-    'John Example': { image: 'actors', metaSource: null, override: null },
-  }, 'No Picture is absent: no picture, no override, initial disc');
+    'Jane Example': { image: 'nfo', ...blank },
+    'John Example': { image: 'actors', ...blank },
+    'No Picture': { image: null, ...blank },
+  });
 
   const status = await s.call('/api/hub/adflix/meta/status');
   assert.deepEqual(status.body, { ok: true, provider: 'tpdb', configured: false });
@@ -152,8 +160,8 @@ test('with a library: pictures, overrides and isolation', async (t) => {
   assert.equal(item.metaSource, 'tpdb');
   assert.equal(item.overrideImage, true);
   assert.equal(item.studio, 'Studio Example', 'the folder studio still groups the film');
-  assert.equal(applied.body.performers['No Picture'].image, 'override',
-    'the override picture outranks the library tiers');
+  assert.equal(applied.body.performers['No Picture'].image, 'tpdb',
+    'with no library picture, the confirmed TPDB picture is the tier');
   assert.equal(applied.body.performers['No Picture'].metaSource, 'tpdb');
   // The override file lives in the data dir; the library is untouched.
   const stored = s.readJson('adflix-overrides.json');
@@ -180,5 +188,7 @@ test('with a library: pictures, overrides and isolation', async (t) => {
   const restored = await s.call('/api/hub/adflix');
   assert.equal(restored.body.items[0].title, 'Night Shift');
   assert.equal(restored.body.items[0].metaSource, null);
-  assert.equal(restored.body.performers['No Picture'], undefined);
+  assert.equal(restored.body.performers['No Picture'].image, null,
+    'unlink restores the library state: no picture tier, no override');
+  assert.equal(restored.body.performers['No Picture'].override, null);
 });

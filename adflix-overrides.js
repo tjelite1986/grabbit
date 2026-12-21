@@ -101,6 +101,11 @@ function sanitisePerformerOverride(candidate, savedAt) {
     gender: clean(c.gender, 60),
     birthday: dateOf(c.birthday),
     nationality: clean(c.nationality, 100),
+    birthplace: clean(c.birthplace, 200),
+    // 3.2.6: what the search candidate already reported, so the
+    // performers list can show a rating before any detail fetch.
+    rating: (() => { const n = Number(c.rating); return Number.isFinite(n) && n > 0 && n <= 5 ? Math.round(n * 10) / 10 : null; })(),
+    bio: cleanText(c.bio),
     imageUrl: httpsUrl(c.imageUrl),
     savedAt,
   };

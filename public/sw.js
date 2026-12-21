@@ -39,8 +39,9 @@
 // v48: 3.2.3 capture distinct covers, Now Playing layout, back handling.
 // v49: 3.2.4 SW update reliability (update checks, version fallback).
 // v50: 3.2.5 capture topmost layer (Now Playing/sheets/viewers), shield lift.
+// v51: 3.2.6 Adflix performers (portrait cards, performer page, TPDB detail).
 // v42: 3.1.7 full-page capture black-top fix (phone drawer spacer).
-const CACHE = 'grabbit-v50';
+const CACHE = 'grabbit-v51';
 const SHELL = [
   '/',
   '/share',
