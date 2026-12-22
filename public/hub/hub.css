@@ -15,7 +15,7 @@
   color-scheme: dark;
 }
 * { box-sizing: border-box; }
-html, body { margin: 0; height: 100%; }
+html, body { margin: 0; height: 100%; max-width: 100%; overflow-x: clip; }
 body {
   background: radial-gradient(1200px 600px at 0 0, #1a1236 0, transparent 60%), var(--bg);
   color: var(--text);
@@ -26,7 +26,7 @@ svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width:
 button, input, select { font: inherit; color: inherit; }
 [hidden] { display: none !important; }
 
-.app { display: grid; grid-template-columns: var(--side) 1fr; min-height: 100%; }
+.app { display: grid; grid-template-columns: var(--side) minmax(0, 1fr); min-height: 100%; width: 100%; }
 
 /* Sidebar */
 .side {
@@ -68,7 +68,7 @@ button, input, select { font: inherit; color: inherit; }
 .side-foot a { color: var(--accent-2); }
 
 /* Top bar */
-.main { min-width: 0; display: flex; flex-direction: column; }
+.main { min-width: 0; max-width: 100%; display: flex; flex-direction: column; }
 .top { display: flex; align-items: center; gap: 12px; padding: 14px 24px; position: sticky; top: 0; z-index: 5; background: rgba(11, 10, 20, 0.85); backdrop-filter: blur(10px); }
 .search {
   flex: 1; min-width: 0; max-width: 680px; display: flex; align-items: center; gap: 10px;
@@ -83,13 +83,13 @@ kbd { font-size: 11px; color: var(--muted); border: 1px solid var(--line); borde
 /* Grabbit 3.0.1: the menu column collapses on wide screens (#sideBtn, or the
    TikShortis feed's own button); the immersive player hides it outright. */
 .side-btn { display: grid; }
-@media (min-width: 901px) {
+@media (min-width: 1101px) {
   body.side-collapsed .app, body.tik-immersive .app { grid-template-columns: minmax(0, 1fr); }
   body.side-collapsed .side { display: none; }
 }
 
 /* Content */
-.view { padding: 8px 24px 40px; outline: none; }
+.view { padding: 8px 24px 40px; outline: none; min-width: 0; max-width: 100%; }
 .view h1 { font-size: 28px; margin: 6px 0 2px; letter-spacing: -0.02em; }
 .lead { color: var(--muted); margin: 0 0 18px; }
 .col { display: flex; flex-direction: column; gap: 18px; min-width: 0; }
@@ -149,7 +149,7 @@ select.field { flex: 0 1 220px; }
   background: linear-gradient(90deg, var(--accent), #6a3df0); color: #fff; font-weight: 600; text-decoration: none;
 }
 .btn.ghost { background: var(--panel-2); border: 1px solid var(--line); color: var(--text); font-weight: 500; }
-.btn.small { padding: 6px 12px; font-size: 13px; }
+.btn.small { padding: 6px 12px; font-size: 13px; min-height: 40px; }
 .btn:disabled { opacity: 0.5; cursor: default; }
 .grab-foot { display: flex; flex-wrap: wrap; gap: 10px 18px; align-items: center; margin-top: 12px; color: var(--muted); font-size: 13px; }
 .grab-foot a { color: var(--accent-2); }
@@ -198,7 +198,8 @@ p.err { color: var(--bad); margin: 10px 0 0; }
 
 .empty { color: var(--muted); padding: 10px 0; }
 .note { border-left: 3px solid var(--accent-2); background: var(--panel-2); padding: 10px 14px; border-radius: 8px; color: #cfcde3; }
-.toolbar { display: flex; gap: 10px; flex-wrap: wrap; margin-bottom: 14px; }
+.toolbar { display: flex; gap: 10px; flex-wrap: wrap; margin-bottom: 14px; min-width: 0; max-width: 100%; }
+.toolbar > * { min-width: 0; max-width: 100%; }
 table { width: 100%; border-collapse: collapse; }
 th, td { text-align: left; padding: 9px 8px; border-bottom: 1px solid var(--line); }
 th { color: var(--muted); font-weight: 500; font-size: 13px; }
@@ -212,8 +213,8 @@ tr.selected td { background: color-mix(in srgb, var(--accent) 14%, transparent);
   .needs { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .dash-grid { grid-template-columns: 1fr; }
 }
-/* Narrow tablet and phone: the sidebar becomes a drawer. */
-@media (max-width: 900px) {
+/* Tablet (portrait and landscape) and phone: sidebar drawer. */
+@media (max-width: 1100px) {
   .app { grid-template-columns: 1fr; }
   .side { position: fixed; inset: 0 auto 0 0; width: min(300px, 86vw); z-index: 20; transform: translateX(-102%); transition: transform 0.2s; }
   .side.open { transform: none; }
@@ -276,7 +277,10 @@ a.tile:hover, a.tile:focus-visible { outline: 2px solid var(--accent); outline-o
 .tile .aud { position: absolute; right: 6px; top: 6px; background: rgba(0, 0, 0, 0.6); }
 .tile .play { position: absolute; left: 50%; top: 45%; transform: translate(-50%, -50%); width: 40px; height: 40px; border-radius: 50%; background: rgba(0, 0, 0, 0.55); display: grid; place-items: center; pointer-events: none; }
 .tile .play svg { width: 20px; height: 20px; fill: #fff; stroke: none; }
-select.field.small { padding: 6px 10px; flex: 0 0 auto; }
+select.field.small {
+  padding: 6px 10px; flex: 1 1 150px; min-width: 0; max-width: 100%;
+  min-height: 40px; text-overflow: ellipsis;
+}
 
 /* Media viewer: full screen over the page, media left, details right */
 body.viewer-open { overflow: hidden; }
@@ -906,7 +910,7 @@ body.capture-expand .f-scroll, body.capture-expand .v-info { position: static !i
    static above turned it into a full-height invisible first grid row -
    the long black section at the top of full-page captures. The drawer is
    not part of the visible page, so it stays out of the capture layout. */
-@media (max-width: 900px) {
+@media (max-width: 1100px) {
   body.capture-expand .side, body.capture-expand .scrim { display: none !important; }
 }
 .shotpick { position: fixed; inset: 0; z-index: 90; background: rgba(5,4,12,.45); cursor: crosshair; touch-action: none; }
@@ -1373,7 +1377,7 @@ kbd { white-space: nowrap; flex: none; }
 .adflix-file-table .adflix-file-num { white-space: nowrap; font-variant-numeric: tabular-nums; }
 .adflix-file-metadata .adflix-badges { margin-left: 0; margin-top: 4px; }
 .adflix-file-metadata .adflix-complete { margin-left: 0; margin-top: 4px; }
-@media (min-width: 1100px) {
+@media (min-width: 1280px) {
   .adflix-file-listing .adflix-file-cards { display: none; }
   .adflix-file-listing .adflix-table-wrap { display: block; }
 }
@@ -1382,4 +1386,31 @@ kbd { white-space: nowrap; flex: none; }
   .adflix-file-card { grid-template-columns: 52px minmax(0, 1fr); padding: 10px; }
   .adflix-file-thumb { width: 52px; }
   .adflix-complete-bar { width: 70px; }
+}
+
+/* 3.2.12 Adflix library scale: the filter row can never widen the
+   page. Selects shrink and ellipsize instead of taking the width of
+   their longest option (folder paths); cards are one column on a
+   phone, two on tablet portrait, with 14-16px text and 40px touch
+   targets. */
+.adflix-file-filters .adsf-search { flex: 1 1 240px; min-width: 0; }
+.adflix-file-filters select.field.small { flex: 1 1 150px; font-size: 14px; }
+.adflix-file-filters select[aria-label='Folder'] { flex: 2 1 220px; }
+.adflix-file-filters .btn, .adflix-library-bar .btn,
+.adflix-tabs .btn, .adflix-file-actions .btn {
+  min-height: 40px; font-size: 14px; align-items: center;
+}
+.adflix-file-card { font-size: 15px; }
+.adflix-file-card .adflix-file-name { font-size: 16px; line-height: 1.35; }
+.adflix-file-card .small { font-size: 14px; }
+.adflix-file-card .adflix-badge { font-size: 12px; }
+.adflix-lib-summary, .adflix-inbox-work, .adflix-missing-work {
+  min-width: 0; max-width: 100%; overflow-wrap: anywhere;
+}
+@media (min-width: 701px) and (max-width: 1279px) {
+  .adflix-file-cards { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@media (max-width: 700px) {
+  .adflix-file-filters select.field.small { flex-basis: 140px; }
+  .adflix-file-filters select[aria-label='Folder'] { flex-basis: 100%; }
 }

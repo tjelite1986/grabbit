@@ -225,13 +225,13 @@ test('portrait movie cards: markup, overlay, chips, CSS; scenes landscape', () =
   assert.equal(view.backImage, '/img/back');
 });
 
-test('version 3.2.11 and service-worker cache v56 are pinned together', () => {
-  assert.equal(require('../version.js').VERSION, '3.2.11');
-  assert.equal(JSON.parse(read('package.json')).version, '3.2.11');
+test('version 3.2.12 and service-worker cache v57 are pinned together', () => {
+  assert.equal(require('../version.js').VERSION, '3.2.12');
+  assert.equal(JSON.parse(read('package.json')).version, '3.2.12');
   const lock = JSON.parse(read('package-lock.json'));
-  assert.equal(lock.version, '3.2.11');
-  assert.equal(lock.packages[''].version, '3.2.11');
-  assert.match(read('public/sw.js'), /const CACHE = 'grabbit-v56';/);
+  assert.equal(lock.version, '3.2.12');
+  assert.equal(lock.packages[''].version, '3.2.12');
+  assert.match(read('public/sw.js'), /const CACHE = 'grabbit-v57';/);
 });
 
 const FILM_ID = 'adults/Studio Example/Synthetic Movie/Synthetic Movie.mp4';

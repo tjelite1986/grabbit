@@ -45,8 +45,9 @@
 // v54: 3.2.9 Adflix genre mosaics + TPDB tag mapping.
 // v55: 3.2.10 Adflix library manager (files, scan, missing queue).
 // v56: 3.2.11 Adflix library tablet cards, orphan/DVD grouping, queue order.
+// v57: 3.2.12 Adflix library scale (select width, drawer to 1100px).
 // v42: 3.1.7 full-page capture black-top fix (phone drawer spacer).
-const CACHE = 'grabbit-v56';
+const CACHE = 'grabbit-v57';
 const SHELL = [
   '/',
   '/share',

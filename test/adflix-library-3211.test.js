@@ -1,5 +1,5 @@
 'use strict';
-// Adflix library hand-test fixes (3.2.11): tablet card layout, the
+// Adflix library hand-test fixes (3.2.12): tablet card layout, the
 // literal "nullnull" queue card, orphan false positives, DVD and
 // multi-part grouping, missing-queue order, playable-only
 // completeness and filename cleaning. Synthetic library only; no
@@ -209,7 +209,7 @@ test('null rendering: model text helpers never print null/undefined', () => {
 test('responsive CSS: cards below 1100px, sticky-header table above', () => {
   const css = read('public/hub/hub.css');
   assert.match(css, /\.adflix-file-cards \{ display: grid;/);
-  assert.match(css, /@media \(min-width: 1100px\) \{\s*\.adflix-file-listing \.adflix-file-cards \{ display: none; \}/);
+  assert.match(css, /@media \(min-width: 1280px\) \{\s*\.adflix-file-listing \.adflix-file-cards \{ display: none; \}/);
   assert.match(css, /\.adflix-file-listing \.adflix-table-wrap \{ display: block; \}/);
   assert.match(css, /\.adflix-table-wrap \{\s*display: none;\s*overflow: auto;/,
     'horizontal scroll stays inside the table wrapper');
@@ -223,13 +223,13 @@ test('responsive CSS: cards below 1100px, sticky-header table above', () => {
   assert.ok(hub.includes('adflix-file-metadata'), 'metadata column is labelled');
 });
 
-test('version 3.2.11 and service-worker cache v56 are pinned together', () => {
-  assert.equal(require('../version.js').VERSION, '3.2.11');
-  assert.equal(JSON.parse(read('package.json')).version, '3.2.11');
+test('version 3.2.12 and service-worker cache v57 are pinned together', () => {
+  assert.equal(require('../version.js').VERSION, '3.2.12');
+  assert.equal(JSON.parse(read('package.json')).version, '3.2.12');
   const lock = JSON.parse(read('package-lock.json'));
-  assert.equal(lock.version, '3.2.11');
-  assert.equal(lock.packages[''].version, '3.2.11');
-  assert.match(read('public/sw.js'), /const CACHE = 'grabbit-v56';/);
+  assert.equal(lock.version, '3.2.12');
+  assert.equal(lock.packages[''].version, '3.2.12');
+  assert.match(read('public/sw.js'), /const CACHE = 'grabbit-v57';/);
 });
 
 test('library routes: grouped counts, queue scope, paired sidecars', async (t) => {
