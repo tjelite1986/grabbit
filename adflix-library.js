@@ -225,19 +225,33 @@ function scanLibrary(
     readdir = fs.readdirSync,
     stat = fs.statSync,
     readText = (f) => readHead(f, NFO_BYTES),
+    // 3.2.15: `only` lists folders (segment arrays below the root) to
+    // read instead of the whole library, without descending into their
+    // subfolders -- the targeted refresh after a move or a rescan.
+    only = null,
   } = {},
 ) {
+  let thumbs = new Set();
+  const items = [];
+  if (only) {
+    try {
+      thumbs = new Set(readdir(path.join(root, THUMB_DIR)));
+    } catch {}
+    for (const parts of only) {
+      if (!parts.length || !parts.every(isListedName)) continue;
+      walk(parts, Infinity);
+    }
+    return items.sort((a, b) => b.mtime - a.mtime || a.id.localeCompare(b.id));
+  }
   let sections;
   try {
     sections = readdir(root, { withFileTypes: true });
   } catch {
     return [];
   }
-  let thumbs = new Set();
   try {
     thumbs = new Set(readdir(path.join(root, THUMB_DIR)));
   } catch {}
-  const items = [];
   for (const s of sections) {
     if (!s.isDirectory() || !isListedName(s.name)) continue;
     walk([s.name], 0);
@@ -382,6 +396,16 @@ function scanActorImages(root, { readdir = fs.readdirSync } = {}) {
 
 // The scan is cached: the library is a finished collection that changes
 // rarely, and it sits on a network share where a full walk takes a while.
+//
+// 3.2.15: the walk is synchronous (readdir/stat/.nfo reads) and took
+// 1-7 s over NFS, which froze every request each time the ttl ran out.
+// With `scanAsync` (root -> Promise<items>, e.g. scanInWorker) an
+// expired cache is served as it is while a background scan replaces it;
+// `snapshot` ({ load() -> {items, at} | null, save(items, at) }) seeds the
+// cache at boot so not even the first request has to walk the share.
+// Changes Grabbit makes itself go through refreshFolders, which re-reads
+// only the folders involved. Without scanAsync the old synchronous
+// behaviour is kept.
 function createLibrary(
   root,
   {
@@ -389,21 +413,131 @@ function createLibrary(
     now = Date.now,
     scan = scanLibrary,
     realpath = fs.realpathSync,
+    scanAsync = null,
+    snapshot = null,
+    onScan = null,
   } = {},
 ) {
   let cache = null;
+  let inflight = null;
+  // Folders patched while a background scan was running: its result was
+  // read before the patch, so they are re-read on top of it.
+  let patchedDuring = null;
+  const stats = {
+    running: false, lastAt: null, lastMs: null, films: null,
+    source: null, error: null, scans: 0,
+  };
+  function setItems(items, at) {
+    cache = {
+      at,
+      items,
+      byId: new Map(items.map((i) => [i.id, i])),
+      actorImages: scanActorImages(root),
+    };
+    stats.films = items.length;
+  }
+  function report(source, ms, error) {
+    stats.lastAt = new Date(now()).toISOString();
+    stats.lastMs = ms;
+    stats.source = source;
+    stats.error = error || null;
+    stats.scans += 1;
+    if (onScan) {
+      try {
+        onScan({ source, ms, films: stats.films, error: error || null });
+      } catch {}
+    }
+  }
+  function scanSync() {
+    const t0 = Date.now();
+    setItems(scan(root), now());
+    report("sync", Date.now() - t0);
+    if (snapshot) {
+      try { snapshot.save(cache.items, cache.at); } catch {}
+    }
+  }
+  // Start (or join) a background scan. -> Promise that settles when the
+  // cache holds its result; it never rejects.
+  function refresh() {
+    if (!scanAsync) {
+      scanSync();
+      return Promise.resolve(cache.items);
+    }
+    if (inflight) return inflight;
+    stats.running = true;
+    patchedDuring = new Set();
+    const t0 = Date.now();
+    inflight = (async () => {
+      try {
+        const items = await scanAsync(root);
+        if (!Array.isArray(items)) throw new Error("scan returned no list");
+        setItems(items, now());
+        const again = [...patchedDuring];
+        patchedDuring = null;
+        if (again.length) patch(again);
+        report("background", Date.now() - t0);
+        if (snapshot) {
+          try { snapshot.save(cache.items, cache.at); } catch {}
+        }
+      } catch (e) {
+        patchedDuring = null;
+        // Keep serving what we have; try again after another ttl.
+        if (cache) cache.at = now();
+        report("background", Date.now() - t0, String((e && e.message) || e));
+      } finally {
+        stats.running = false;
+        inflight = null;
+      }
+      return cache ? cache.items : [];
+    })();
+    return inflight;
+  }
   function load(fresh) {
     const t = now();
-    if (fresh || !cache || t - cache.at > ttlMs) {
-      const items = scan(root);
-      cache = {
-        at: t,
-        items,
-        byId: new Map(items.map((i) => [i.id, i])),
-        actorImages: scanActorImages(root),
-      };
+    if (!cache && snapshot) {
+      let snap = null;
+      try { snap = snapshot.load(); } catch {}
+      if (snap && Array.isArray(snap.items)) {
+        setItems(snap.items, Number(snap.at) || 0);
+        stats.source = "snapshot";
+      }
+    }
+    if (fresh || !cache) scanSync();
+    else if (t - cache.at > ttlMs) {
+      if (scanAsync) refresh();
+      else scanSync();
     }
     return cache;
+  }
+  // Re-read only these folders (root-relative, `/`-joined) and swap
+  // their films in the cache. Cheap: one readdir per folder.
+  function patch(folders) {
+    const wanted = [...new Set(folders.filter((f) => typeof f === "string" && f))];
+    if (!wanted.length || !cache) return;
+    const fresh = scan(root, { only: wanted.map((f) => f.split("/")) });
+    const drop = new Set(wanted);
+    const dirOf = (id) => id.split("/").slice(0, -1).join("/");
+    const items = cache.items
+      .filter((i) => !drop.has(dirOf(i.id)))
+      .concat(fresh)
+      .sort((a, b) => b.mtime - a.mtime || a.id.localeCompare(b.id));
+    cache = {
+      ...cache,
+      items,
+      byId: new Map(items.map((i) => [i.id, i])),
+    };
+    stats.films = items.length;
+  }
+  function refreshFolders(folders) {
+    if (!cache) {
+      load(false);
+      return;
+    }
+    if (patchedDuring) for (const f of folders) patchedDuring.add(f);
+    patch(folders);
+    if (snapshot && !inflight) {
+      try { snapshot.save(cache.items, cache.at); } catch {}
+    }
   }
   // Where a performer's library picture comes from, or null. Priority
   // inside the library: a local .nfo thumb, then a remote .nfo thumb,
@@ -444,6 +578,10 @@ function createLibrary(
   return {
     root,
     list: ({ fresh = false } = {}) => load(fresh).items,
+    // 3.2.15: background refresh (awaitable), targeted refresh, status.
+    refresh,
+    refreshFolders,
+    status: () => ({ ...stats, cachedAt: cache ? new Date(cache.at).toISOString() : null, ttlMs }),
     // One listed film by its id, or null.
     get: (id) => (typeof id === "string" && load(false).byId.get(id)) || null,
     // A film id from the browser and 'video', 'poster' or 'thumb' -> the real
@@ -505,7 +643,30 @@ function createLibrary(
   };
 }
 
+// One full scan in a worker thread. -> Promise<items>.
+function scanInWorker(root) {
+  const { Worker } = require("worker_threads");
+  return new Promise((resolve, reject) => {
+    const w = new Worker(path.join(__dirname, "adflix-library-worker.js"), {
+      workerData: { root },
+    });
+    let settled = false;
+    w.once("message", (m) => {
+      settled = true;
+      if (m && m.ok) resolve(m.items);
+      else reject(new Error((m && m.error) || "scan failed"));
+    });
+    w.once("error", (e) => {
+      if (!settled) { settled = true; reject(e); }
+    });
+    w.once("exit", (code) => {
+      if (!settled) { settled = true; reject(new Error(`scan worker exited with ${code}`)); }
+    });
+  });
+}
+
 module.exports = {
+  scanInWorker,
   THUMB_DIR,
   ACTORS_DIR,
   thumbName,

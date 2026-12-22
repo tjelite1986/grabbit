@@ -48,8 +48,9 @@
 // v57: 3.2.12 Adflix library scale (select width, drawer to 1100px).
 // v58: 3.2.13 startup: listen first, deferred dupe engines, boot phase log.
 // v59: 3.2.14 Adflix auto-organize: a studio change moves the file.
+// v60: 3.2.15 Adflix library scan off the request path (worker + snapshot).
 // v42: 3.1.7 full-page capture black-top fix (phone drawer spacer).
-const CACHE = 'grabbit-v59';
+const CACHE = 'grabbit-v60';
 const SHELL = [
   '/',
   '/share',

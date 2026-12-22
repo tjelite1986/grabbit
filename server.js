@@ -7197,7 +7197,31 @@ if (ADS_FOLDER_PAGE) app.get('/api/hub/adshortis/file', (req, res) => {
 // (adflix-images.js), never hotlinked. Everything here stays behind
 // the same gate as the films: no Adflix library, no routes; nothing
 // reaches the dashboard, general search or the nav counters.
-const ADFLIX_LIBRARY = process.env.ADFLIX_LIBRARY ? adflixLibrary.createLibrary(process.env.ADFLIX_LIBRARY) : null;
+// 3.2.15: the full walk runs in a worker thread and only after
+// ADFLIX_SCAN_TTL_MIN (default 60) minutes; until then the cached list
+// is served, and a snapshot in the data dir carries it across restarts.
+// Moves and rescans Grabbit does itself re-read only their folders.
+const ADFLIX_SCAN_FILE = path.join(DATA_DIR, 'adflix-library-scan.json');
+const ADFLIX_SCAN_TTL_MS = Math.max(1, Number(process.env.ADFLIX_SCAN_TTL_MIN) || 60) * 60000;
+const ADFLIX_LIBRARY = process.env.ADFLIX_LIBRARY ? adflixLibrary.createLibrary(process.env.ADFLIX_LIBRARY, {
+  ttlMs: ADFLIX_SCAN_TTL_MS,
+  scanAsync: adflixLibrary.scanInWorker,
+  snapshot: {
+    load() {
+      let data;
+      try { data = JSON.parse(fs.readFileSync(ADFLIX_SCAN_FILE, 'utf8')); } catch { return null; }
+      if (!data || data.version !== 1 || data.root !== process.env.ADFLIX_LIBRARY) return null;
+      return { items: data.items, at: data.at };
+    },
+    save(items, at) {
+      writeJsonAtomic(ADFLIX_SCAN_FILE, { version: 1, root: process.env.ADFLIX_LIBRARY, at, items });
+    },
+  },
+  onScan: ({ source, ms, films, error }) => {
+    if (error) console.warn(`adflix library scan (${source}) failed after ${ms} ms: ${error}`);
+    else console.log(`adflix library scan (${source}): ${films} films in ${ms} ms`);
+  },
+}) : null;
 const ADFLIX_OVERRIDES = adflixOverrides.createStore(path.join(DATA_DIR, 'adflix-overrides.json'));
 // 3.2.6: cached TPDB performer detail + local performer prefs
 // (favourite/follow/own rating/primary picture), data dir only.
@@ -7487,9 +7511,10 @@ const adflixTpdbErrorStatus = (e) => (e && e.code === 'not-linked' ? 400
 // picture tier (chosen primary > .nfo thumb > .actors > confirmed
 // TPDB > initial disc), link state, cached-detail summary and local
 // favourite/follow/own-rating prefs for the portrait cards.
-app.get('/api/hub/adflix', (req, res) => {
+app.get('/api/hub/adflix', async (req, res) => {
   if (!ADFLIX_LIBRARY) return adflixNotConfigured(res);
-  const items = ADFLIX_LIBRARY.list({ fresh: req.query.fresh === '1' }).map((i) => {
+  if (req.query.fresh === '1') await ADFLIX_LIBRARY.refresh();
+  const items = ADFLIX_LIBRARY.list().map((i) => {
     const o = ADFLIX_OVERRIDES.film(i.id);
     const local = ADFLIX_FILES.local(i.id);
     return {
@@ -8703,7 +8728,7 @@ function adflixRunScan() {
       job.diff = ADFLIX_FILES.recordScan(files, { truncated });
       job.truncated = truncated;
       job.total = files.length;
-      ADFLIX_LIBRARY.list({ fresh: true });
+      await ADFLIX_LIBRARY.refresh();
       job.state = 'done';
     } catch (e) {
       job.state = 'error';
@@ -8770,6 +8795,7 @@ function adflixLibrarySummary(rows) {
     } : null,
     recentlyAdded,
     scan: adflixScanStatus(),
+    libraryScan: ADFLIX_LIBRARY.status(),
     tpdbConfigured: TPDB_PROVIDER.isConfigured(),
   };
 }
@@ -9028,7 +9054,7 @@ app.post('/api/hub/adflix/library/file/rescan', async (req, res) => {
     return res.status(404).json({ ok: false, error: 'That file is gone from disk' });
   }
   const { changed } = ADFLIX_FILES.updateIndexEntry(id, st.size, Math.round(st.mtimeMs));
-  ADFLIX_LIBRARY.list({ fresh: true });
+  ADFLIX_LIBRARY.refreshFolders([path.posix.dirname(id)]);
   const kind = adflixFiles.kindOfFile(id);
   let probe = null;
   if (kind === 'video' || kind === 'audio') {
@@ -9090,7 +9116,7 @@ async function adflixOrganizeFile(id) {
     ADFLIX_FILES.renamePaths(done.map);
     ADFLIX_OVERRIDES.renameFilm(plan.from, plan.to);
     ADFLIX_STATE.renameFilm(plan.from, plan.to);
-    ADFLIX_LIBRARY.list({ fresh: true });
+    ADFLIX_LIBRARY.refreshFolders(Object.entries(done.map).flat().map((p) => path.posix.dirname(p)));
     console.log(`adflix organize: moved ${plan.moves.length} file(s): ${plan.from} -> ${plan.to}`);
     return { ok: true, moved: done.moved, id: plan.to, files: plan.moves.length };
   } catch (e) {
