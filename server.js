@@ -49,6 +49,7 @@ const adflixLibrary = require('./adflix-library');
 const adflixOverrides = require('./adflix-overrides');
 const adflixPerformers = require('./adflix-performers');
 const adflixStudios = require('./adflix-studios');
+const adflixGenres = require('./adflix-genres');
 const adflixState = require('./adflix-state');
 const audioLibrary = require('./audio-library');
 const audioState = require('./audio-state');
@@ -7200,6 +7201,8 @@ const ADFLIX_OVERRIDES = adflixOverrides.createStore(path.join(DATA_DIR, 'adflix
 const ADFLIX_PERFORMERS = adflixPerformers.createStore(path.join(DATA_DIR, 'adflix-performer-cache.json'));
 // 3.2.8: studios are TPDB sites -- cached site detail + local prefs.
 const ADFLIX_STUDIOS = adflixStudios.createStore(path.join(DATA_DIR, 'adflix-studio-cache.json'));
+// 3.2.9: genre pin/manual covers/seed + confirmed TPDB tag mapping.
+const ADFLIX_GENRES = adflixGenres.createStore(path.join(DATA_DIR, 'adflix-genres.json'));
 const ADFLIX_STATE = adflixState.createStore(path.join(DATA_DIR, 'adflix-state.json'));
 const ADFLIX_IMAGE_CACHE = adflixImages.createImageCache(path.join(DATA_DIR, 'adflix-image-cache'));
 const TPDB_PROVIDER = tpdb.createProvider();
@@ -7263,6 +7266,7 @@ function adflixDisplayedFilms() {
       date: (o && o.date) || i.date,
       year: (o && o.year) || i.year,
       actors: o && o.actors.length ? o.actors : i.actors,
+      genres: o && o.genres.length ? o.genres : i.genres,
       override: o ? { providerId: o.providerId, kind: o.kind } : null,
     };
   });
@@ -7511,6 +7515,14 @@ app.get('/api/hub/adflix', (req, res) => {
   for (const name of new Set(items.map((i) => i.studio).filter(Boolean))) {
     studios[name] = adflixStudioSummary(name);
   }
+  // 3.2.9: local genre state (pin, manual covers, artwork seed,
+  // confirmed TPDB tag mapping) for every genre the list names.
+  const genres = {};
+  for (const i of items) {
+    for (const name of i.genres) {
+      if (!(name in genres)) genres[name] = adflixGenreSummary(name);
+    }
+  }
   res.setHeader('Cache-Control', 'private, no-store');
   res.json({
     ok: true,
@@ -7518,6 +7530,7 @@ app.get('/api/hub/adflix', (req, res) => {
     items,
     performers,
     studios,
+    genres,
     // 3.1.3 viewing state (favourites/seen/resume/history), keyed by
     // film id; only films still listed are reported.
     state: Object.fromEntries(Object.entries(ADFLIX_STATE.all())
@@ -8022,6 +8035,81 @@ app.get('/api/hub/adflix/studio-image', async (req, res) => {
   return noPicture();
 });
 
+
+// --- Adflix genres (3.2.9) ----------------------------------------------
+// A genre is a name in films' genre lists. No documented TPDB or
+// StashDB tag artwork exists, so tiles are local 2x2 mosaics of the
+// genre's own covers (hub/adflix.js); TPDB supplies tag metadata
+// only, mapped by manual confirm in the genre-page picker (exact/
+// alias suggestion badge, never auto-linked, renamed or merged).
+// Local state (pin, manual cover picks, artwork seed, mapping) lives
+// in adflix-genres.json; routes answer only for genres the loaded
+// library names, behind the same mounted-library gate.
+const adflixNamedGenres = () => {
+  const named = new Set();
+  for (const f of adflixDisplayedFilms()) for (const name of f.genres) named.add(name);
+  return named;
+};
+function adflixGenreSummary(name) {
+  const row = ADFLIX_GENRES.get(name);
+  return {
+    favourite: row.favourite,
+    coverIds: row.coverIds,
+    coverSeed: row.coverSeed,
+    mapped: !!row.mapping,
+    mapping: row.mapping,
+  };
+}
+const adflixGenreNotFound = (res) =>
+  res.status(404).json({ ok: false, error: 'That genre is not named in the Adflix library' });
+
+// GET /api/hub/adflix/genre?name=<genre> -> local genre state.
+app.get('/api/hub/adflix/genre', (req, res) => {
+  if (!ADFLIX_LIBRARY) return adflixNotConfigured(res);
+  const name = String(req.query.name || '');
+  if (!adflixNamedGenres().has(name)) return adflixGenreNotFound(res);
+  res.setHeader('Cache-Control', 'private, no-store');
+  res.json({
+    ok: true, name,
+    genre: adflixGenreSummary(name),
+    tpdbConfigured: TPDB_PROVIDER.isConfigured(),
+  });
+});
+// POST /api/hub/adflix/genre/prefs { name, favourite?, coverIds?,
+// coverSeed? } -> pin / manual cover picks (1-4 films of this genre;
+// [] resets to auto) / shuffle-artwork reseed. Cover ids are checked
+// against the genre's own films, so the store cannot point elsewhere.
+app.post('/api/hub/adflix/genre/prefs', (req, res) => {
+  if (!ADFLIX_LIBRARY) return adflixNotConfigured(res);
+  const body = req.body && typeof req.body === 'object' ? req.body : {};
+  const name = typeof body.name === 'string' ? body.name : '';
+  if (!adflixNamedGenres().has(name)) return adflixGenreNotFound(res);
+  const patch = {};
+  if (typeof body.favourite === 'boolean') patch.favourite = body.favourite;
+  if ('coverSeed' in body) {
+    const seed = Number(body.coverSeed);
+    if (!Number.isInteger(seed) || seed < 0 || seed > 1000000000) {
+      return res.status(400).json({ ok: false, error: 'coverSeed must be a non-negative integer' });
+    }
+    patch.coverSeed = seed;
+  }
+  if ('coverIds' in body) {
+    if (!Array.isArray(body.coverIds) || body.coverIds.length > adflixGenres.MAX_COVERS) {
+      return res.status(400).json({ ok: false, error: 'coverIds must list at most 4 films' });
+    }
+    const own = new Set(adflixDisplayedFilms()
+      .filter((f) => f.genres.includes(name)).map((f) => f.id));
+    const ids = [...new Set(body.coverIds)];
+    if (ids.some((id) => typeof id !== 'string' || !own.has(id))) {
+      return res.status(400).json({ ok: false, error: 'Cover picks must be films in this genre' });
+    }
+    patch.coverIds = ids;
+  }
+  ADFLIX_GENRES.update(name, patch);
+  res.setHeader('Cache-Control', 'private, no-store');
+  res.json({ ok: true, name, genre: adflixGenreSummary(name) });
+});
+
 // --- Adflix video detail (3.2.7) --------------------------------------
 // TPDB-style detail for any video: an owned library film (merged with
 // its confirmed TPDB record when linked) or a TPDB scene/movie the
@@ -8422,7 +8510,8 @@ app.get('/api/hub/adflix/meta/status', (req, res) => {
 app.get('/api/hub/adflix/meta/search', async (req, res) => {
   if (!ADFLIX_LIBRARY) return adflixNotConfigured(res);
   const kind = req.query.kind === 'performer' ? 'performer'
-    : req.query.kind === 'studio' ? 'studio' : 'film';
+    : req.query.kind === 'studio' ? 'studio'
+      : req.query.kind === 'genre' ? 'genre' : 'film';
   const q = String(req.query.q || '').trim().slice(0, 200);
   if (!q) return res.status(400).json({ ok: false, error: 'Missing q' });
   try {
@@ -8430,7 +8519,9 @@ app.get('/api/hub/adflix/meta/search', async (req, res) => {
       ? await TPDB_PROVIDER.searchPerformers(q)
       : kind === 'studio'
         ? await TPDB_PROVIDER.searchSites(q)
-        : await TPDB_PROVIDER.searchFilms(q);
+        : kind === 'genre'
+          ? await TPDB_PROVIDER.searchTags(q)
+          : await TPDB_PROVIDER.searchFilms(q);
     rememberCandidateImages(candidates);
     res.setHeader('Cache-Control', 'private, no-store');
     res.json({
@@ -8439,6 +8530,11 @@ app.get('/api/hub/adflix/meta/search', async (req, res) => {
       warnings,
       candidates: candidates.map((c) => ({
         ...c,
+        // Genre picker (3.2.9): exact/alias suggestion badge only;
+        // confirming stays a manual action, nothing auto-links.
+        ...(kind === 'genre' ? {
+          suggestion: adflixGenres.suggestionFor(c, String(req.query.target || '')),
+        } : {}),
         // Front cover primary; the back is a labelled secondary.
         image: c.imageUrl
           ? `/api/hub/adflix/meta/candidate-image?url=${encodeURIComponent(c.imageUrl)}`
@@ -8491,6 +8587,11 @@ app.post('/api/hub/adflix/meta/confirm', (req, res) => {
     if (row && previous && previous.providerId !== row.providerId) {
       ADFLIX_STUDIOS.clearDetail(target);
     }
+  } else if (body.targetType === 'genre') {
+    if (!adflixNamedGenres().has(target)) {
+      return res.status(404).json({ ok: false, error: 'That genre is not named in the Adflix library' });
+    }
+    row = ADFLIX_GENRES.confirmMapping(target, body.candidate);
   } else if (body.targetType === 'performer') {
     const named = ADFLIX_LIBRARY.list()
       .some((i) => (i.actors || []).includes(target));
@@ -8505,7 +8606,7 @@ app.post('/api/hub/adflix/meta/confirm', (req, res) => {
       ADFLIX_PERFORMERS.clearDetail(target);
     }
   } else {
-    return res.status(400).json({ ok: false, error: 'targetType must be film, performer or studio' });
+    return res.status(400).json({ ok: false, error: 'targetType must be film, performer, studio or genre' });
   }
   if (!row) return res.status(400).json({ ok: false, error: 'The candidate names no TPDB record' });
   res.json({ ok: true, override: row });
@@ -8519,6 +8620,7 @@ app.post('/api/hub/adflix/meta/unlink', (req, res) => {
   const target = typeof body.target === 'string' ? body.target : '';
   let removed;
   if (body.targetType === 'film') removed = ADFLIX_OVERRIDES.unlinkFilm(target);
+  else if (body.targetType === 'genre') removed = ADFLIX_GENRES.unlinkMapping(target);
   else if (body.targetType === 'studio') {
     removed = ADFLIX_OVERRIDES.unlinkStudio(target);
     if (removed) ADFLIX_STUDIOS.clearDetail(target);
@@ -8528,7 +8630,7 @@ app.post('/api/hub/adflix/meta/unlink', (req, res) => {
     // and any TPDB primary picture go with the override (3.2.6).
     if (removed) ADFLIX_PERFORMERS.clearDetail(target);
   }
-  else return res.status(400).json({ ok: false, error: 'targetType must be film or performer' });
+  else return res.status(400).json({ ok: false, error: 'targetType must be film, performer, studio or genre' });
   res.json({ ok: true, removed });
 });
 

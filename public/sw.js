@@ -42,8 +42,9 @@
 // v51: 3.2.6 Adflix performers (portrait cards, performer page, TPDB detail).
 // v52: 3.2.7 Adflix performer fixes + video detail page.
 // v53: 3.2.8 Adflix movie front covers + portrait movie cards.
+// v54: 3.2.9 Adflix genre mosaics + TPDB tag mapping.
 // v42: 3.1.7 full-page capture black-top fix (phone drawer spacer).
-const CACHE = 'grabbit-v53';
+const CACHE = 'grabbit-v54';
 const SHELL = [
   '/',
   '/share',

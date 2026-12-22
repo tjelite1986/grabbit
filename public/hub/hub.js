@@ -3113,6 +3113,7 @@
         state.films = d.items || [];
         state.filmPerformers = d.performers || {};
         state.filmStudios = d.studios || {};
+        state.filmGenres = d.genres || {};
         state.filmState = d.state || {};
         migrateFilmProgress();
         state.tpdbConfigured = !!d.tpdbConfigured;
@@ -3245,7 +3246,7 @@
     if (sub.view === 'studios' || sub.view === 'performers' || sub.view === 'genres') return viewAdflixDirectory(sub.view);
     if (sub.view === 'performer') return viewAdflixPerformer(sub.name, params);
     if (sub.view === 'studio') return viewAdflixStudio(sub.name, params);
-    if (sub.view === 'genre') return viewAdflixPage(sub.view, sub.name, params);
+    if (sub.view === 'genre') return viewAdflixGenre(sub.name, params);
     if (sub.view === 'watch') return viewAdflixWatch(sub.id, params);
     if (sub.view === 'video') return viewAdflixVideo(sub, params);
     if (sub.view === 'tpdb-performer') return viewAdflixTpdbPerformer(sub.providerId, params);
@@ -3294,7 +3295,15 @@
           h('div', { class: 'film-row adflix-performer-row' }, cards.slice(0, 12).map(performerCardNode)),
         ] : null;
       })(),
-      dirRow('Genres', FLIX.directoryView(FLIX.genresFromFilms(state.films), {}).shown, FLIX.genreHref, filmCoverUrl),
+      (() => {
+        const cards = FLIX.genreListView(FLIX.genresFromFilms(state.films),
+          state.films, state.filmState || {}, state.filmGenres || {}, {}).shown;
+        return cards.length ? [
+          h('h2', { class: 'film-row-h' }, 'Genres'),
+          h('div', { class: 'film-row adflix-genre-row' },
+            cards.slice(0, 12).map((c) => genreTileNode(c))),
+        ] : null;
+      })(),
     ];
   }
   function viewAdflixStateList(kind) {
@@ -3325,7 +3334,7 @@
     const waiting = filmListState(() => { state.filmsError = null; loadFilms(true); render(false); });
     if (waiting) return [...adflixHead('search'), waiting];
     const q = params.get('q') || '';
-    const r = FLIX.searchAll(state.films, q);
+    const r = FLIX.searchAll(state.films, q, state.filmGenres || {});
     const chips = (entries, hrefOf) => (entries.length
       ? h('div', { class: 'adflix-chips' }, entries.map((e) => h('a', { class: 'chip', href: hrefOf(e.name) }, `${e.name} (${num(e.films)})`)))
       : null);
@@ -3416,7 +3425,7 @@
   // film counts only, the cover is a film frame/poster from the same
   // library, and following is never shown. Search and sorting run over
   // the loaded list and say so, like the P4/P5 directories.
-  const filmDirState = { studios: { q: '', sort: 'films', letter: '', view: 'cards' }, performers: { q: '', sort: 'films', filter: 'all' }, genres: { q: '', sort: 'films' } };
+  const filmDirState = { studios: { q: '', sort: 'films', letter: '', view: 'cards' }, performers: { q: '', sort: 'films', filter: 'all' }, genres: { q: '', sort: 'films', filter: 'all', hideTiny: false } };
   const filmCoverUrl = (entry) => (entry && entry.cover
     ? filmFileUrl(entry.cover.id, entry.cover.thumb ? 'thumb' : 'poster') : null);
   function filmCoverNode(vm) {
@@ -3494,6 +3503,322 @@
       `${num(card.films)} ${card.films === 1 ? 'film' : 'films'} in your library`,
       card.linked ? ' · TPDB site' : ''));
   }
+  // --- Adflix genres (3.2.9) ---------------------------------------------
+  // Local mosaic artwork (no documented TPDB/StashDB tag artwork):
+  // 2x2 of the genre's own covers, deduped across the visible grid
+  // by FLIX.genreListView/genreMosaicGrid; single cover when only one
+  // pictured film, gradient + initial when none. Pin = favourite,
+  // persisted server-side and pinned first.
+  async function saveGenrePrefs(name, patch) {
+    try {
+      const d = await api('/api/hub/adflix/genre/prefs', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ name, ...patch }),
+      });
+      state.filmGenres = state.filmGenres || {};
+      state.filmGenres[name] = d.genre;
+      return d.genre;
+    } catch (e) { toast(`Could not save: ${e.message}`); throw e; }
+  }
+  function genreMosaicNode(card, { hero = false } = {}) {
+    const mosaic = (card.mosaic || []).filter((it) => filmImage(it));
+    if (!mosaic.length) {
+      const { initial, hue } = FLIX.genreInitial(card.name);
+      return h('span', {
+        class: `adflix-genre-mosaic adflix-genre-fallback${hero ? ' hero' : ''}`,
+        style: `background: linear-gradient(135deg, hsl(${hue} 55% 32%), hsl(${(hue + 70) % 360} 60% 16%))`,
+        'aria-hidden': 'true',
+      }, h('span', { class: 'adflix-genre-initial' }, initial));
+    }
+    return h('span', {
+      class: `adflix-genre-mosaic count-${mosaic.length}${hero ? ' hero' : ''}`,
+      'aria-hidden': 'true',
+    }, mosaic.map((it) => h('img', {
+      src: filmImage(it), alt: '', loading: 'lazy',
+      'data-media-bg': '1', onerror: dropBrokenImg,
+    })));
+  }
+  function genreTileNode(card, { onPin = null } = {}) {
+    return h('span', { class: 'adflix-genre-tile-wrap' },
+      h('a', {
+        class: 'adflix-genre-tile', href: FLIX.genreHref(card.name), title: card.name,
+        'aria-label': `${card.name} - ${num(card.films)} films in your library`,
+      },
+      genreMosaicNode(card),
+      h('span', { class: 'chip adult aud' }, '18+'),
+      card.mapped ? h('span', { class: 'chip adflix-tpdb adflix-genre-mapped', title: 'Mapped to a TPDB tag (confirmed by you)' }, 'TPDB') : null,
+      h('span', { class: 'adflix-genre-overlay' },
+        h('span', { class: 'adflix-genre-name' }, card.name),
+        h('span', { class: 'adflix-genre-count' },
+          `${num(card.films)} ${card.films === 1 ? 'film' : 'films'} in your library`))),
+      h('button', {
+        class: `adflix-genre-pin${card.favourite ? ' on' : ''}`, type: 'button',
+        title: card.favourite ? 'Unpin favourite genre' : 'Pin as favourite genre',
+        'aria-label': `${card.favourite ? 'Unpin' : 'Pin'} genre ${card.name}`,
+        'aria-pressed': String(!!card.favourite),
+        onclick: async () => {
+          await saveGenrePrefs(card.name, { favourite: !card.favourite }).catch(() => null);
+          if (onPin) onPin(); else render(false);
+        },
+      }, card.favourite ? '♥' : '♡'));
+  }
+  // One genre: hero mosaic, mapped-tag metadata (description/aliases
+  // when the confirmed TPDB tag carried them), honest library stats,
+  // related genres, cover-artwork controls (manual 1-4 picks, reset
+  // auto, shuffle reseed), the manual TPDB tag picker, and the films
+  // with search/sort/seen filter + Play all/Shuffle over the shown
+  // list. Mapping never renames or merges library genres.
+  function viewAdflixGenre(name, params) {
+    if (!state.films && !state.filmsError) loadFilms(false);
+    const head = adflixHead('genres');
+    const waiting = filmListState(() => { state.filmsError = null; loadFilms(true); render(false); });
+    if (waiting) return [...head, waiting];
+    const entries = FLIX.genresFromFilms(state.films);
+    const entry = entries.find((e) => e.name === name);
+    if (!entry) {
+      return [...head,
+        h('p', { class: 'empty' }, 'That genre is not named in the Adflix library any more.'),
+        h('p', null, h('a', { class: 'btn small ghost', href: '#/adflix/genres' }, 'All genres'))];
+    }
+    const card = FLIX.genreCard(entry, state.films, state.filmState || {}, state.filmGenres || {});
+    card.mosaic = FLIX.genreMosaic(state.films, name, {
+      state: state.filmState || {},
+      meta: FLIX.genreMetaOf(name, state.filmGenres || {}),
+    });
+    const stats = FLIX.genreStats(state.films, state.filmState || {}, name);
+    const own = FLIX.filterFilms(state.films, { genre: name });
+    const q = params.get('q') || '';
+    const sort = params.get('sort') || '';
+    const seenFilter = params.get('seen') || 'all';
+    const pageHref = (changes) => {
+      const n = new URLSearchParams();
+      const merged = { q, sort, seen: seenFilter === 'all' ? '' : seenFilter, ...changes };
+      for (const [k, v] of Object.entries(merged)) if (v) n.set(k, v);
+      return `${FLIX.genreHref(name)}${n.toString() ? `?${n}` : ''}`;
+    };
+    let shownFilms = FLIX.filterFilms(own, { q, sort });
+    if (seenFilter === 'seen') shownFilms = shownFilms.filter((it) => (filmStateOf(it.id) || {}).seen);
+    if (seenFilter === 'unseen') shownFilms = shownFilms.filter((it) => !(filmStateOf(it.id) || {}).seen);
+    if (seenFilter === 'favourites') shownFilms = shownFilms.filter((it) => (filmStateOf(it.id) || {}).favourite);
+    const tileQuery = new URLSearchParams({ genre: name });
+    if (q) tileQuery.set('q', q);
+    if (sort) tileQuery.set('sort', sort);
+    const grid = h('div', { class: 'media-grid film-grid' });
+    let shownCount = 0;
+    const more = h('button', { class: 'btn ghost', type: 'button', onclick: () => showMore() }, 'Show more');
+    function showMore() {
+      grid.append(...shownFilms.slice(shownCount, shownCount + FILM_PAGE)
+        .map((it) => filmTile(it, tileQuery)));
+      shownCount = Math.min(shownFilms.length, shownCount + FILM_PAGE);
+      more.hidden = shownCount >= shownFilms.length;
+    }
+    if (shownFilms.length) showMore();
+    const search = h('input', {
+      class: 'field small', type: 'search', value: q,
+      placeholder: 'Search these films', 'aria-label': 'Search these films',
+    });
+    const sortSel = h('select', {
+      class: 'field small', 'aria-label': 'Sort films',
+      onchange: (e) => { location.hash = pageHref({ sort: e.target.value }); },
+    },
+    [['', 'Newest'], ['year', 'Release'], ['title', 'A-Z'],
+      ['runtime', 'Longest'], ['rating', 'Highest rating']]
+      .map(([v, label]) => h('option', { value: v, selected: v === sort }, label)));
+    const seenSel = h('select', {
+      class: 'field small', 'aria-label': 'Filter films',
+      onchange: (e) => { location.hash = pageHref({ seen: e.target.value === 'all' ? '' : e.target.value }); },
+    },
+    [['all', 'All films'], ['unseen', 'Unseen'], ['seen', 'Seen'], ['favourites', 'Favourites']]
+      .map(([v, label]) => h('option', { value: v, selected: v === seenFilter }, label)));
+    const runtimeText = stats.runtimeMin
+      ? `${Math.floor(stats.runtimeMin / 60)} h ${stats.runtimeMin % 60} min total`
+        + (stats.runtimeKnown < stats.films ? ` (${num(stats.runtimeKnown)} of ${num(stats.films)} films report a runtime)` : '')
+      : null;
+    const stat = (value, label) => h('span', { class: 'adflix-genre-stat' },
+      h('strong', null, String(value)), h('span', { class: 'muted small' }, label));
+    const related = FLIX.relatedGenres(state.films, name);
+    const grouping = FLIX.genreGroupingSuggestions(entries, state.filmGenres || {}, name);
+    // --- cover artwork controls ---
+    const coverPick = new Set(card.coverIds);
+    const coverGrid = h('div', { class: 'adflix-genre-cover-grid' });
+    const coverNote = h('p', { class: 'muted small', role: 'status' });
+    const paintCoverNote = () => {
+      coverNote.textContent = coverPick.size
+        ? `${coverPick.size} of 4 cover films picked. Save to use exactly these.`
+        : 'No manual picks: the mosaic is automatic (favourite/rated/recent covers first). Pick 1-4 films to choose your own.';
+    };
+    const pictured = own.filter((it) => filmImage(it)).slice(0, 60);
+    const paintCoverGrid = () => {
+      coverGrid.replaceChildren(...pictured.map((it) => h('button', {
+        class: `adflix-genre-cover-pick${coverPick.has(it.id) ? ' on' : ''}`,
+        type: 'button', title: it.title, 'aria-pressed': String(coverPick.has(it.id)),
+        onclick: () => {
+          if (coverPick.has(it.id)) coverPick.delete(it.id);
+          else if (coverPick.size < 4) coverPick.add(it.id);
+          else { toast('At most 4 cover films'); return; }
+          paintCoverGrid(); paintCoverNote();
+        },
+      },
+      h('img', { src: filmImage(it), alt: '', loading: 'lazy', 'data-media-bg': '1', onerror: dropBrokenImg }),
+      h('span', { class: 'adflix-genre-cover-title' }, it.title))));
+      paintCoverNote();
+    };
+    paintCoverGrid();
+    // --- TPDB tag mapping picker (manual confirm only) ---
+    const tagQuery = h('input', {
+      class: 'field small', type: 'search', value: name,
+      'aria-label': 'Search TPDB tags', placeholder: 'Search TPDB tags',
+    });
+    const tagResults = h('div', { class: 'adflix-genre-tag-results' });
+    const searchTags = async () => {
+      const query = tagQuery.value.trim();
+      if (!query) return;
+      tagResults.replaceChildren(h('p', { class: 'muted small' }, 'Searching TPDB tags ...'));
+      try {
+        const d = await api(`/api/hub/adflix/meta/search?kind=genre&q=${encodeURIComponent(query)}&target=${encodeURIComponent(name)}`);
+        const candidates = d.candidates || [];
+        if (!candidates.length) {
+          tagResults.replaceChildren(h('p', { class: 'empty' },
+            'No TPDB tags matched. The genre keeps its local name and mosaic either way.'));
+          return;
+        }
+        tagResults.replaceChildren(...candidates.map((c) => h('div', { class: 'adflix-meta-card adflix-genre-tag-card' },
+          h('div', { class: 'adflix-meta-body' },
+            h('p', { class: 'adflix-meta-title' }, c.name,
+              c.suggestion ? h('span', { class: 'chip adflix-exact-suggestion' },
+                c.suggestion === 'exact' ? 'Exact name match' : 'Alias match') : null),
+            c.aliases && c.aliases.length
+              ? h('p', { class: 'muted small' }, `Also: ${c.aliases.join(', ')}`) : null,
+            c.category ? h('p', { class: 'muted small' }, c.category) : null,
+            c.description ? h('p', { class: 'muted small adflix-meta-plot' }, c.description) : null,
+            h('button', {
+              class: 'btn small', type: 'button',
+              onclick: async () => {
+                try {
+                  await api('/api/hub/adflix/meta/confirm', {
+                    method: 'POST', headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ targetType: 'genre', target: name, candidate: c }),
+                  });
+                  state.films = null; loadFilms(true); render(false);
+                } catch (e) { toast(`Could not map: ${e.message}`); }
+              },
+            }, 'Map to this tag')))));
+      } catch (e) {
+        tagResults.replaceChildren(h('p', { class: 'err' }, `TPDB tag search failed: ${e.message}`));
+      }
+    };
+    const mapping = card.mapping;
+    return [
+      ...head,
+      h('div', { class: 'adflix-genre-hero' },
+        genreMosaicNode(card, { hero: true }),
+        h('span', { class: 'chip adult aud' }, '18+'),
+        h('div', { class: 'adflix-genre-hero-bar' },
+          h('h2', { class: 'adflix-genre-title' }, name),
+          h('span', { class: 'adflix-genre-hero-count' },
+            `${num(stats.films)} ${stats.films === 1 ? 'film' : 'films'} in your library`))),
+      h('div', { class: 'toolbar' },
+        h('button', {
+          class: `btn small${card.favourite ? '' : ' ghost'}`, type: 'button',
+          'aria-pressed': String(card.favourite),
+          onclick: async () => {
+            await saveGenrePrefs(name, { favourite: !card.favourite }).catch(() => null);
+            render(false);
+          },
+        }, card.favourite ? '♥ Pinned favourite' : '♡ Pin as favourite'),
+        filmPlayButtons(shownFilms)),
+      mapping ? h('div', { class: 'adflix-meta-current' },
+        h('p', null, h('strong', null, `TPDB tag: ${mapping.name}`),
+          mapping.category ? ` · ${mapping.category}` : ''),
+        mapping.aliases && mapping.aliases.length
+          ? h('p', { class: 'muted small' }, `Also known as: ${mapping.aliases.join(', ')}. Aliases help search; your library genre name is unchanged.`) : null,
+        mapping.description ? h('p', null, mapping.description) : null,
+        h('p', { class: 'muted small' },
+          'Confirmed by you. TPDB tags carry no artwork, so the mosaic above is made from your own covers.'),
+        h('button', {
+          class: 'btn small ghost', type: 'button',
+          onclick: async () => {
+            try {
+              await api('/api/hub/adflix/meta/unlink', {
+                method: 'POST', headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ targetType: 'genre', target: name }),
+              });
+              state.films = null; loadFilms(true); render(false);
+            } catch (e) { toast(`Could not unlink: ${e.message}`); }
+          },
+        }, 'Unlink TPDB tag')) : null,
+      h('div', { class: 'adflix-genre-stats' },
+        stat(num(stats.films), 'films in your library'),
+        stat(num(stats.studios), 'studios'),
+        stat(num(stats.performers), 'performers named'),
+        runtimeText ? stat(runtimeText, 'runtime') : null,
+        stat(`${stats.favouritePct}%`, `favourites (${num(stats.favourites)})`),
+        stat(`${stats.seenPct}%`, `seen (${num(stats.seen)})`)),
+      grouping.length ? h('p', { class: 'muted small' },
+        'Grouping suggestion only (nothing is merged automatically): ',
+        grouping.map((g) => h('a', { class: 'chip', href: FLIX.genreHref(g.name) },
+          `${g.name} (${num(g.films)})${g.reason === 'same-tag' ? ' · same TPDB tag' : ' · alias'}`))) : null,
+      related.length ? h('div', { class: 'adflix-chips' },
+        h('span', { class: 'muted small' }, 'Related genres (often on the same films):'),
+        related.map((rel) => h('a', {
+          class: 'chip', href: FLIX.genreHref(rel.name),
+          title: `${num(rel.films)} films carry both genres`,
+        }, `${rel.name} (${num(rel.films)})`))) : null,
+      entry.related.length ? h('div', { class: 'adflix-chips' },
+        h('span', { class: 'muted small' }, 'Studios:'),
+        entry.related.slice(0, 24).map((rel) => h('a', {
+          class: 'chip', href: FLIX.studioHref(rel.name),
+        }, `${rel.name} (${num(rel.films)})`))) : null,
+      h('h3', { class: 'film-row-h' }, 'Cover artwork'),
+      coverNote,
+      pictured.length ? coverGrid
+        : h('p', { class: 'empty' }, 'No pictured films in this genre yet, so the tile uses its gradient initial.'),
+      h('div', { class: 'toolbar' },
+        h('button', {
+          class: 'btn small', type: 'button',
+          onclick: async () => {
+            if (!coverPick.size) { toast('Pick 1-4 cover films first'); return; }
+            await saveGenrePrefs(name, { coverIds: [...coverPick] }).catch(() => null);
+            render(false);
+          },
+        }, 'Save cover picks'),
+        h('button', {
+          class: 'btn small ghost', type: 'button',
+          onclick: async () => {
+            await saveGenrePrefs(name, { coverIds: [] }).catch(() => null);
+            render(false);
+          },
+        }, 'Reset to auto'),
+        h('button', {
+          class: 'btn small ghost', type: 'button',
+          onclick: async () => {
+            await saveGenrePrefs(name, { coverSeed: (card.coverSeed || 0) + 1 }).catch(() => null);
+            render(false);
+          },
+        }, 'Shuffle artwork')),
+      h('h3', { class: 'film-row-h' }, mapping ? 'Change TPDB tag mapping' : 'Map to a TPDB tag'),
+      h('p', { class: 'muted small' },
+        state.tpdbConfigured
+          ? 'Search TPDB tags and confirm a match yourself. An exact or alias name match is only a suggestion; nothing is linked, renamed or merged automatically, and tags bring no artwork.'
+          : 'TPDB is not configured (TPDB_API_KEY), so tag mapping is unavailable. The local mosaic and pin work without it.'),
+      state.tpdbConfigured ? h('form', {
+        class: 'adflix-meta-search',
+        onsubmit: (e) => { e.preventDefault(); searchTags(); },
+      }, tagQuery, h('button', { class: 'btn small', type: 'submit' }, 'Search tags')) : null,
+      tagResults,
+      h('h3', { class: 'film-row-h' }, 'Films'),
+      h('div', { class: 'toolbar' },
+        h('form', {
+          class: 'adsf-search',
+          onsubmit: (e) => { e.preventDefault(); location.hash = pageHref({ q: search.value.trim() }); },
+        }, search),
+        sortSel, seenSel,
+        q ? h('a', { class: 'chip', href: pageHref({ q: '' }) }, `Search: ${q} x`) : null),
+      shownFilms.length
+        ? [h('p', { class: 'muted small' }, `${num(shownFilms.length)} of ${num(stats.films)} films in your library`), grid, h('p', null, more)]
+        : h('p', { class: 'empty' }, 'No films match this filter.'),
+    ];
+  }
   function viewAdflixDirectory(kind) {
     if (!state.films && !state.filmsError) loadFilms(false);
     const studios = kind === 'studios';
@@ -3505,23 +3830,42 @@
         : genres ? FLIX.genresFromFilms(state.films) : FLIX.performersFromFilms(state.films)) : null;
     const input = h('input', {
       class: 'field', type: 'search', value: ctl.q,
-      placeholder: studios ? 'Search studios or performers' : genres ? 'Search genres or studios' : 'Search performers or studios',
+      placeholder: studios ? 'Search studios or performers' : genres ? 'Search genres, aliases or studios' : 'Search performers or studios',
       'aria-label': `Search ${title.toLowerCase()}`, autocomplete: 'off', autocapitalize: 'off', spellcheck: 'false',
     });
     const performers = kind === 'performers';
-    const sortSel = h('select', { class: 'field', 'aria-label': `Sort ${title.toLowerCase()}` },
-      h('option', { value: 'films' }, performers ? 'Most films in your library' : 'Most films in Adflix'),
-      h('option', { value: 'name' }, 'Name A-Z'),
-      performers || studios ? h('option', { value: 'rating' }, 'Highest rating') : null,
-      h('option', { value: performers ? 'recent' : 'newest' }, performers ? 'Recently added' : 'Newest film first'));
+    const sortSel = genres
+      ? h('select', { class: 'field', 'aria-label': 'Sort genres' },
+        h('option', { value: 'films' }, 'Most films in your library'),
+        h('option', { value: 'name' }, 'Name A-Z'),
+        h('option', { value: 'recent' }, 'Recently watched'),
+        h('option', { value: 'favourites' }, 'Favourites first'))
+      : h('select', { class: 'field', 'aria-label': `Sort ${title.toLowerCase()}` },
+        h('option', { value: 'films' }, performers ? 'Most films in your library' : 'Most films in Adflix'),
+        h('option', { value: 'name' }, 'Name A-Z'),
+        performers || studios ? h('option', { value: 'rating' }, 'Highest rating') : null,
+        h('option', { value: performers ? 'recent' : 'newest' }, performers ? 'Recently added' : 'Newest film first'));
     sortSel.value = ctl.sort;
-    const filterSel = performers ? h('select', { class: 'field', 'aria-label': 'Filter performers' },
+    const filterSel = genres ? h('select', { class: 'field', 'aria-label': 'Filter genres' },
+      h('option', { value: 'all' }, 'All genres'),
+      h('option', { value: 'favourites' }, 'Favourites (pinned)'),
+      h('option', { value: 'mapped' }, 'Mapped to TPDB tag'),
+      h('option', { value: 'unmapped' }, 'Not mapped'))
+      : performers ? h('select', { class: 'field', 'aria-label': 'Filter performers' },
       h('option', { value: 'all' }, 'All performers'),
       h('option', { value: 'favourites' }, 'Favourites'),
       h('option', { value: 'following' }, 'Following'),
       h('option', { value: 'linked' }, 'Linked to TPDB'),
       h('option', { value: 'picture' }, 'With picture')) : null;
     if (filterSel) filterSel.value = ctl.filter || 'all';
+    const hideTinyBox = genres ? h('input', {
+      type: 'checkbox', checked: !!ctl.hideTiny,
+      'aria-label': 'Hide genres with fewer than 3 films',
+      onchange: (e) => { ctl.hideTiny = e.target.checked; paint(); },
+    }) : null;
+    const hideTinyLabel = genres
+      ? h('label', { class: 'chk adflix-genre-hide-tiny' }, hideTinyBox, ' Hide tiny genres (<3 films)')
+      : null;
     const note = h('p', { class: 'muted small', role: 'status' });
     const listEl = h('div', null);
     function paint() {
@@ -3530,13 +3874,14 @@
       const view = performers
         ? FLIX.performerListView(entries, state.filmPerformers, ctl)
         : studios ? FLIX.studioListView(entries, state.filmStudios, ctl)
-          : FLIX.directoryView(entries, ctl);
+          : FLIX.genreListView(entries, state.films, state.filmState || {},
+            state.filmGenres || {}, ctl);
       if (studios) paintStudioControls(view);
       note.textContent = `${num(view.total)} ${title.toLowerCase()} in the loaded film list. `
         + 'Search and sorting run over this loaded list in your browser; '
         + (studios
           ? 'a studio is the folder its films sit under; link it to its TPDB site for the logo, rating and full filmography. '
-          : genres ? 'a genre is a name in a film\'s genre list. '
+          : genres ? 'a genre is a name in a film\'s genre list; tiles are mosaics of your own covers (TPDB tags have no artwork), pinned favourites come first. '
             : 'a performer is a name in a film\'s cast list, where the library reported one. ')
         + 'Film counts are this library only.';
       if (view.emptyKind === 'empty') {
@@ -3554,18 +3899,12 @@
         listEl.replaceChildren(h('div', {
           class: performers ? 'adflix-performer-grid'
             : studios ? (ctl.view === 'list' ? 'adflix-studio-list' : 'adflix-studio-grid')
-              : 'adflix-dir-grid',
+              : 'adflix-genre-grid',
         },
         view.shown.map((entry) => {
           if (performers) return performerCardNode(entry);
           if (studios) return studioCardNode(entry, ctl.view === 'list');
-            if (genres) {
-              const cover = filmCoverUrl(entry);
-              return h('a', { class: 'tile film-tile adflix-home-tile', href: FLIX.genreHref(entry.name), title: entry.name },
-                cover ? h('img', { src: cover, alt: '', loading: 'lazy', onerror: dropBrokenImg }) : null,
-                h('span', { class: 'cap' }, h('span', { class: 'film-cap-title' }, entry.name),
-                  h('span', { class: 'film-cap-sub' }, `${num(entry.films)} films`)));
-            }
+            if (genres) return genreTileNode(entry, { onPin: paint });
             // Studios keep the film-frame cover; a performer shows
             // their own picture (override > .nfo thumb > .actors) or
             // the initial disc -- never a film frame standing in.
@@ -3605,7 +3944,7 @@
     paint();
     return [
       ...adflixHead(kind),
-      h('div', { class: 'creator-toolbar' }, input, sortSel, filterSel),
+      h('div', { class: 'creator-toolbar' }, input, sortSel, filterSel, hideTinyLabel),
       studioControls,
       note,
       listEl,

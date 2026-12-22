@@ -48,6 +48,10 @@
       .filter((it) => !genre || namesOf(it.genres).includes(genre))
       .filter((it) => !needle || filmText(it).includes(needle));
     if (sort === 'title') return list.slice().sort((a, b) => String(a.title || '').localeCompare(String(b.title || '')));
+    if (sort === 'runtime') return list.slice().sort((a, b) => (b.runtime || 0) - (a.runtime || 0)
+      || String(a.title || '').localeCompare(String(b.title || '')));
+    if (sort === 'rating') return list.slice().sort((a, b) => (b.rating || 0) - (a.rating || 0)
+      || String(a.title || '').localeCompare(String(b.title || '')));
     if (sort === 'year') {
       return list.slice().sort((a, b) => String(b.date || b.year || '').localeCompare(String(a.date || a.year || ''))
         || String(a.title || '').localeCompare(String(b.title || '')));
@@ -278,7 +282,7 @@
     if (Number.isFinite(cand.year)) bits.push(String(cand.year));
     if (cleanName(cand.studio)) bits.push(cand.studio);
     if (cleanName(cand.nationality)) bits.push(cand.nationality);
-    if (cand.kind) bits.push(cand.kind === 'performer' ? 'Performer' : cand.kind === 'movie' ? 'Movie' : cand.kind === 'studio' ? 'Site' : 'Scene');
+    if (cand.kind) bits.push(cand.kind === 'performer' ? 'Performer' : cand.kind === 'movie' ? 'Movie' : cand.kind === 'studio' ? 'Site' : cand.kind === 'genre' ? 'Tag' : 'Scene');
     if (cleanName(cand.shortName)) bits.push(cand.shortName);
     if (cleanName(cand.parent)) bits.push(cand.parent);
     if (cleanName(cand.network)) bits.push(cand.network);
@@ -386,7 +390,7 @@
   }
   // Search results grouped like the other sections: films, studios,
   // performers, genres. Empty query groups nothing.
-  function searchAll(films, q) {
+  function searchAll(films, q, genreMeta = {}) {
     const needle = foldText(q);
     if (!needle) return { films: [], studios: [], performers: [], genres: [] };
     const match = (entries) => entries.filter((e) => foldText(e.name).includes(needle));
@@ -394,7 +398,10 @@
       films: filterFilms(films, { q }),
       studios: match(studiosFromFilms(films)),
       performers: match(performersFromFilms(films)),
-      genres: match(genresFromFilms(films)),
+      // A mapped genre is also found by its confirmed TPDB aliases
+      // (3.2.9); the library name itself never changes.
+      genres: genresFromFilms(films).filter((e) => foldText(e.name).includes(needle)
+        || genreAliases(e.name, genreMeta).some((a) => foldText(a).includes(needle))),
     };
   }
   // Play queue: an ordered id list plus the current index. Pure ops so
@@ -755,6 +762,231 @@
       .some((n) => foldText(n) === wanted);
   };
 
+
+  // --- 3.2.9 genres: local mosaic artwork + TPDB tag mapping ----------
+  // No documented TPDB/StashDB tag artwork exists, so a genre tile is
+  // a 2x2 mosaic of the genre's OWN film covers. The server payload's
+  // `genres` map carries the local state per library genre name:
+  // { favourite (pin), coverIds (manual picks, [] = auto), coverSeed
+  // (shuffle-artwork reseed), mapping (confirmed TPDB tag or null) }.
+  // Mapping is suggestion + manual confirm only; it never renames or
+  // merges library genres, and aliases only aid search/suggestions.
+  const genreMetaOf = (name, genreMeta) =>
+    (genreMeta && typeof genreMeta === 'object' && genreMeta[name]) || null;
+  const genreAliases = (name, genreMeta) => {
+    const meta = genreMetaOf(name, genreMeta);
+    return meta && meta.mapping ? namesOf(meta.mapping.aliases) : [];
+  };
+  const hashText = (str) => {
+    let h = 2166136261;
+    for (const c of String(str)) { h ^= c.codePointAt(0); h = Math.imul(h, 16777619); }
+    return h >>> 0;
+  };
+  const filmHasPicture = (it) => !!(it && (it.thumb || it.poster || it.overrideImage));
+  // Representative ranking for one genre's covers: favourite and
+  // own/TPDB-rated films first, then seen/recently watched, a poster
+  // over a frame, newer library entries over older -- plus a seeded
+  // jitter (genre-name hash + coverSeed) so neighbouring genres do
+  // not all lead with the same few posters and Shuffle artwork
+  // visibly reseeds. Fully deterministic for a given seed.
+  function genreCoverRank(films, genreName, state = {}, seed = 0) {
+    const own = filterFilms(films, { genre: genreName }).filter(filmHasPicture);
+    const newest = Math.max(0, ...own.map((it) => it.mtime || 0));
+    const score = (it) => {
+      const row = stateOf(state, it.id) || {};
+      let n = 0;
+      if (row.favourite) n += 100;
+      if (row.userRating) n += row.userRating * 12;
+      if (it.rating) n += Math.min(5, it.rating) * 6;
+      if (row.seen) n += 15;
+      if (row.watchedAt) n += 10;
+      if (it.poster || it.overrideImage) n += 20; else if (it.thumb) n += 10;
+      if (newest && it.mtime) n += Math.round((it.mtime / newest) * 10);
+      n += (hashText(`${seed}:${genreName}:${it.id}`) % 1000) / 40; // 0..25 jitter
+      return n;
+    };
+    return own.map((it, i) => [score(it), i, it])
+      .sort((a, b) => b[0] - a[0] || a[1] - b[1]).map((p) => p[2]);
+  }
+  // The mosaic for one genre: manual cover picks exactly as chosen
+  // (1-4, distinct, still in the genre with a picture), else the top
+  // auto covers. `used` (film ids already shown in earlier tiles of
+  // the visible grid) is avoided greedily; a cover is only repeated
+  // when the genre has no unused pictured film left, so a tile is
+  // never emptier than the library allows. Returns film objects.
+  function genreMosaic(films, genreName, { state = {}, meta = null, used = null } = {}) {
+    const own = filterFilms(films, { genre: genreName });
+    const byId = new Map(own.map((it) => [it.id, it]));
+    const manual = meta && Array.isArray(meta.coverIds) ? meta.coverIds : [];
+    if (manual.length) {
+      const picked = [...new Set(manual)].map((id) => byId.get(id))
+        .filter(filmHasPicture).slice(0, 4);
+      if (picked.length) return picked;
+    }
+    const ranked = genreCoverRank(films, genreName, state, (meta && meta.coverSeed) || 0);
+    const taken = used instanceof Set ? used : new Set();
+    const fresh = ranked.filter((it) => !taken.has(it.id));
+    const chosen = fresh.slice(0, 4);
+    if (chosen.length < Math.min(4, ranked.length)) {
+      for (const it of ranked) {
+        if (chosen.length >= 4) break;
+        if (!chosen.includes(it)) chosen.push(it);
+      }
+    }
+    return chosen;
+  }
+  // Mosaics for a whole visible grid, in display order: each tile's
+  // covers join `used`, so the same poster is not repeated across
+  // neighbouring tiles while any alternative exists. Manual picks
+  // are honoured as chosen (and then block auto reuse elsewhere).
+  function genreMosaicGrid(cards, films, state = {}, genreMeta = {}) {
+    const used = new Set();
+    return (Array.isArray(cards) ? cards : []).map((card) => {
+      const mosaic = genreMosaic(films, card.name, {
+        state, meta: genreMetaOf(card.name, genreMeta), used,
+      });
+      for (const it of mosaic) used.add(it.id);
+      return { ...card, mosaic };
+    });
+  }
+  // Gradient + initial fallback identity for a genre with no pictured
+  // film: a stable hue from the name hash, never a borrowed poster.
+  const genreInitial = (name) => ({
+    initial: (String(name || '?').trim()[0] || '?').toUpperCase(),
+    hue: hashText(name) % 360,
+  });
+  // One genre entry + local meta + viewing state -> a list card.
+  function genreCard(entry, films, state = {}, genreMeta = {}) {
+    const meta = genreMetaOf(entry && entry.name, genreMeta) || {};
+    const own = filterFilms(films, { genre: entry && entry.name });
+    const watched = own.map((it) => (stateOf(state, it.id) || {}).watchedAt || 0);
+    return {
+      ...entry,
+      favourite: !!meta.favourite,
+      mapped: !!meta.mapping,
+      mapping: meta.mapping || null,
+      aliases: genreAliases(entry && entry.name, genreMeta),
+      coverIds: Array.isArray(meta.coverIds) ? meta.coverIds.slice(0, 4) : [],
+      coverSeed: meta.coverSeed || 0,
+      lastWatchedAt: watched.length && Math.max(...watched) ? Math.max(...watched) : null,
+    };
+  }
+  const GENRE_SORTS = ['films', 'name', 'recent', 'favourites'];
+  const GENRE_FILTERS = ['all', 'favourites', 'mapped', 'unmapped'];
+  // Genres list: search (name, confirmed aliases, related studios),
+  // sort most films / A-Z / recently watched / favourites, filter
+  // all/favourites/mapped/unmapped, hide tiny (<3 films) toggle.
+  // Pinned (favourite) genres always come first within the sort.
+  // Counts stay library-only; mosaic dedupe runs over the shown grid.
+  function genreListView(entries, films, state = {}, genreMeta = {},
+    { q = '', sort = 'films', filter = 'all', hideTiny = false } = {}) {
+    const cards = (Array.isArray(entries) ? entries : [])
+      .map((e) => genreCard(e, films, state, genreMeta));
+    const needle = foldText(q);
+    const mode = GENRE_SORTS.includes(sort) ? sort : 'films';
+    const keep = GENRE_FILTERS.includes(filter) ? filter : 'all';
+    const shown = cards.filter((c) => {
+      if (hideTiny && c.films < 3) return false;
+      if (keep === 'favourites' && !c.favourite) return false;
+      if (keep === 'mapped' && !c.mapped) return false;
+      if (keep === 'unmapped' && c.mapped) return false;
+      if (!needle) return true;
+      return foldText(c.name).includes(needle)
+        || c.aliases.some((a) => foldText(a).includes(needle))
+        || foldText(c.mapping && c.mapping.name).includes(needle)
+        || (c.related || []).some((r) => foldText(r.name).includes(needle));
+    });
+    const indexed = shown.map((card, i) => [card, i]);
+    const byMode = (a, b) => {
+      if (mode === 'name') return foldText(a[0].name).localeCompare(foldText(b[0].name));
+      if (mode === 'recent') return (b[0].lastWatchedAt ?? -1) - (a[0].lastWatchedAt ?? -1)
+        || b[0].films - a[0].films;
+      if (mode === 'favourites') return b[0].films - a[0].films;
+      return b[0].films - a[0].films;
+    };
+    indexed.sort((a, b) => (b[0].favourite - a[0].favourite) || byMode(a, b) || a[1] - b[1]);
+    const ordered = indexed.map(([card]) => card);
+    return {
+      shown: genreMosaicGrid(ordered, films, state, genreMeta),
+      total: cards.length,
+      mapped: cards.filter((c) => c.mapped).length,
+      emptyKind: !cards.length ? 'empty' : !ordered.length ? 'no-match' : null,
+      sort: mode,
+      filter: keep,
+      hideTiny: !!hideTiny,
+    };
+  }
+  // Genre page stats, honest library-only numbers: films, distinct
+  // studios/performers named, total runtime over films reporting one,
+  // favourite/seen shares of the genre's films.
+  function genreStats(films, state = {}, genreName) {
+    const own = filterFilms(films, { genre: genreName });
+    const studios = new Set(own.map((it) => cleanName(it.studio)).filter(Boolean));
+    const performers = new Set(own.flatMap((it) => namesOf(it.actors)));
+    const withRuntime = own.filter((it) => Number.isFinite(it.runtime) && it.runtime > 0);
+    const favourites = own.filter((it) => (stateOf(state, it.id) || {}).favourite).length;
+    const seen = own.filter((it) => (stateOf(state, it.id) || {}).seen).length;
+    const pct = (n) => (own.length ? Math.round((n / own.length) * 100) : 0);
+    return {
+      films: own.length,
+      studios: studios.size,
+      performers: performers.size,
+      runtimeMin: withRuntime.reduce((sum, it) => sum + it.runtime, 0),
+      runtimeKnown: withRuntime.length,
+      favourites, favouritePct: pct(favourites),
+      seen, seenPct: pct(seen),
+    };
+  }
+  // Related genres by co-occurrence on the same films, most shared
+  // first. Navigation only -- no grouping or merging is implied.
+  function relatedGenres(films, genreName, limit = 12) {
+    const own = filterFilms(films, { genre: genreName });
+    const counts = new Map();
+    for (const it of own) {
+      for (const g of new Set(namesOf(it.genres))) {
+        if (g !== genreName) counts.set(g, (counts.get(g) || 0) + 1);
+      }
+    }
+    return [...counts.entries()].map(([name, filmsShared]) => ({
+      name, films: filmsShared,
+      sharePct: own.length ? Math.round((filmsShared / own.length) * 100) : 0,
+    })).sort((a, b) => b.films - a.films || a.name.localeCompare(b.name)).slice(0, limit);
+  }
+  // Normalised name for suggestion matching (mirrors adflix-genres.js):
+  // accent-folded, punctuation/space removed.
+  const normGenreName = (v) => foldText(v).replace(/[^a-z0-9]+/g, '');
+  // 'exact' | 'alias' | null: how a TPDB tag candidate relates to the
+  // library genre. A badge for the picker, never an automatic link.
+  function genreMappingSuggestion(candidate, genreName) {
+    const wanted = normGenreName(genreName);
+    if (!wanted || !candidate) return null;
+    if (normGenreName(candidate.name || candidate.title) === wanted) return 'exact';
+    return namesOf(candidate.aliases).some((a) => normGenreName(a) === wanted)
+      ? 'alias' : null;
+  }
+  // Grouping SUGGESTIONS only: other library genres that share this
+  // genre's confirmed TPDB tag, or whose name is one of its confirmed
+  // aliases (or vice versa). Shown as a hint; nothing is merged,
+  // renamed or hidden automatically.
+  function genreGroupingSuggestions(entries, genreMeta = {}, genreName) {
+    const meta = genreMetaOf(genreName, genreMeta) || {};
+    const myTag = meta.mapping && meta.mapping.providerId;
+    const myAliases = new Set(genreAliases(genreName, genreMeta).map(normGenreName));
+    const out = [];
+    for (const entry of Array.isArray(entries) ? entries : []) {
+      if (!entry || entry.name === genreName) continue;
+      const other = genreMetaOf(entry.name, genreMeta) || {};
+      const otherTag = other.mapping && other.mapping.providerId;
+      if (myTag && otherTag && String(myTag) === String(otherTag)) {
+        out.push({ name: entry.name, films: entry.films, reason: 'same-tag' });
+      } else if (myAliases.has(normGenreName(entry.name))
+        || genreAliases(entry.name, genreMeta).some((a) => normGenreName(a) === normGenreName(genreName))) {
+        out.push({ name: entry.name, films: entry.films, reason: 'alias' });
+      }
+    }
+    return out.sort((a, b) => b.films - a.films || a.name.localeCompare(b.name));
+  }
+
   const api = {
     foldText, filmText, filterFilms, studiosFromFilms, performersFromFilms,
     genresFromFilms, directoryView, pageView, studioHref, performerHref,
@@ -770,6 +1002,10 @@
     PERFORMER_SORTS, PERFORMER_FILTERS, filmographyView, sitesView,
     infoRows, performerTabs, studioMeta, studioCard, studioListView,
     STUDIO_SORTS, STUDIO_LETTERS, studioLetter, studioInfoRows, isExactSiteSuggestion,
+    genreMetaOf, genreAliases, genreCoverRank, genreMosaic, genreMosaicGrid,
+    genreInitial, genreCard, genreListView, GENRE_SORTS, GENRE_FILTERS,
+    genreStats, relatedGenres, normGenreName, genreMappingSuggestion,
+    genreGroupingSuggestions,
   };
   root.GrabbitAdflix = api;
   if (typeof module !== 'undefined' && module.exports) module.exports = api;

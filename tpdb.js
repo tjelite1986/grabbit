@@ -18,6 +18,12 @@
 // treated as optional and untrusted: strings are capped, image URLs
 // must be https, ids are stringified.
 //
+// 3.2.9 adds tag search for genre mapping: GET /tags?q=<name>. The
+// public docs expose a tags resource but no tag artwork field, so a
+// tag candidate carries metadata only (id/name, aliases/description/
+// category when present, parsed defensively); genre artwork is a
+// local mosaic of the genre's own covers, never a scraped image.
+//
 // 3.2.6 added the performer detail; 3.2.7 fixes it against the live
 // shape (OpenAPI PerformerResource/SceneResource): the info bag is
 // `extras` (plural -- reading `extra` left every info field null),
@@ -516,6 +522,41 @@ function siteDetail(row) {
   };
 }
 
+
+// --- Tags = genres (3.2.9) -------------------------------------------
+// One TPDB tag row -> a picker candidate, or null. The live /tags
+// shape is unconfirmed (public docs name the resource, not every
+// field), so every field is optional and several spellings are read:
+// id/_id, name/title, aliases (strings or {name}, top level or in
+// extras), description/details/bio, category/type, slug. Any image
+// field is deliberately ignored: no tag artwork is documented, and
+// genre tiles use local covers only.
+function tagCandidate(row) {
+  if (!row || typeof row !== 'object') return null;
+  const providerId = row.id === undefined || row.id === null
+    ? null : String(row.id).slice(0, 100);
+  const name = clean(row.name || row.title, 200);
+  if (!providerId || !name) return null;
+  const extra = extrasOf(row);
+  const aliases = namesOf(row.aliases || extra.aliases,
+    (a) => (typeof a === 'string' ? a : a && a.name))
+    .filter((a) => a !== name);
+  return {
+    provider: 'tpdb',
+    kind: 'genre',
+    providerId,
+    numericId: Number.isInteger(Number(row._id)) && Number(row._id) > 0
+      ? Number(row._id) : null,
+    slug: clean(row.slug, 200),
+    name,
+    aliases,
+    description: cleanText(row.description || row.details || row.bio
+      || extra.description || extra.bio),
+    category: clean(row.category && (row.category.name || row.category), 100)
+      || clean(row.type || extra.category, 100),
+  };
+}
+
 // How well a candidate answers the query, the music picker's marks:
 // full (same folded text), close (one contains the other), partial
 // (shares a word), none. Ranking only; nothing is auto-applied.
@@ -745,6 +786,22 @@ function createProvider({
         warnings: [],
       };
     },
+    // Tags (genres): search only suggests; mapping a library genre
+    // to a tag is the owner's manual confirm (3.2.9). Match marks
+    // consider the name and each alias, best mark wins.
+    async searchTags(query) {
+      const q = clean(query, 200);
+      if (!q) return { candidates: [], warnings: [] };
+      const rows = await get('/tags', { q, per_page: String(PER_PAGE) });
+      const candidates = rows.map(tagCandidate).filter(Boolean);
+      const marked = candidates.map((c) => {
+        const marks = [c.name, ...(c.aliases || [])].map((t) => matchOf(t, q));
+        const match = marks.sort((a, b) => MATCH_RANK[a] - MATCH_RANK[b])[0];
+        return { ...c, match };
+      }).sort((a, b) => MATCH_RANK[a.match] - MATCH_RANK[b.match])
+        .slice(0, MAX_CANDIDATES);
+      return { candidates: marked, warnings: [] };
+    },
     // One site filmography page: /scenes|/movies filtered by the
     // numeric site_id, the /sites/<uuid>/... sub-resource as a
     // type-filtered fallback. Distinct kinds, true totals, server
@@ -838,6 +895,7 @@ module.exports = {
   scenePerformer,
   siteCandidate,
   siteDetail,
+  tagCandidate,
   backdropOf,
   posterOf,
   coverOf,
