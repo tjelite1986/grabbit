@@ -154,7 +154,7 @@ test('icons: inline SVG everywhere, no emoji or text glyphs in the player', () =
 test('version 3.2.10 and service-worker cache v55 are pinned together', () => {
   assert.equal(require('../version.js').VERSION, '3.2.10');
   assert.equal(JSON.parse(read('package.json')).version, '3.2.10');
-  assert.match(read('README.md'), /version-3\.2\.9/);
+  assert.match(read('README.md'), /version-3\.2\.10/);
   assert.match(read('public/sw.js'), /const CACHE = 'grabbit-v55';/);
   assert.match(read('public/sw.js'), /v46: 3\.2\.1 music player/);
 });
