@@ -344,13 +344,13 @@ test('static UI: portrait cards, gallery/lightbox, tabs, privacy classes, no hot
   assert.match(server, /adflix-performer-cache\.json/);
 });
 
-test('version 3.2.15 and service-worker cache v60 are pinned together', () => {
-  assert.equal(require('../version.js').VERSION, '3.2.15');
-  assert.equal(JSON.parse(read('package.json')).version, '3.2.15');
+test('version 3.2.16 and service-worker cache v61 are pinned together', () => {
+  assert.equal(require('../version.js').VERSION, '3.2.16');
+  assert.equal(JSON.parse(read('package.json')).version, '3.2.16');
   const lock = JSON.parse(read('package-lock.json'));
-  assert.equal(lock.version, '3.2.15');
-  assert.equal(lock.packages[''].version, '3.2.15');
-  assert.match(read('public/sw.js'), /const CACHE = 'grabbit-v60';/);
+  assert.equal(lock.version, '3.2.16');
+  assert.equal(lock.packages[''].version, '3.2.16');
+  assert.match(read('public/sw.js'), /const CACHE = 'grabbit-v61';/);
   assert.match(read('public/sw.js'), /v51: 3\.2\.6 Adflix performers/);
 });
 

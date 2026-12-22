@@ -10463,7 +10463,8 @@
   // change fires 'grabbit:side' so a page with its own menu button (the
   // TikShortis feed) can repaint it.
   const SIDE_KEY = 'grabbit.hub.sideCollapsed';
-  const wideQuery = matchMedia('(min-width: 901px)');
+  // Must match hub.css: the menu is a drawer up to 1100px (3.2.12).
+  const wideQuery = matchMedia('(min-width: 1101px)');
   const sideEvent = () => window.dispatchEvent(new Event('grabbit:side'));
   function sideOpen() {
     // The immersive player hides the menu whatever its state.

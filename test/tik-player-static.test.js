@@ -104,7 +104,7 @@ test('version labels are stamped from version.js, cache moved on (3.1.1)', () =>
   const shell = read('hub/index.html');
   assert.match(shell, /<span id="version">__GRABBIT_VERSION_LABEL__<\/span>/);
   assert.doesNotMatch(shell, /Grabbit 3\.0|v3\.0\.4/);
-  assert.match(read('sw.js'), /const CACHE = 'grabbit-v60';/);
+  assert.match(read('sw.js'), /const CACHE = 'grabbit-v61';/);
 });
 
 test('3.0.2: sheets ride on top of the on-screen keyboard (visualViewport)', () => {

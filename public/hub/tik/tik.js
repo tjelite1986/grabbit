@@ -2065,7 +2065,7 @@
         const href = sub.startsWith('#') ? sub : link(sub);
         return h('a', { class: 'tf-row', href, onclick: (e) => { if (location.hash === href) { e.preventDefault(); sheet.close(); } } }, lu(icon, 18, 2, 'dim'), h('span', { class: 'tf-row-l' }, label));
       };
-      const wide = matchMedia('(min-width: 901px)').matches;
+      const wide = matchMedia('(min-width: 1101px)').matches;
       const sideLabel = wide ? (hub.sideOpen() ? 'Hide the Grabbit menu' : 'Show the Grabbit menu') : 'Grabbit menu';
       const sheet = openSheet(`@${handle}`, h('div', { class: 'tf-menu' },
         row('tags', 'Categories', 'hash'),

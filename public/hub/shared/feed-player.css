@@ -11,13 +11,14 @@
 
 /* ---------- Layout variables ----------
    --tik-left is the room the Grabbit menu takes at the left edge: its width
-   on wide screens, nothing when it is collapsed, on phones and tablets in
-   portrait (where it is a drawer) and in the immersive view. The feed, the
-   bottom bar, the sheets and the toast all start there, so the player is the
-   same size as TikShortis' own in whatever room is left. */
+   on wide screens, nothing when it is collapsed, at 1100px and below (where
+   it is a drawer) and in the immersive view. The feed, the bottom bar, the
+   sheets and the toast all start there, so the player is the same size as
+   TikShortis' own in whatever room is left. */
 body { --tik-left: var(--side); }
 body.side-collapsed, body.tik-immersive { --tik-left: 0px; }
-@media (max-width: 900px) {
+/* Same breakpoint as the drawer in hub.css. */
+@media (max-width: 1100px) {
   body { --tik-left: 0px; }
 }
 @keyframes tik-up { from { transform: translateY(30%); opacity: 0.4; } to { transform: none; opacity: 1; } }

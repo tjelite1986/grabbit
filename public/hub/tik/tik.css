@@ -206,8 +206,8 @@ body.tik-immersive .tik-tabbar { display: none !important; }
 .tik-tabbar > :focus-visible { outline: 2px solid var(--accent); outline-offset: -4px; }
 body.tik-page .view { padding-bottom: calc(var(--tik-bar) + 24px); }
 
-/* ---------- Narrow tablet and phone ---------- */
-@media (max-width: 900px) {
+/* ---------- Tablet and phone (the menu is a drawer, hub.css) ---------- */
+@media (max-width: 1100px) {
   /* One navigation: the hub's top bar gives way to the bottom bar, whose
      Menu has a way to the Grabbit menu. */
   body.tik-page .top { display: none; }
