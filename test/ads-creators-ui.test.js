@@ -124,7 +124,9 @@ test('P5 directory, creator and person routes are built; held rows uncalled', ()
   assert.match(adsJs, /avatar.creator/);
   // Held gateway rows stay held: no create/edit/avatar-upload/all calls.
   assert.doesNotMatch(adsJs, /creators\/all/);
-  assert.doesNotMatch(adsJs, /method: 'PATCH'/);
+  // The one PATCH is the genre row A1G (3.2.17); creator edit (X7) stays held.
+  const patches = adsJs.match(/call\([^\n]*method: 'PATCH'/g) || [];
+  assert.deepEqual(patches, ["call(`clips/${c.s.id}/genre`, { method: 'PATCH'"]);
   assert.doesNotMatch(adsJs, /creators\/\$\{[^}]+\}\/avatar/);
 });
 

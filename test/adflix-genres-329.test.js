@@ -288,13 +288,13 @@ test('hub wiring: mosaic tiles, genre page, picker, cover controls', () => {
   assert.ok(css.includes('.adflix-genre-hero'));
 });
 
-test('version 3.2.16 and service-worker cache v61 are pinned together', () => {
-  assert.equal(require('../version.js').VERSION, '3.2.16');
-  assert.equal(JSON.parse(read('package.json')).version, '3.2.16');
+test('version 3.2.17 and service-worker cache v62 are pinned together', () => {
+  assert.equal(require('../version.js').VERSION, '3.2.17');
+  assert.equal(JSON.parse(read('package.json')).version, '3.2.17');
   const lock = JSON.parse(read('package-lock.json'));
-  assert.equal(lock.version, '3.2.16');
-  assert.equal(lock.packages[''].version, '3.2.16');
-  assert.ok(read('public/sw.js').includes("const CACHE = 'grabbit-v61'"));
+  assert.equal(lock.version, '3.2.17');
+  assert.equal(lock.packages[''].version, '3.2.17');
+  assert.ok(read('public/sw.js').includes("const CACHE = 'grabbit-v62'"));
 });
 
 test('server: genre payload, prefs validation, manual mapping, unlink', async (t) => {

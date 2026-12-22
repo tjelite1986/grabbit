@@ -413,6 +413,30 @@ test('M25 (GAP 6) and other writes: bodies re-serialised from the allowlist; ups
   assert.equal(up.seen.at(-1).body, '');
 });
 
+test('A1G (3.2.17): a genre change sends PATCH /api/clips/:id with { genre } only, after the eligibility check', async () => {
+  reset();
+  const who = await linked();
+  const n = mark();
+  const r = await call('/api/ads/clips/4/genre', { method: 'PATCH', who, body: { genre: 'solo', title: 'x', tags: ['t'], visibility: 'private', creator: 'c', creator_id: 3 } });
+  assert.equal(r.status, 200);
+  assert.deepEqual(r.body, { ok: true });
+  assert.deepEqual(since(n), ['GET /api/clips/4', 'PATCH /api/clips/4']);
+  assert.deepEqual(JSON.parse(up.seen.at(-1).body), { genre: 'solo' });
+  assert.equal(up.seen.at(-1).headers.origin, APP);
+  // An unknown or missing genre never reaches upstream.
+  const m = mark();
+  for (const body of [{ genre: 'nope' }, {}, { genre: ['solo'] }, null]) {
+    assert.equal((await call('/api/ads/clips/4/genre', { method: 'PATCH', who, body }).catch(() => ({ status: 400 }))).status, 400, JSON.stringify(body));
+  }
+  assert.deepEqual(since(m), []);
+  // The full clip edit (A1) stays off, and a deleted clip is refused.
+  assert.equal((await call('/api/ads/clips/4', { method: 'PATCH', who, body: { genre: 'solo' } })).status, 404);
+  up.status['/api/clips/23'] = [404];
+  const d = mark();
+  assert.equal((await call('/api/ads/clips/23/genre', { method: 'PATCH', who, body: { genre: 'solo' } })).status, 404);
+  assert.deepEqual(since(d), ['GET /api/clips/23']);
+});
+
 // --- Upstream answers -------------------------------------------------------------------------------
 
 test('answers: upstream 4xx keeps its status with a fixed message; 5xx, HTML and wrong shapes are 424', async () => {

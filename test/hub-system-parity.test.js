@@ -166,7 +166,7 @@ test('push payloads and the service worker land in the Hub', () => {
   assert.doesNotMatch(swJs, /\/classic\/\?tab=queue/);
   assert.match(swJs, /function hubUrl\(url\)/);
   assert.match(swJs, /win\.navigate\(url\)/, 'a click navigates the open window, not just focuses it');
-  assert.match(swJs, /const CACHE = 'grabbit-v61';/);
+  assert.match(swJs, /const CACHE = 'grabbit-v62';/);
 });
 
 function freePort() {

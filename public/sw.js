@@ -51,7 +51,8 @@
 // v60: 3.2.15 Adflix library scan off the request path (worker + snapshot).
 // v42: 3.1.7 full-page capture black-top fix (phone drawer spacer).
 // v61: 3.2.16 one menu breakpoint (1100px) for hub, feed player and TikShortis.
-const CACHE = 'grabbit-v61';
+// v62: 3.2.17 Adshortis genre change in the native player (A1G).
+const CACHE = 'grabbit-v62';
 const SHELL = [
   '/',
   '/share',

@@ -10,8 +10,8 @@ const m = require('../ads-route-matrix');
 const ids = (rows) => rows.map((r) => r.row);
 const ALL_CONDITIONS = new Set(Object.keys(m.CONDITIONS));
 
-test('the matrix has 66 gateway rows with unique ids, known groups and known GAPs', () => {
-  assert.equal(m.ROWS.length, 66);
+test('the matrix has 67 gateway rows with unique ids, known groups and known GAPs', () => {
+  assert.equal(m.ROWS.length, 67); // 66 + A1G (3.2.17)
   assert.equal(new Set(ids(m.ROWS)).size, m.ROWS.length);
   for (const r of m.ROWS) {
     assert.ok(m.PHASES.includes(r.phase), `${r.row} phase`);
@@ -53,13 +53,13 @@ test('the allowlist per phase', () => {
   assert.deepEqual(p3, [
     'S1', 'S2', 'S3',
     'M1', 'M2', 'M3', 'M4', 'M5', 'M6', 'M7', 'M8', 'M9', 'M10', 'M11', 'M13', 'M14',
-    'M15', 'M16', 'M17', 'M18', 'M19', 'M20', 'M21', 'M22', 'M23', 'M24', 'M25', 'D3',
+    'M15', 'M16', 'M17', 'M18', 'M19', 'M20', 'M21', 'M22', 'M23', 'M24', 'M25', 'D3', 'A1G',
   ]);
   // E1: with both phase-3 conditions met, exactly the phase-3 live set.
   assert.deepEqual(ids(m.liveRoutes('3', new Set(['adshortis:A2', 'adshortis:A18']))), [
     'S1', 'S2', 'S3',
     'M1', 'M2', 'M3', 'M4', 'M5', 'M6', 'M7', 'M8', 'M9', 'M10', 'M11', 'M12', 'M13', 'M14',
-    'M15', 'M16', 'M17', 'M18', 'M19', 'M20', 'M21', 'M22', 'M23', 'M24', 'M25', 'D1', 'D2', 'D3',
+    'M15', 'M16', 'M17', 'M18', 'M19', 'M20', 'M21', 'M22', 'M23', 'M24', 'M25', 'D1', 'D2', 'D3', 'A1G',
   ]);
   // H100 (Codex phase-0 MAJOR): ordinary media stays off until A18 is
   // deployed and checked, also in phase 3.

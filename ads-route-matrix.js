@@ -66,6 +66,11 @@ const GROUPS = {
   session: { phase: '1', requires: [] },
   member: { phase: '1', requires: [] },
   curate: { phase: '4', requires: [] },
+  // 3.2.17 (owner, 2026-12-22): changing a clip's genre from the native
+  // player. One row (A1G) whose body is { genre } and nothing else, so the
+  // owner edit group (GAP 12) and the open write bodies (GAP 13) do not
+  // apply; Adshortis itself refuses it without the curate right.
+  genre: { phase: '3', requires: [] },
   admin: { phase: '4', requires: [] },
   tasks: { phase: '4', requires: ['adshortis:A4', 'adshortis:A17'] },
   sources: {
@@ -266,6 +271,7 @@ const ROWS = [
   R('D5', ['GET'], '/api/ads/m/download/:id', null, '3', [9]),
   // Curate and admin (part 2 section 5)
   R('A1', ['PATCH'], '/api/ads/clips/:id', 'curate', '4', [12, 13]),
+  R('A1G', ['PATCH'], '/api/ads/clips/:id/genre', 'genre', '3'),
   R('A2', ['POST'], '/api/ads/clips/bulk', 'curate', '4', [13]),
   R('A3', ['DELETE'], '/api/ads/clips/:id', null, '4', [12]),
   R('A4', ['POST'], '/api/ads/clips/:id/restore', null, '4', [12]),

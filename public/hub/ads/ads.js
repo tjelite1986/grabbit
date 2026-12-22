@@ -100,6 +100,11 @@
       userId: null, // the linked Adshortis user (plan H17)
     };
     const me = () => (S.session && S.session.linked && S.session.user) || null;
+    // 3.2.17: the curate right (or admin) may change a clip's genre (A1G).
+    const canCurate = () => {
+      const u = me();
+      return !!u && (u.role === 'admin' || (Array.isArray(u.permissions) && u.permissions.includes('curate')));
+    };
 
     // The kept browse state (plan H38, UX 9.5 and 10.2): search words, the
     // lists a view loaded and their scroll positions. It lives in this closure
@@ -507,8 +512,12 @@
             more.setAttribute('aria-expanded', String(isOpen));
           });
         }
+        // A curator taps the genre to change it.
+        c.genrePill = canCurate()
+          ? h('button', { type: 'button', class: 'ads-pill ads-pill-btn', 'aria-label': `Genre: ${labelOf(GENRES, s.genre || 'uncategorized')}. Change genre`, onclick: () => openGenre(c) }, labelOf(GENRES, s.genre || 'uncategorized'))
+          : s.genre ? h('span', { class: 'ads-pill' }, labelOf(GENRES, s.genre)) : null;
         const pills = h('div', { class: 'ads-pills' },
-          s.genre ? h('span', { class: 'ads-pill' }, labelOf(GENRES, s.genre)) : null,
+          c.genrePill,
           s.visibility === 'private' ? h('span', { class: 'ads-pill' }, lu('lock', 12), 'Private') : null,
           s.has_audio === false ? h('span', { class: 'ads-pill' }, 'No sound') : null);
         const info = h('div', { class: 'tf-info' }, who, titleEl, pills);
@@ -707,6 +716,7 @@
         const sheet = SH.open('Clip', h('div', { class: 'tf-more' },
           menuRow('eyeOff', 'Hide from my feed', () => { sheet.close(); hideClip(c); }),
           menuRow('flag', 'Report', () => { sheet.close(); openReport(c); }),
+          canCurate() ? menuRow('hash', 'Change genre', () => { sheet.close(); openGenre(c); }) : null,
           h('div', { class: 'tf-sep' }),
           h('div', { class: 'tf-row tf-row-static' }, h('span', { class: 'tf-row-ic' }, lu('gauge', 18)), h('span', { class: 'tf-row-l' }, 'Speed'), speeds),
           menuRow('eye', 'Clear display', () => { P.toggleChrome(); sheet.close(); }, { pressed: prefs.chromeHidden, trailing: switchEl(prefs.chromeHidden) }),
@@ -722,6 +732,29 @@
           if (cfg.onHidden) cfg.onHidden(c.s.id);
           hub.toast('Hidden. You can bring it back under Settings, Hidden.');
         } catch (e) { if (!aborted(e)) say(e); }
+      }
+      // ---- Genre (A1G): one tap saves; the pill shows the new genre ----
+      function openGenre(c) {
+        const cur = c.s.genre || 'uncategorized';
+        let busy = false;
+        const list = h('div', { class: 'tf-reasons', role: 'radiogroup', 'aria-label': 'Genre' },
+          GENRES.map(([k, label]) => h('button', { type: 'button', class: `tf-reason${k === cur ? ' on' : ''}`, role: 'radio', 'aria-checked': String(k === cur), onclick: async () => {
+            if (busy) return;
+            if (k === cur) { sheet.close(); return; }
+            busy = true;
+            try {
+              await call(`clips/${c.s.id}/genre`, { method: 'PATCH', body: { genre: k }, signal: new AbortController().signal });
+              c.s.genre = k;
+              if (c.genrePill) {
+                c.genrePill.textContent = label;
+                c.genrePill.setAttribute('aria-label', `Genre: ${label}. Change genre`);
+              }
+              sheet.close();
+              hub.toast(`Moved to ${label}`);
+            } catch (e) { busy = false; say(e); }
+          } }, h('span', { class: 'tf-dot' }), label)));
+        const sheet = SH.open('Genre', [h('p', { class: 'tf-sheet-title' }, 'Change genre'), list,
+          h('div', { class: 'tf-sheet-btns' }, h('button', { type: 'button', class: 'tf-sbtn', onclick: () => sheet.close() }, 'Cancel'))], { size: 'narrow', bare: true });
       }
       function openReport(c) {
         let reason = null;

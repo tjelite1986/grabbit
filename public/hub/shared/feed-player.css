@@ -348,3 +348,8 @@ a.tf-who:active { transform: scale(0.95); }
   .tf-burst.go, .tik-sheet, .tf-spin { animation: none; }
   .tf-scroll { scroll-behavior: auto; }
 }
+
+/* 3.2.17: in a clip feed (TikShortis, Adshortis) the screenshot button's
+   default corner is the caption's: it sat on the genre pill. Until it is
+   dragged it waits at the left edge below the feed's top controls. */
+body.tik-feed .shotfab:not(.moved) { top: calc(64px + env(safe-area-inset-top)); bottom: auto; }

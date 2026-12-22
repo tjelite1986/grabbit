@@ -246,6 +246,9 @@ function searchQuery(body) {
 
 const numeric = (v) => (Number.isSafeInteger(v) && v > 0) || (typeof v === 'string' && NUM_RE.test(v) && Number(v) > 0);
 
+// Adshortis' genres (server/library.ts GENRES), for A1G.
+const GENRES = ['straight', 'gay', 'lesbian', 'trans', 'solo', 'short', 'other', 'uncategorized'];
+
 const WRITE_BODY = {
   M6(b) {
     const body = isObj(b) && typeof b.body === 'string' ? b.body.trim() : '';
@@ -271,6 +274,11 @@ const WRITE_BODY = {
   M22(b) {
     if (!isObj(b) || !numeric(b.clip_id)) return bad();
     return { body: { clip_id: Number(b.clip_id) } };
+  },
+  // A1G: the genre and nothing else; upstream checks curate and the value.
+  A1G(b) {
+    if (!isObj(b) || !GENRES.includes(b.genre)) return bad('Unknown genre');
+    return { body: { genre: b.genre } };
   },
   // GAP 6: only PREFS_FIELDS with upstream's own value rules; the rest drops.
   M25(b) {
@@ -374,6 +382,8 @@ const ROWS = {
   M23: { path: (p) => `/api/playlists/${p.id}/items/${p.clip}`, project: okOnly },
   M24: { path: (p) => `/api/clips/${p.id}/playlists`, project: (d) => (Array.isArray(d) ? { items: d.filter((x) => idOf(x)) } : undefined) },
   M25: { path: () => '/api/me/prefs', body: WRITE_BODY.M25, project: prefs },
+  // Curate: PATCH /api/clips/:id with the A1G body only.
+  A1G: { path: (p) => `/api/clips/${p.id}`, body: WRITE_BODY.A1G, eligible: true, project: okOnly },
   // Media: streamed, never projected.
   D1: { path: (p) => `/m/video/${p.id}`, media: 'video' },
   D2: { path: (p) => `/m/poster/${p.id}`, media: 'image' },
