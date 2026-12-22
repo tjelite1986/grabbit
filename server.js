@@ -51,6 +51,7 @@ const adflixPerformers = require('./adflix-performers');
 const adflixStudios = require('./adflix-studios');
 const adflixGenres = require('./adflix-genres');
 const adflixState = require('./adflix-state');
+const adflixFiles = require('./adflix-files');
 const audioLibrary = require('./audio-library');
 const audioState = require('./audio-state');
 const adflixImages = require('./adflix-images');
@@ -7204,6 +7205,8 @@ const ADFLIX_STUDIOS = adflixStudios.createStore(path.join(DATA_DIR, 'adflix-stu
 // 3.2.9: genre pin/manual covers/seed + confirmed TPDB tag mapping.
 const ADFLIX_GENRES = adflixGenres.createStore(path.join(DATA_DIR, 'adflix-genres.json'));
 const ADFLIX_STATE = adflixState.createStore(path.join(DATA_DIR, 'adflix-state.json'));
+// 3.2.10: scan index, new-files inbox, missing queue, local edits, probes.
+const ADFLIX_FILES = adflixFiles.createStore(path.join(DATA_DIR, 'adflix-library.json'));
 const ADFLIX_IMAGE_CACHE = adflixImages.createImageCache(path.join(DATA_DIR, 'adflix-image-cache'));
 const TPDB_PROVIDER = tpdb.createProvider();
 // Candidate image URLs a search just returned, so the picker can show
@@ -7255,18 +7258,22 @@ async function sendAdflixRemoteImage(res, url) {
 function adflixDisplayedFilms() {
   return ADFLIX_LIBRARY.list().map((i) => {
     const o = ADFLIX_OVERRIDES.film(i.id);
+    const local = ADFLIX_FILES.local(i.id);
     return {
       id: i.id,
-      title: (o && o.title) || i.title,
+      title: (local && local.title) || (o && o.title) || i.title,
       // Every title spelling the library/override knows, for exact
       // owned matching against TPDB filmography rows (3.2.7).
       titles: [...new Set([i.title, o && o.title,
         i.id.split('/').pop().replace(/\.[a-z0-9]+$/i, '').replace(/[._]+/g, ' ')].filter(Boolean))],
       studio: i.studio,
-      date: (o && o.date) || i.date,
-      year: (o && o.year) || i.year,
-      actors: o && o.actors.length ? o.actors : i.actors,
-      genres: o && o.genres.length ? o.genres : i.genres,
+      localStudio: (local && local.studio) || null,
+      date: (local && local.date) || (o && o.date) || i.date,
+      year: (local && local.date ? Number(local.date.slice(0, 4)) : null) || (o && o.year) || i.year,
+      actors: local && local.actors && local.actors.length ? local.actors
+        : o && o.actors.length ? o.actors : i.actors,
+      genres: local && local.genres && local.genres.length ? local.genres
+        : o && o.genres.length ? o.genres : i.genres,
       override: o ? { providerId: o.providerId, kind: o.kind } : null,
     };
   });
@@ -7482,21 +7489,26 @@ app.get('/api/hub/adflix', (req, res) => {
   if (!ADFLIX_LIBRARY) return adflixNotConfigured(res);
   const items = ADFLIX_LIBRARY.list({ fresh: req.query.fresh === '1' }).map((i) => {
     const o = ADFLIX_OVERRIDES.film(i.id);
+    const local = ADFLIX_FILES.local(i.id);
     return {
       id: i.id,
       studio: i.studio,
-      title: (o && o.title) || i.title,
-      year: (o && o.year) || i.year,
-      date: (o && o.date) || i.date,
-      plot: (o && o.plot) || i.plot,
+      localStudio: (local && local.studio) || null,
+      title: (local && local.title) || (o && o.title) || i.title,
+      year: (local && local.date ? Number(local.date.slice(0, 4)) : null) || (o && o.year) || i.year,
+      date: (local && local.date) || (o && o.date) || i.date,
+      plot: (local && local.plot) || (o && o.plot) || i.plot,
       runtime: (o && o.runtime) || i.runtime,
-      genres: o && o.genres.length ? o.genres : i.genres,
-      actors: o && o.actors.length ? o.actors : i.actors,
+      genres: local && local.genres && local.genres.length ? local.genres
+        : o && o.genres.length ? o.genres : i.genres,
+      actors: local && local.actors && local.actors.length ? local.actors
+        : o && o.actors.length ? o.actors : i.actors,
+      local: local || null,
       poster: !!i.poster,
       thumb: !!i.thumb,
       bytes: i.bytes,
       mtime: i.mtime,
-      metaSource: o ? 'tpdb' : null,
+      metaSource: o ? 'tpdb' : local ? 'local' : null,
       rating: o ? o.rating : null,
       overrideImage: !!(o && o.imageUrl),
       overrideCoverSide: o ? o.coverSide || null : null,
@@ -8192,6 +8204,7 @@ function adflixVideoPayload(detail, ownedFilm) {
 function adflixLibraryVideoDetail(film) {
   const i = ADFLIX_LIBRARY.get(film.id);
   const o = ADFLIX_OVERRIDES.film(film.id);
+  const local = ADFLIX_FILES.local(film.id);
   return {
     provider: o ? 'tpdb' : 'library',
     kind: o ? o.kind : 'scene',
@@ -8203,11 +8216,11 @@ function adflixLibraryVideoDetail(film) {
     title: film.title,
     date: film.date,
     year: film.year,
-    studio: (o && o.studio) || i.studio,
+    studio: (local && local.studio) || (o && o.studio) || i.studio,
     studioParent: null,
     studioNetwork: null,
     studioCode: null,
-    plot: (o && o.plot) || i.plot,
+    plot: (local && local.plot) || (o && o.plot) || i.plot,
     durationSec: ((o && o.runtime) || i.runtime) ? ((o && o.runtime) || i.runtime) * 60 : null,
     durationMin: (o && o.runtime) || i.runtime,
     rating: o ? o.rating : null,
@@ -8521,7 +8534,9 @@ app.get('/api/hub/adflix/meta/search', async (req, res) => {
         ? await TPDB_PROVIDER.searchSites(q)
         : kind === 'genre'
           ? await TPDB_PROVIDER.searchTags(q)
-          : await TPDB_PROVIDER.searchFilms(q);
+          : await TPDB_PROVIDER.searchFilms(q, {
+            only: ['scene', 'movie'].includes(req.query.only) ? req.query.only : null,
+          });
     rememberCandidateImages(candidates);
     res.setHeader('Cache-Control', 'private, no-store');
     res.json({
@@ -8632,6 +8647,415 @@ app.post('/api/hub/adflix/meta/unlink', (req, res) => {
   }
   else return res.status(400).json({ ok: false, error: 'targetType must be film, performer, studio or genre' });
   res.json({ ok: true, removed });
+});
+
+
+// --- Adflix library manager (3.2.10) -----------------------------------
+// Every file on disk, rescan diffs, the new-files inbox, the missing-
+// metadata queue, local field edits, probing and export. Same gate as
+// every Adflix route (admin session + mounted library; unset library
+// answers 404), the library itself is only ever read, and all state
+// lands in adflix-library.json in the data dir (adflix-files.js).
+let adflixScanJob = null; // { state, scanned, startedAt, diff, error }
+function adflixFileListFromIndex() {
+  const state = ADFLIX_FILES.all();
+  return Object.entries(state.index).map(([p, row]) => {
+    const segs = p.split('/');
+    const name = segs[segs.length - 1];
+    return {
+      path: p, name, folder: segs.slice(0, -1).join('/'),
+      ext: mediaViewer.extOf(name), kind: adflixFiles.kindOfFile(name),
+      size: row.size, mtime: row.mtime,
+      system: segs.some((seg) => seg === '.posters' || seg === '.actors'),
+    };
+  });
+}
+function adflixClassifiedRows() {
+  const films = ADFLIX_LIBRARY.list();
+  return adflixFiles.classifyFiles(adflixFileListFromIndex(), {
+    filmsById: new Map(films.map((f) => [f.id, f])),
+    overrides: ADFLIX_OVERRIDES.all().films,
+    locals: ADFLIX_FILES.locals(),
+    probes: ADFLIX_FILES.probes(),
+    newPaths: new Set(ADFLIX_FILES.inboxPaths()),
+  });
+}
+async function adflixEnsureScanned() {
+  if (ADFLIX_FILES.all().scannedAt) return;
+  await adflixRunScan();
+}
+function adflixRunScan() {
+  if (adflixScanJob && adflixScanJob.state === 'running') return adflixScanJob.promise;
+  const job = {
+    state: 'running', scanned: 0, startedAt: new Date().toISOString(),
+    diff: null, error: null, promise: null,
+  };
+  adflixScanJob = job;
+  job.promise = (async () => {
+    try {
+      const { files, truncated } = await adflixFiles.scanAllFiles(
+        ADFLIX_LIBRARY.root, { onProgress: (n) => { job.scanned = n; } });
+      job.diff = ADFLIX_FILES.recordScan(files, { truncated });
+      job.truncated = truncated;
+      job.total = files.length;
+      ADFLIX_LIBRARY.list({ fresh: true });
+      job.state = 'done';
+    } catch (e) {
+      job.state = 'error';
+      job.error = String(e.message || e);
+    }
+    job.finishedAt = new Date().toISOString();
+    return job;
+  })();
+  return job.promise;
+}
+const adflixScanStatus = () => (adflixScanJob ? {
+  state: adflixScanJob.state, scanned: adflixScanJob.scanned,
+  total: adflixScanJob.total || null, truncated: !!adflixScanJob.truncated,
+  startedAt: adflixScanJob.startedAt, finishedAt: adflixScanJob.finishedAt || null,
+  error: adflixScanJob.error,
+  diff: adflixScanJob.diff ? {
+    added: adflixScanJob.diff.added.length,
+    changed: adflixScanJob.diff.changed.length,
+    removed: adflixScanJob.diff.removed.length,
+  } : null,
+} : { state: 'idle', scanned: 0 });
+function adflixLibrarySummary(rows) {
+  const state = ADFLIX_FILES.all();
+  const byStatus = {};
+  const byKind = {};
+  const folders = new Set();
+  const exts = new Set();
+  for (const r of rows) {
+    if (r.meta) byStatus[r.meta.status] = (byStatus[r.meta.status] || 0) + 1;
+    byKind[r.kind] = (byKind[r.kind] || 0) + 1;
+    if (r.folder) folders.add(r.folder);
+    if (r.ext) exts.add(r.ext);
+  }
+  const filmsById = new Map(ADFLIX_LIBRARY.list().map((f) => [f.id, f]));
+  const recentlyAdded = rows
+    .filter((r) => r.kind === 'video' && !r.system)
+    .sort((a, b) => b.mtime - a.mtime).slice(0, 12)
+    .map((r) => {
+      const film = filmsById.get(r.path);
+      return {
+        path: r.path, name: r.name, mtime: r.mtime, size: r.size,
+        filmId: r.filmId, title: r.title || adflixFiles.cleanTitle(r.name, r.studio),
+        studio: r.studio, playable: r.playable, isNew: r.isNew,
+        poster: !!(film && (film.poster || film.thumb)),
+        completeness: r.meta ? r.meta.completeness : null,
+      };
+    });
+  return {
+    scannedAt: state.scannedAt,
+    truncated: state.truncated,
+    totalFiles: rows.length,
+    byStatus, byKind,
+    folders: [...folders].sort(),
+    exts: [...exts].sort(),
+    completeness: adflixFiles.completenessSummary(rows),
+    newCount: ADFLIX_FILES.inboxPaths().length,
+    lastDiff: state.lastDiff ? {
+      at: state.lastDiff.at,
+      added: state.lastDiff.added.length,
+      changed: state.lastDiff.changed.length,
+      removed: state.lastDiff.removed.length,
+      removedPaths: state.lastDiff.removed.slice(0, 100),
+      changedPaths: state.lastDiff.changed.slice(0, 100),
+    } : null,
+    recentlyAdded,
+    scan: adflixScanStatus(),
+    tpdbConfigured: TPDB_PROVIDER.isConfigured(),
+  };
+}
+const adflixNum = (v) => {
+  const n = Number(v);
+  return v !== undefined && v !== '' && Number.isFinite(n) ? n : null;
+};
+
+// GET /api/hub/adflix/library/files?q=&status=&folder=&ext=&kind=&
+// minSize=&maxSize=&from=&to=&missing=&sort=&dir=&page=&perPage=
+app.get('/api/hub/adflix/library/files', async (req, res) => {
+  if (!ADFLIX_LIBRARY) return adflixNotConfigured(res);
+  await adflixEnsureScanned();
+  const rows = adflixClassifiedRows();
+  const result = adflixFiles.queryFiles(rows, {
+    q: String(req.query.q || '').slice(0, 200),
+    status: String(req.query.status || ''),
+    folder: String(req.query.folder || ''),
+    ext: String(req.query.ext || ''),
+    kind: String(req.query.kind || ''),
+    minSize: adflixNum(req.query.minSize),
+    maxSize: adflixNum(req.query.maxSize),
+    from: adflixNum(req.query.from),
+    to: adflixNum(req.query.to),
+    missing: adflixFiles.MISSING_FILTERS.includes(req.query.missing) ? req.query.missing : '',
+    sort: String(req.query.sort || 'modified'),
+    dir: req.query.dir === 'asc' ? 'asc' : 'desc',
+    page: adflixNum(req.query.page) || 1,
+    perPage: adflixNum(req.query.perPage) || 50,
+  });
+  res.setHeader('Cache-Control', 'private, no-store');
+  res.json({ ok: true, ...result, summary: adflixLibrarySummary(rows) });
+});
+
+// GET /api/hub/adflix/library/summary -> dashboard card + facets.
+app.get('/api/hub/adflix/library/summary', async (req, res) => {
+  if (!ADFLIX_LIBRARY) return adflixNotConfigured(res);
+  await adflixEnsureScanned();
+  res.setHeader('Cache-Control', 'private, no-store');
+  res.json({ ok: true, summary: adflixLibrarySummary(adflixClassifiedRows()) });
+});
+
+// POST /api/hub/adflix/library/scan -> start a rescan (progress via
+// the status route; a second call while running just reports it).
+app.post('/api/hub/adflix/library/scan', (req, res) => {
+  if (!ADFLIX_LIBRARY) return adflixNotConfigured(res);
+  adflixRunScan();
+  res.json({ ok: true, scan: adflixScanStatus() });
+});
+app.get('/api/hub/adflix/library/scan/status', (req, res) => {
+  if (!ADFLIX_LIBRARY) return adflixNotConfigured(res);
+  res.setHeader('Cache-Control', 'private, no-store');
+  res.json({ ok: true, scan: adflixScanStatus() });
+});
+
+// GET /api/hub/adflix/library/inbox -> new files since the last scan
+// (accumulating until seen/dismissed), each with its cleaned search
+// title for the suggestion queue.
+app.get('/api/hub/adflix/library/inbox', async (req, res) => {
+  if (!ADFLIX_LIBRARY) return adflixNotConfigured(res);
+  await adflixEnsureScanned();
+  const inbox = new Set(ADFLIX_FILES.inboxPaths());
+  const rows = adflixClassifiedRows().filter((r) => inbox.has(r.path))
+    .sort((a, b) => b.mtime - a.mtime)
+    .map((r) => ({ ...r, cleanTitle: adflixFiles.cleanTitle(r.name, r.studio) }));
+  res.setHeader('Cache-Control', 'private, no-store');
+  res.json({ ok: true, total: rows.length, rows, tpdbConfigured: TPDB_PROVIDER.isConfigured() });
+});
+const adflixInboxAction = (fn) => (req, res) => {
+  if (!ADFLIX_LIBRARY) return adflixNotConfigured(res);
+  const body = req.body && typeof req.body === 'object' ? req.body : {};
+  const paths = body.all === true ? ADFLIX_FILES.inboxPaths()
+    : (Array.isArray(body.paths) ? body.paths.slice(0, 1000) : []);
+  const changed = fn(paths);
+  res.json({ ok: true, changed, newCount: ADFLIX_FILES.inboxPaths().length });
+};
+app.post('/api/hub/adflix/library/inbox/seen', adflixInboxAction((p) => ADFLIX_FILES.markSeen(p)));
+app.post('/api/hub/adflix/library/inbox/dismiss', adflixInboxAction((p) => ADFLIX_FILES.dismiss(p)));
+
+// GET /api/hub/adflix/library/suggest?id=<path>[&q=&only=scene|movie]
+// -> ranked TPDB candidates for one file. Searching changes nothing;
+// exactSingle marks the one case bulk confirm may offer.
+app.get('/api/hub/adflix/library/suggest', async (req, res) => {
+  if (!ADFLIX_LIBRARY) return adflixNotConfigured(res);
+  await adflixEnsureScanned();
+  const id = String(req.query.id || '');
+  const row = adflixClassifiedRows().find((r) => r.path === id);
+  if (!row) return res.status(404).json({ ok: false, error: 'That file is not in the scan index' });
+  const q = String(req.query.q || '').trim().slice(0, 200)
+    || adflixFiles.cleanTitle(row.name, row.studio);
+  try {
+    const { candidates, warnings } = await TPDB_PROVIDER.searchFilms(q, {
+      only: ['scene', 'movie'].includes(req.query.only) ? req.query.only : null,
+    });
+    rememberCandidateImages(candidates);
+    const exact = candidates.filter((c) => c.match === 'full');
+    res.setHeader('Cache-Control', 'private, no-store');
+    res.json({
+      ok: true, id, query: q, warnings,
+      exactSingle: exact.length === 1,
+      candidates: candidates.map((c) => ({
+        ...c,
+        image: c.imageUrl
+          ? `/api/hub/adflix/meta/candidate-image?url=${encodeURIComponent(c.imageUrl)}` : null,
+        backImage: c.backUrl && c.backUrl !== c.imageUrl
+          ? `/api/hub/adflix/meta/candidate-image?url=${encodeURIComponent(c.backUrl)}` : null,
+      })),
+    });
+  } catch (e) {
+    res.status(adflixTpdbErrorStatus(e)).json({
+      ok: false, code: e.code || 'http', error: String(e.message || e),
+    });
+  }
+});
+
+// POST /api/hub/adflix/library/bulk-exact { items: [{id, candidate}] }
+// -> confirm only single exact-title matches, and only from the
+// owner's explicit bulk button. Anything else is refused per item.
+app.post('/api/hub/adflix/library/bulk-exact', (req, res) => {
+  if (!ADFLIX_LIBRARY) return adflixNotConfigured(res);
+  const body = req.body && typeof req.body === 'object' ? req.body : {};
+  const items = Array.isArray(body.items) ? body.items.slice(0, 50) : [];
+  const done = [];
+  const refused = [];
+  for (const item of items) {
+    const id = item && typeof item.id === 'string' ? item.id : '';
+    const candidate = item && item.candidate;
+    if (!id || !candidate || candidate.match !== 'full') {
+      refused.push({ id, error: 'Not a single exact-title match' });
+      continue;
+    }
+    if (!ADFLIX_LIBRARY.get(id)) {
+      refused.push({ id, error: 'That film is not in the Adflix library' });
+      continue;
+    }
+    const row = ADFLIX_OVERRIDES.confirmFilm(id, candidate);
+    if (!row) refused.push({ id, error: 'The candidate names no TPDB record' });
+    else done.push(id);
+  }
+  if (done.length) ADFLIX_FILES.markSeen(done);
+  res.json({ ok: true, confirmed: done, refused });
+});
+
+// GET /api/hub/adflix/library/missing?missing=<filter> -> the work
+// queue state: total, position, current file, neighbours. Position
+// and skips persist server-side, so the queue resumes where it left.
+app.get('/api/hub/adflix/library/missing', async (req, res) => {
+  if (!ADFLIX_LIBRARY) return adflixNotConfigured(res);
+  await adflixEnsureScanned();
+  const missing = adflixFiles.MISSING_FILTERS.includes(req.query.missing)
+    ? req.query.missing : ADFLIX_FILES.queue().missing;
+  const saved = ADFLIX_FILES.queue();
+  const skipped = new Set(saved.missing === missing ? saved.skipped : []);
+  const queue = adflixFiles.missingQueue(adflixClassifiedRows(), missing)
+    .filter((r) => !skipped.has(r.path));
+  let index = queue.findIndex((r) => r.path === saved.at);
+  if (index < 0) index = queue.length ? 0 : -1;
+  const current = index >= 0
+    ? { ...queue[index], cleanTitle: adflixFiles.cleanTitle(queue[index].name, queue[index].studio) }
+    : null;
+  res.setHeader('Cache-Control', 'private, no-store');
+  res.json({
+    ok: true, missing, total: queue.length, index,
+    skipped: skipped.size, current,
+    prevId: index > 0 ? queue[index - 1].path : null,
+    nextId: index >= 0 && index < queue.length - 1 ? queue[index + 1].path : null,
+    summary: adflixLibrarySummary(adflixClassifiedRows()),
+  });
+});
+// POST /api/hub/adflix/library/queue { action, missing?, at? }
+app.post('/api/hub/adflix/library/queue', async (req, res) => {
+  if (!ADFLIX_LIBRARY) return adflixNotConfigured(res);
+  await adflixEnsureScanned();
+  const body = req.body && typeof req.body === 'object' ? req.body : {};
+  const missing = adflixFiles.MISSING_FILTERS.includes(body.missing)
+    ? body.missing : ADFLIX_FILES.queue().missing;
+  const saved = ADFLIX_FILES.queue();
+  const skipped = new Set(saved.missing === missing ? saved.skipped : []);
+  const queue = adflixFiles.missingQueue(adflixClassifiedRows(), missing)
+    .filter((r) => !skipped.has(r.path));
+  let at = typeof body.at === 'string' ? body.at : saved.at;
+  if (body.action === 'reset') {
+    ADFLIX_FILES.setQueue({ missing, at: null, skipped: [] });
+  } else if (body.action === 'skip') {
+    const current = queue.find((r) => r.path === at) || queue[0];
+    if (current) {
+      skipped.add(current.path);
+      const rest = queue.filter((r) => r.path !== current.path);
+      const next = rest[queue.indexOf(current)] || rest[0] || null;
+      ADFLIX_FILES.setQueue({
+        missing, at: next ? next.path : null, skipped: [...skipped],
+      });
+    }
+  } else if (body.action === 'goto') {
+    ADFLIX_FILES.setQueue({ missing, at, skipped: [...skipped] });
+  } else if (body.action === 'filter') {
+    ADFLIX_FILES.setQueue({ missing, at: null, skipped: [] });
+  } else {
+    return res.status(400).json({ ok: false, error: 'action must be skip, goto, reset or filter' });
+  }
+  res.json({ ok: true, queue: ADFLIX_FILES.queue() });
+});
+
+// GET /api/hub/adflix/library/file?id=<path>[&probe=0] -> file info,
+// metadata status, local edit, override and (cached) probe result.
+app.get('/api/hub/adflix/library/file', async (req, res) => {
+  if (!ADFLIX_LIBRARY) return adflixNotConfigured(res);
+  await adflixEnsureScanned();
+  const id = String(req.query.id || '');
+  let row = adflixClassifiedRows().find((r) => r.path === id);
+  if (!row) return res.status(404).json({ ok: false, error: 'That file is not in the scan index' });
+  if (req.query.probe !== '0' && !row.probe
+    && (row.kind === 'video' || row.kind === 'audio')) {
+    const real = adflixFiles.resolveInside(ADFLIX_LIBRARY.root, id);
+    if (real) {
+      const result = await adflixFiles.probeFile(real, row.kind);
+      ADFLIX_FILES.putProbe(id, row.size, row.mtime, result);
+      row = adflixClassifiedRows().find((r) => r.path === id) || row;
+    }
+  }
+  res.setHeader('Cache-Control', 'private, no-store');
+  res.json({
+    ok: true,
+    file: { ...row, cleanTitle: adflixFiles.cleanTitle(row.name, row.studio) },
+    local: ADFLIX_FILES.local(id),
+    override: ADFLIX_OVERRIDES.film(id),
+    tpdbConfigured: TPDB_PROVIDER.isConfigured(),
+  });
+});
+
+// POST /api/hub/adflix/library/file/rescan { id } -> re-stat and
+// re-probe one file, refresh the film scan.
+app.post('/api/hub/adflix/library/file/rescan', async (req, res) => {
+  if (!ADFLIX_LIBRARY) return adflixNotConfigured(res);
+  await adflixEnsureScanned();
+  const body = req.body && typeof req.body === 'object' ? req.body : {};
+  const id = typeof body.id === 'string' ? body.id : '';
+  const real = adflixFiles.resolveInside(ADFLIX_LIBRARY.root, id);
+  if (!real || !ADFLIX_FILES.all().index[id]) {
+    return res.status(404).json({ ok: false, error: 'That file is not in the scan index' });
+  }
+  let st;
+  try {
+    st = fs.statSync(real);
+  } catch {
+    return res.status(404).json({ ok: false, error: 'That file is gone from disk' });
+  }
+  const { changed } = ADFLIX_FILES.updateIndexEntry(id, st.size, Math.round(st.mtimeMs));
+  ADFLIX_LIBRARY.list({ fresh: true });
+  const kind = adflixFiles.kindOfFile(id);
+  let probe = null;
+  if (kind === 'video' || kind === 'audio') {
+    probe = await adflixFiles.probeFile(real, kind);
+    ADFLIX_FILES.putProbe(id, st.size, Math.round(st.mtimeMs), probe);
+  }
+  const row = adflixClassifiedRows().find((r) => r.path === id);
+  res.json({ ok: true, changed, file: row || null, probe });
+});
+
+// POST /api/hub/adflix/library/file/local { id, fields } -> store the
+// owner's local field edit (never writes the library).
+app.post('/api/hub/adflix/library/file/local', (req, res) => {
+  if (!ADFLIX_LIBRARY) return adflixNotConfigured(res);
+  const body = req.body && typeof req.body === 'object' ? req.body : {};
+  const id = typeof body.id === 'string' ? body.id : '';
+  if (!ADFLIX_LIBRARY.get(id) && !ADFLIX_FILES.all().index[id]) {
+    return res.status(404).json({ ok: false, error: 'That file is not in the Adflix library' });
+  }
+  const row = ADFLIX_FILES.setLocal(id, body.fields);
+  if (!row) return res.status(400).json({ ok: false, error: 'No usable fields to save' });
+  res.json({ ok: true, local: row });
+});
+app.post('/api/hub/adflix/library/file/local/clear', (req, res) => {
+  if (!ADFLIX_LIBRARY) return adflixNotConfigured(res);
+  const body = req.body && typeof req.body === 'object' ? req.body : {};
+  const id = typeof body.id === 'string' ? body.id : '';
+  res.json({ ok: true, removed: ADFLIX_FILES.clearLocal(id) });
+});
+
+// GET /api/hub/adflix/library/export?format=csv|json -> the missing-
+// metadata list as a download.
+app.get('/api/hub/adflix/library/export', async (req, res) => {
+  if (!ADFLIX_LIBRARY) return adflixNotConfigured(res);
+  await adflixEnsureScanned();
+  const format = req.query.format === 'json' ? 'json' : 'csv';
+  const body = adflixFiles.exportMissing(adflixClassifiedRows(), format);
+  res.setHeader('Content-Type', format === 'json' ? 'application/json' : 'text/csv; charset=utf-8');
+  res.setHeader('Content-Disposition',
+    `attachment; filename="adflix-missing-metadata.${format}"`);
+  res.setHeader('Cache-Control', 'private, no-store');
+  res.send(body);
 });
 
 app.get('/api/folders', (_req, res) => {

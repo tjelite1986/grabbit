@@ -219,7 +219,8 @@
   // The Adflix section tabs, current one marked. Films is the existing
   // page; Studios/Performers are the P9 directories; Metadata is the
   // 3.1.2 TPDB search/picker.
-  function sectionTabs(current) {
+  function sectionTabs(current, counts = {}) {
+    const newCount = Number(counts && counts.libraryNew) || 0;
     return [
       { id: 'home', label: 'Home', href: '#/adflix' },
       { id: 'films', label: 'Films', href: '#/adflix/films' },
@@ -228,6 +229,7 @@
       { id: 'genres', label: 'Genres', href: '#/adflix/genres' },
       { id: 'history', label: 'History', href: '#/adflix/history' },
       { id: 'favourites', label: 'Favourites', href: '#/adflix/favourites' },
+      { id: 'library', label: newCount ? `Library (${newCount} new)` : 'Library', href: '#/adflix/library' },
       { id: 'metadata', label: 'Metadata', href: '#/adflix/metadata' },
     ].map((tab) => ({ ...tab, current: tab.id === current }));
   }
@@ -318,6 +320,7 @@
     if (head === 'favourites') return { view: 'favourites' };
     if (head === 'search') return { view: 'search' };
     if (head === 'metadata') return { view: 'metadata' };
+    if (head === 'library') return { view: 'library' };
     if (head === 'studio' && cleanName(name)) return { view: 'studio', name: cleanName(name) };
     if (head === 'performer' && cleanName(name)) return { view: 'performer', name: cleanName(name) };
     if (head === 'genre' && cleanName(name)) return { view: 'genre', name: cleanName(name) };
@@ -987,6 +990,79 @@
     return out.sort((a, b) => b.films - a.films || a.name.localeCompare(b.name));
   }
 
+
+  // --- Library manager (3.2.10) ---------------------------------------
+  // Pure shaping for the files/inbox/missing views and the in-film
+  // metadata panel. The server classifies; this only labels.
+  const LIBRARY_VIEWS = ['files', 'inbox', 'missing', 'orphans'];
+  function libraryHref({ view = 'files', missing = '' } = {}) {
+    const params = new URLSearchParams();
+    if (LIBRARY_VIEWS.includes(view) && view !== 'files') params.set('view', view);
+    if (missing) params.set('missing', missing);
+    return `#/adflix/library${params.toString() ? `?${params}` : ''}`;
+  }
+  const STATUS_LABELS = {
+    complete: 'Complete', partial: 'Partial', missing: 'No metadata',
+    broken: 'Broken / unplayable', unsupported: 'Unsupported format',
+    unrecognised: 'Not a listed film', orphan: 'Orphan',
+  };
+  const statusLabel = (status) => STATUS_LABELS[status] || status || '';
+  const BADGE_LABELS = {
+    tpdb: 'TPDB linked', override: 'Local edit', nfo: '.nfo',
+    broken: 'Broken', unsupported: 'Unsupported', unrecognised: 'Unrecognised',
+    orphan: 'Orphan',
+    'missing-poster': 'No poster', 'missing-performers': 'No performers',
+    'missing-studio': 'No studio', 'missing-genres': 'No genres',
+    'missing-plot': 'No plot', 'missing-date': 'No date', 'missing-nfo': 'No .nfo',
+  };
+  const badgeLabel = (badge) => BADGE_LABELS[badge] || badge;
+  const MISSING_FILTERS = [
+    ['everything', 'Missing anything'], ['poster', 'Missing poster'],
+    ['performers', 'Missing performers'], ['studio', 'Missing studio'],
+    ['genres', 'Missing genres'], ['plot', 'Missing plot'],
+    ['date', 'Missing date'], ['nfo', 'Missing .nfo'],
+  ];
+  function formatBytes(bytes) {
+    const n = Number(bytes);
+    if (!Number.isFinite(n) || n < 0) return '';
+    if (n < 1024) return `${n} B`;
+    const units = ['KB', 'MB', 'GB', 'TB'];
+    let v = n;
+    let u = -1;
+    do { v /= 1024; u += 1; } while (v >= 1024 && u < units.length - 1);
+    return `${v >= 100 ? Math.round(v) : v.toFixed(1)} ${units[u]}`;
+  }
+  const formatDate = (ms) => {
+    const n = Number(ms);
+    if (!Number.isFinite(n) || n <= 0) return '';
+    return new Date(n).toISOString().slice(0, 10);
+  };
+  // One file row as the table/grid shows it.
+  function fileRowView(row) {
+    const r = row && typeof row === 'object' ? row : {};
+    const probe = r.probe && typeof r.probe === 'object' ? r.probe : null;
+    return {
+      path: r.path || '', name: r.name || '', folder: r.folder || '',
+      kind: r.kind || 'other', ext: r.ext || '',
+      sizeText: formatBytes(r.size), modifiedText: formatDate(r.mtime),
+      durationText: probe && probe.durationSec ? durationText(probe.durationSec) : '',
+      codecText: probe
+        ? [probe.videoCodec, probe.width && probe.height ? `${probe.width}x${probe.height}` : null]
+          .filter(Boolean).join(' ')
+        : '',
+      status: r.meta ? r.meta.status : null,
+      statusText: r.meta ? statusLabel(r.meta.status) : '',
+      completeness: r.meta ? r.meta.completeness : null,
+      badges: r.meta && Array.isArray(r.meta.badges) ? r.meta.badges : [],
+      isNew: !!r.isNew, broken: !!r.broken, orphan: !!r.orphan,
+      duplicateHint: !!r.duplicateHint, playable: !!r.playable,
+      filmId: r.filmId || null,
+    };
+  }
+  // Queue position text, 1-based for the owner.
+  const queuePositionText = (index, total) => (total > 0 && index >= 0
+    ? `${index + 1} of ${total}` : 'Queue empty');
+
   const api = {
     foldText, filmText, filterFilms, studiosFromFilms, performersFromFilms,
     genresFromFilms, directoryView, pageView, studioHref, performerHref,
@@ -1006,6 +1082,9 @@
     genreInitial, genreCard, genreListView, GENRE_SORTS, GENRE_FILTERS,
     genreStats, relatedGenres, normGenreName, genreMappingSuggestion,
     genreGroupingSuggestions,
+    LIBRARY_VIEWS, libraryHref, STATUS_LABELS, statusLabel, BADGE_LABELS,
+    badgeLabel, MISSING_FILTERS, formatBytes, formatDate, fileRowView,
+    queuePositionText,
   };
   root.GrabbitAdflix = api;
   if (typeof module !== 'undefined' && module.exports) module.exports = api;

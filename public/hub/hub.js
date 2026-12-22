@@ -3235,7 +3235,7 @@
   // as the films page; nothing here reaches a general surface.
   function adflixTabs(current) {
     return h('div', { class: 'toolbar adflix-tabs', role: 'navigation', 'aria-label': 'Adflix sections' },
-      FLIX.sectionTabs(current).map((tab) => h('a', {
+      FLIX.sectionTabs(current, { libraryNew: state.libraryNew || 0 }).map((tab) => h('a', {
         class: `btn small ${tab.current ? '' : 'ghost'}`, href: tab.href,
         'aria-current': tab.current ? 'page' : null,
       }, tab.label)));
@@ -3243,6 +3243,7 @@
   function viewAdflix(params, r) {
     const sub = FLIX.resolveSub(r && r.sub);
     if (sub.view === 'metadata') return viewAdflixMetadata(params);
+    if (sub.view === 'library') return viewAdflixLibrary(params);
     if (sub.view === 'studios' || sub.view === 'performers' || sub.view === 'genres') return viewAdflixDirectory(sub.view);
     if (sub.view === 'performer') return viewAdflixPerformer(sub.name, params);
     if (sub.view === 'studio') return viewAdflixStudio(sub.name, params);
@@ -3277,6 +3278,7 @@
     return [
       ...adflixHead('home'),
       h('p', { class: 'lead' }, `${num(state.films.length)} films in the 18+ library on this server.`),
+      adflixHomeLibraryCard(),
       rows.map((row) => [
         h('h2', { class: 'film-row-h' }, h('a', { href: row.href }, row.title), ' ', filmPlayButtons(row.films)),
         h('div', { class: 'film-row' }, row.films.map((it) => filmTile(it))),
@@ -5069,6 +5071,7 @@
         video.studioParent ? h('span', { class: 'muted small' }, video.studioParent) : null,
         video.studioNetwork ? h('span', { class: 'muted small' }, video.studioNetwork) : null) : null,
       video.plot ? h('p', { class: 'adflix-video-plot' }, video.plot) : null,
+      owned ? filmMetaPanel(owned.filmId, localFilm) : null,
       infoTableNode(FLIX.videoInfoRows(video)),
     ];
   }
@@ -5448,6 +5451,7 @@
           h('span', { class: 'muted small' }, 'Genres:'),
           it.genres.map((g) => h('a', { class: 'chip', href: FLIX.genreHref(g) }, g))) : null,
         it.plot ? h('p', { class: 'film-plot' }, it.plot) : null,
+        filmMetaPanel(id, it),
         h('p', { class: 'muted small' }, 'Keyboard: space/k play, j/l or arrows seek, m mute, f fullscreen, t theatre, n next.')),
       rail);
     return [...head, watchRoot];
@@ -5459,6 +5463,788 @@
   // confirm button is the only write, and unlink removes the override
   // again. Without TPDB_API_KEY on the server the page says so plainly
   // instead of offering a search that cannot run.
+  // --- Adflix library manager (3.2.10) --------------------------------
+  // Files on disk (all of them), rescan diffs, the new-files inbox
+  // with a suggestion queue, the missing-metadata work queue, orphans
+  // and export. The server classifies and persists; this view only
+  // shapes and sends explicit owner actions. Nothing is auto-applied:
+  // every confirm, bulk-exact included, is a button the owner presses.
+  const libCache = { key: '', data: null, error: null, loading: false };
+  const metaPanels = {}; // filmId -> panel state (survives re-render)
+  const inboxWork = { index: 0, candidates: {}, exact: null, checking: false };
+  let adflixSummary = null;
+  let adflixSummaryLoading = false;
+  function loadAdflixSummary(force) {
+    if (adflixSummaryLoading || (adflixSummary && !force)) return;
+    adflixSummaryLoading = true;
+    api('/api/hub/adflix/library/summary')
+      .then((d) => {
+        adflixSummary = d.summary;
+        state.libraryNew = d.summary.newCount || 0;
+      })
+      .catch(() => { adflixSummary = null; })
+      .finally(() => {
+        adflixSummaryLoading = false;
+        if (route().id === 'adflix') render(false);
+      });
+  }
+  const postJson = (path, body) => api(path, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body || {}),
+  });
+  function reloadFilmsAndLibrary() {
+    state.films = null;
+    libCache.key = '';
+    libCache.data = null;
+    for (const k of Object.keys(videoPages)) delete videoPages[k];
+    loadFilms(true);
+    loadAdflixSummary(true);
+    render(false);
+  }
+  const badgeChips = (badges) => (badges && badges.length
+    ? h('span', { class: 'adflix-badges' }, badges.map((b) => h('span', {
+      class: `chip adflix-badge adflix-badge-${b.startsWith('missing-') ? 'missing' : b}`,
+    }, FLIX.badgeLabel(b))))
+    : null);
+  const completenessBar = (pct) => (pct === null || pct === undefined ? null
+    : h('span', { class: 'adflix-complete', title: `Metadata ${pct}% complete` },
+      h('span', { class: 'adflix-complete-bar' },
+        h('span', { style: `width: ${Math.max(0, Math.min(100, pct))}%` })),
+      h('span', { class: 'muted small' }, `${pct}%`)));
+  // One TPDB candidate card, front cover first (3.2.8), shared by the
+  // in-film panel, the inbox and the missing queue.
+  function candidateCard(c, onConfirm, label) {
+    const v = FLIX.candidateView(c);
+    return h('div', { class: `adflix-meta-card${v.isMovie ? ' adflix-meta-card-movie' : ''}` },
+      v.image
+        ? h('span', { class: 'adflix-meta-cover' },
+          h('img', { src: v.image, alt: '', loading: 'lazy', onerror: dropBrokenImg }),
+          v.coverLabel ? h('span', { class: 'chip adflix-back-label' }, v.coverLabel) : null)
+        : h('div', { class: 'adflix-meta-noimg', 'aria-hidden': 'true' },
+          v.heading.slice(0, 1).toUpperCase()),
+      h('div', { class: 'adflix-meta-body' },
+        h('p', { class: 'adflix-meta-title' }, `${v.mark} ${v.heading}`,
+          c.match === 'full' ? h('span', { class: 'chip adflix-exact-suggestion' }, 'Exact title') : null),
+        v.subline ? h('p', { class: 'muted small' }, v.subline) : null,
+        v.actors.length ? h('p', { class: 'muted small' }, v.actors.join(', ')) : null,
+        v.plot ? h('p', { class: 'muted small adflix-meta-plot' }, v.plot) : null,
+        h('button', { class: 'btn small', type: 'button', onclick: () => onConfirm(c) },
+          label || 'Use for this film')));
+  }
+  async function confirmFilmCandidate(filmId, candidate) {
+    await postJson('/api/hub/adflix/meta/confirm', {
+      targetType: 'film', target: filmId, candidate,
+    });
+    toast('TPDB metadata saved');
+    reloadFilmsAndLibrary();
+  }
+
+  // In-film metadata panel (video detail + watch page): search TPDB
+  // without leaving the film, unlink, edit local fields, re-scan the
+  // file, and the file-info table. Local edits and overrides live on
+  // the server; the library is never written.
+  function filmMetaPanel(filmId, film) {
+    const panel = metaPanels[filmId] || (metaPanels[filmId] = {
+      open: '', query: null, only: '', candidates: null, warnings: [],
+      error: null, searching: false, file: null, local: null, override: undefined,
+    });
+    const body = h('div', { class: 'adflix-film-meta-body' });
+    const paint = () => { body.replaceChildren(...panelBody()); };
+    const ensureFile = async () => {
+      if (panel.file) return panel.file;
+      const d = await api(`/api/hub/adflix/library/file?id=${encodeURIComponent(filmId)}`);
+      panel.file = d.file;
+      panel.local = d.local;
+      panel.override = d.override;
+      if (panel.query === null) panel.query = d.file.cleanTitle || (film && film.title) || '';
+      return d.file;
+    };
+    async function runSearch() {
+      panel.searching = true;
+      panel.error = null;
+      paint();
+      try {
+        const q = new URLSearchParams({ id: filmId });
+        if (panel.query) q.set('q', panel.query);
+        if (panel.only) q.set('only', panel.only);
+        const d = await api(`/api/hub/adflix/library/suggest?${q}`);
+        panel.candidates = d.candidates || [];
+        panel.warnings = d.warnings || [];
+        panel.query = d.query;
+      } catch (e) {
+        panel.error = e.message;
+        panel.candidates = [];
+      } finally {
+        panel.searching = false;
+        paint();
+      }
+    }
+    function panelBody() {
+      if (!panel.open) return [];
+      if (panel.open === 'search') {
+        const query = h('input', {
+          class: 'field', type: 'search', autocomplete: 'off',
+          value: panel.query === null ? (film && film.title) || '' : panel.query,
+          'aria-label': 'Metadata search',
+          oninput: (e) => { panel.query = e.target.value; },
+        });
+        const onlyBtn = (id, label) => h('button', {
+          class: `btn small ${panel.only === id ? '' : 'ghost'}`, type: 'button',
+          'aria-pressed': String(panel.only === id),
+          onclick: () => { panel.only = id; paint(); },
+        }, label);
+        return [
+          h('form', {
+            class: 'adsf-search adflix-meta-search',
+            onsubmit: (e) => { e.preventDefault(); runSearch(); },
+          }, query, h('button', { class: 'btn small', type: 'submit' }, 'Search TPDB')),
+          h('div', { class: 'toolbar' },
+            onlyBtn('', 'Scenes + movies'), onlyBtn('scene', 'Scenes only'),
+            onlyBtn('movie', 'Movies only')),
+          panel.searching ? h('p', { class: 'empty' }, 'Searching TPDB ...') : null,
+          panel.error ? h('p', { class: 'err' }, panel.error) : null,
+          (panel.warnings || []).map((w) => h('p', { class: 'muted small' }, w)),
+          panel.candidates && !panel.candidates.length && !panel.searching && !panel.error
+            ? h('p', { class: 'empty' }, 'No TPDB matches. Try a shorter or different search.')
+            : null,
+          panel.candidates && panel.candidates.length
+            ? h('div', { class: 'adflix-meta-grid' },
+              panel.candidates.map((c) => candidateCard(c,
+                (cand) => confirmFilmCandidate(filmId, cand).catch((e) => toast(e.message)))))
+            : null,
+          panel.candidates && panel.candidates.length
+            ? h('p', { class: 'muted small' }, 'Nothing is saved until you confirm a candidate.')
+            : null,
+        ].filter(Boolean);
+      }
+      if (panel.open === 'edit') {
+        const local = panel.local || {};
+        const field = (label, value, attrs = {}) => {
+          const input = h(attrs.area ? 'textarea' : 'input', {
+            class: 'field', value: value || '', 'aria-label': label, ...attrs.extra,
+          });
+          if (attrs.area) input.value = value || '';
+          return { input, node: h('label', { class: 'adflix-edit-field' }, label, input) };
+        };
+        const title = field('Title', local.title || (film && film.title));
+        const studio = field('Studio', local.studio || (film && (film.localStudio || film.studio)));
+        const date = field('Date (YYYY-MM-DD)', local.date || (film && film.date));
+        const genres = field('Genres (comma separated)',
+          (local.genres || (film && film.genres) || []).join(', '));
+        const actors = field('Performers (comma separated)',
+          (local.actors || (film && film.actors) || []).join(', '));
+        const plot = field('Plot', local.plot || (film && film.plot), { area: true });
+        return [
+          h('p', { class: 'muted small' },
+            'Local edits are stored on this server and layered over the library/TPDB metadata. The library files are never changed.'),
+          title.node, studio.node, date.node, genres.node, actors.node, plot.node,
+          h('div', { class: 'toolbar' },
+            h('button', {
+              class: 'btn small', type: 'button',
+              onclick: async () => {
+                try {
+                  const d = await postJson('/api/hub/adflix/library/file/local', {
+                    id: filmId,
+                    fields: {
+                      title: title.input.value, studio: studio.input.value,
+                      date: date.input.value, genres: genres.input.value,
+                      actors: actors.input.value, plot: plot.input.value,
+                    },
+                  });
+                  panel.local = d.local;
+                  toast('Local metadata saved');
+                  reloadFilmsAndLibrary();
+                } catch (e) { toast(e.message); }
+              },
+            }, 'Save local fields'),
+            panel.local ? h('button', {
+              class: 'btn small ghost', type: 'button',
+              onclick: async () => {
+                await postJson('/api/hub/adflix/library/file/local/clear', { id: filmId })
+                  .catch((e) => toast(e.message));
+                panel.local = null;
+                toast('Local edit removed');
+                reloadFilmsAndLibrary();
+              },
+            }, 'Remove local edit') : null),
+        ].filter(Boolean);
+      }
+      if (panel.open === 'info') {
+        const f = panel.file;
+        if (!f) return [h('p', { class: 'empty' }, 'Loading file info ...')];
+        const probe = f.probe || {};
+        const rows = [
+          ['Path', f.path], ['Folder', f.folder || '(root)'],
+          ['Size', FLIX.formatBytes(f.size)], ['Modified', FLIX.formatDate(f.mtime)],
+          ['Duration', probe.durationSec ? FLIX.durationText(probe.durationSec) : null],
+          ['Video codec', probe.videoCodec],
+          ['Resolution', probe.width && probe.height ? `${probe.width}x${probe.height}` : null],
+          ['Audio tracks', (probe.audio || []).map((a) =>
+            [a.codec, a.language, a.channels ? `${a.channels}ch` : null].filter(Boolean).join(' ')).join('; ') || null],
+          ['Subtitles', (probe.subtitles || []).map((a) =>
+            [a.codec, a.language].filter(Boolean).join(' ')).join('; ') || null],
+          ['Format', probe.format],
+          ['Probe', probe.broken ? `Broken: ${probe.error || 'unplayable'}` : probe.videoCodec ? 'OK' : 'Not probed'],
+          ['Metadata', f.meta ? `${FLIX.statusLabel(f.meta.status)} (${f.meta.completeness}%)` : null],
+        ].filter(([, v]) => v);
+        return [
+          h('table', { class: 'adflix-info-table' },
+            rows.map(([k, v]) => h('tr', null, h('th', null, k), h('td', null, String(v))))),
+          badgeChips(f.meta && f.meta.badges),
+        ].filter(Boolean);
+      }
+      return [];
+    }
+    const toggle = (id, label) => h('button', {
+      class: `btn small ${panel.open === id ? '' : 'ghost'}`, type: 'button',
+      'aria-expanded': String(panel.open === id),
+      onclick: async () => {
+        panel.open = panel.open === id ? '' : id;
+        paint();
+        if (panel.open) {
+          try { await ensureFile(); } catch (e) { panel.error = e.message; }
+          paint();
+        }
+      },
+    }, label);
+    const section = h('section', { class: 'adflix-film-meta', 'aria-label': 'Film metadata' },
+      h('div', { class: 'toolbar adflix-film-meta-bar' },
+        toggle('search', 'Search metadata'),
+        toggle('edit', 'Edit local fields'),
+        toggle('info', 'File info'),
+        h('button', {
+          class: 'btn small ghost', type: 'button',
+          onclick: async () => {
+            try {
+              const d = await postJson('/api/hub/adflix/library/file/rescan', { id: filmId });
+              panel.file = d.file;
+              toast(d.changed ? 'File changed on disk; index updated' : 'File re-scanned');
+              panel.open = 'info';
+              paint();
+              reloadFilmsAndLibrary();
+            } catch (e) { toast(e.message); }
+          },
+        }, 'Re-scan this file'),
+        film && film.override ? h('button', {
+          class: 'btn small ghost', type: 'button',
+          onclick: async () => {
+            await postJson('/api/hub/adflix/meta/unlink', { targetType: 'film', target: filmId })
+              .catch((e) => toast(e.message));
+            toast('TPDB metadata removed');
+            reloadFilmsAndLibrary();
+          },
+        }, 'Unlink TPDB') : null),
+      body);
+    paint();
+    return section;
+  }
+
+
+  // Home dashboard card (3.2.10): metadata completeness, new files,
+  // broken/orphans, and the Recently added files row.
+  function adflixHomeLibraryCard() {
+    loadAdflixSummary(false);
+    if (!adflixSummary) return null;
+    const comp = adflixSummary.completeness || {};
+    const missing = comp.missing || {};
+    const recent = adflixSummary.recentlyAdded || [];
+    return h('section', { class: 'adflix-lib-card', 'aria-label': 'Library metadata' },
+      h('div', { class: 'adflix-lib-card-main' },
+        h('h2', { class: 'film-row-h' }, h('a', { href: '#/adflix/library' }, 'Library & metadata')),
+        h('p', null,
+          h('strong', null, `Metadata ${comp.percent ?? 100}% complete`),
+          ` - ${num(comp.complete || 0)} of ${num(comp.videos || 0)} videos complete, `,
+          `${num(missing.everything || 0)} missing something, `,
+          `${num(comp.broken || 0)} broken, ${num(comp.orphans || 0)} orphans`),
+        completenessBar(comp.percent),
+        h('div', { class: 'toolbar' },
+          h('a', { class: 'btn small ghost', href: FLIX.libraryHref({ view: 'files' }) }, 'All files'),
+          h('a', { class: 'btn small ghost', href: FLIX.libraryHref({ view: 'inbox' }) },
+            adflixSummary.newCount ? `New files (${num(adflixSummary.newCount)})` : 'New files'),
+          h('a', { class: 'btn small ghost', href: FLIX.libraryHref({ view: 'missing' }) },
+            'Missing metadata'))),
+      recent.length ? [
+        h('h2', { class: 'film-row-h' }, 'Recently added files'),
+        h('div', { class: 'film-row adflix-recent-files' }, recent.map((r) => {
+          const film = r.filmId ? (state.films || []).find((f) => f.id === r.filmId) : null;
+          const img = film ? filmImage(film) : null;
+          const body = [
+            img ? h('img', { src: img, alt: '', loading: 'lazy', onerror: dropBrokenImg }) : null,
+            r.isNew ? h('span', { class: 'chip adflix-new' }, 'New') : null,
+            h('span', { class: 'cap' },
+              h('span', { class: 'film-cap-title' }, r.title),
+              h('span', { class: 'film-cap-sub' },
+                [r.studio, FLIX.formatDate(r.mtime),
+                  r.completeness !== null ? `${r.completeness}% metadata` : null]
+                  .filter(Boolean).join(' - '))),
+          ];
+          return r.filmId
+            ? h('a', { class: 'tile film-tile adflix-home-tile', href: FLIX.videoHref({ filmId: r.filmId }), title: r.path }, body)
+            : h('a', {
+              class: 'tile film-tile adflix-home-tile',
+              href: `#/adflix/library?q=${encodeURIComponent(r.name)}`, title: r.path,
+            }, body);
+        })),
+      ] : null);
+  }
+
+  function viewAdflixLibrary(params) {
+    const head = adflixHead('library');
+    const view = FLIX.LIBRARY_VIEWS.includes(params.get('view')) ? params.get('view') : 'files';
+    const viewBtn = (id, label) => h('a', {
+      class: `btn small ${view === id ? '' : 'ghost'}`,
+      href: FLIX.libraryHref({ view: id }),
+      'aria-current': view === id ? 'page' : null,
+    }, id === 'inbox' && state.libraryNew ? `${label} (${num(state.libraryNew)})` : label);
+    const scanLine = h('span', { class: 'muted small adflix-scan-line' });
+    const paintScan = (scan, summary) => {
+      if (!scan) return;
+      if (scan.state === 'running') {
+        scanLine.textContent = `Scanning ... ${num(scan.scanned)} files so far`;
+      } else if (scan.state === 'done' && scan.diff) {
+        scanLine.textContent = `Last scan: ${num(scan.total || 0)} files, `
+          + `${num(scan.diff.added)} new, ${num(scan.diff.changed)} changed, `
+          + `${num(scan.diff.removed)} removed${scan.truncated ? ' (bounded scan, truncated)' : ''}`;
+      } else if (summary && summary.scannedAt) {
+        scanLine.textContent = `Scanned ${summary.scannedAt.slice(0, 16).replace('T', ' ')}`
+          + (summary.lastDiff
+            ? ` - ${num(summary.lastDiff.added)} new, ${num(summary.lastDiff.changed)} changed, ${num(summary.lastDiff.removed)} removed`
+            : '');
+      }
+    };
+    const rescanBtn = h('button', {
+      class: 'btn small', type: 'button',
+      onclick: async () => {
+        rescanBtn.disabled = true;
+        try {
+          await postJson('/api/hub/adflix/library/scan', {});
+          const poll = async () => {
+            const d = await api('/api/hub/adflix/library/scan/status');
+            paintScan(d.scan, null);
+            if (d.scan.state === 'running') { setTimeout(poll, 800); return; }
+            rescanBtn.disabled = false;
+            if (d.scan.state === 'error') toast(`Scan failed: ${d.scan.error}`);
+            else {
+              toast('Library re-scanned');
+              libCache.key = '';
+              libCache.data = null;
+              loadAdflixSummary(true);
+              render(false);
+            }
+          };
+          poll();
+        } catch (e) {
+          rescanBtn.disabled = false;
+          toast(e.message);
+        }
+      },
+    }, 'Rescan for new files');
+    const summary = libCache.data && libCache.data.summary;
+    if (summary) paintScan(summary.scan, summary);
+    const shell = [
+      ...head,
+      h('p', { class: 'lead' },
+        'Every file in the Adflix library on disk, including unrecognised and unsupported ones. '
+        + 'The library is read-only; scan state, local edits and overrides live on this server.'),
+      h('div', { class: 'toolbar adflix-library-bar' },
+        viewBtn('files', 'All files'), viewBtn('inbox', 'New files'),
+        viewBtn('missing', 'Missing metadata'), viewBtn('orphans', 'Orphans'),
+        rescanBtn, scanLine,
+        h('a', { class: 'btn small ghost', href: '/api/hub/adflix/library/export?format=csv' },
+          'Export missing (CSV)'),
+        h('a', { class: 'btn small ghost', href: '/api/hub/adflix/library/export?format=json' },
+          'Export missing (JSON)')),
+    ];
+    if (view === 'inbox') return [...shell, adflixInboxView()];
+    if (view === 'missing') return [...shell, adflixMissingView(params)];
+    return [...shell, adflixFilesView(params, view === 'orphans')];
+  }
+
+  function libFetch(key, path) {
+    if (libCache.key === key && (libCache.data || libCache.loading)) {
+      return libCache.data;
+    }
+    libCache.key = key;
+    libCache.data = null;
+    libCache.error = null;
+    libCache.loading = true;
+    api(path)
+      .then((d) => {
+        if (libCache.key !== key) return;
+        libCache.data = d;
+        if (d.summary) state.libraryNew = d.summary.newCount || 0;
+        if (d.total !== undefined && path.includes('/inbox')) state.libraryNew = d.total;
+      })
+      .catch((e) => { if (libCache.key === key) libCache.error = e.message; })
+      .finally(() => {
+        libCache.loading = false;
+        if (route().id === 'adflix') render(false);
+      });
+    return null;
+  }
+
+  function fileTable(rows, layout) {
+    if (!rows.length) return h('p', { class: 'empty' }, 'No files match.');
+    if (layout === 'grid') {
+      return h('div', { class: 'adflix-file-grid' }, rows.map((r) => {
+        const v = FLIX.fileRowView(r);
+        return h('div', { class: 'adflix-file-card' },
+          h('p', { class: 'adflix-file-name', title: v.path }, v.name),
+          h('p', { class: 'muted small' }, [v.folder, v.sizeText, v.modifiedText].filter(Boolean).join(' - ')),
+          h('p', { class: 'muted small' }, [v.durationText, v.codecText, v.statusText].filter(Boolean).join(' - ')),
+          completenessBar(v.completeness),
+          badgeChips(v.badges),
+          fileRowActions(r));
+      }));
+    }
+    return h('div', { class: 'adflix-table-wrap' },
+      h('table', { class: 'adflix-file-table' },
+        h('thead', null, h('tr', null,
+          ['File', 'Folder', 'Size', 'Modified', 'Duration', 'Codec', 'Metadata', ''].map(
+            (label) => h('th', null, label)))),
+        h('tbody', null, rows.map((r) => {
+          const v = FLIX.fileRowView(r);
+          return h('tr', { class: v.broken ? 'adflix-row-broken' : '' },
+            h('td', { class: 'adflix-file-name', title: v.path },
+              v.name,
+              v.isNew ? h('span', { class: 'chip adflix-new' }, 'New') : null,
+              v.duplicateHint
+                ? h('span', { class: 'chip adflix-dupe-hint', title: 'Another file has the exact same name and size' }, 'Possible duplicate')
+                : null),
+            h('td', null, v.folder || '(root)'),
+            h('td', null, v.sizeText),
+            h('td', null, v.modifiedText),
+            h('td', null, v.durationText || '-'),
+            h('td', null, v.codecText || '-'),
+            h('td', null, v.statusText || '-',
+              completenessBar(v.completeness), badgeChips(v.badges)),
+            h('td', null, fileRowActions(r)));
+        }))));
+  }
+  function fileRowActions(r) {
+    const actions = [];
+    if (r.filmId) {
+      actions.push(h('a', { class: 'btn small ghost', href: FLIX.videoHref({ filmId: r.filmId }) }, 'Open'));
+      actions.push(h('a', { class: 'btn small ghost', href: FLIX.watchHref(r.filmId) }, 'Watch'));
+    }
+    if (r.kind === 'video') {
+      actions.push(h('a', {
+        class: 'btn small ghost',
+        href: FLIX.metadataHref({ kind: 'film', target: r.filmId || r.path }),
+      }, 'Metadata'));
+    }
+    return actions.length ? h('span', { class: 'adflix-file-actions' }, actions) : null;
+  }
+
+  function adflixFilesView(params, orphansOnly) {
+    const q = new URLSearchParams();
+    for (const k of ['q', 'status', 'folder', 'ext', 'kind', 'missing', 'sort', 'dir', 'page', 'perPage', 'minSize', 'maxSize']) {
+      if (params.get(k)) q.set(k, params.get(k));
+    }
+    if (orphansOnly) q.set('status', 'orphan');
+    const key = `files:${q}`;
+    const data = libFetch(key, `/api/hub/adflix/library/files?${q}`);
+    if (!data) {
+      return libCache.error
+        ? h('p', { class: 'err' }, libCache.error)
+        : h('p', { class: 'empty' }, 'Loading library files ... (the first scan takes a while)');
+    }
+    const summary = data.summary || {};
+    const comp = summary.completeness || {};
+    const withParams = (changes) => {
+      const n = new URLSearchParams(params);
+      for (const [k, v] of Object.entries(changes)) {
+        if (v) n.set(k, v); else n.delete(k);
+      }
+      if (!('page' in changes)) n.delete('page');
+      return `#/adflix/library${n.toString() ? `?${n}` : ''}`;
+    };
+    const search = h('input', {
+      class: 'field small', type: 'search', value: params.get('q') || '',
+      placeholder: 'Search filename or path', 'aria-label': 'Search files',
+    });
+    const pick = (name, label, options, value) => h('select', {
+      class: 'field small', 'aria-label': label,
+      onchange: (e) => { location.hash = withParams({ [name]: e.target.value }); },
+    }, options.map(([v, text]) => h('option', { value: v, selected: v === value }, text)));
+    const layout = params.get('layout') === 'grid' ? 'grid' : 'table';
+    return h('div', null,
+      h('div', { class: 'adflix-lib-summary' },
+        h('p', null,
+          h('strong', null, `${num(summary.totalFiles || 0)} files`),
+          ` - ${num(comp.videos || 0)} videos, metadata ${comp.percent ?? 100}% complete overall, `,
+          `${num(comp.complete || 0)} complete, ${num(comp.broken || 0)} broken, `,
+          `${num(comp.unsupported || 0)} unsupported, ${num(comp.orphans || 0)} orphans, `,
+          `${num(summary.newCount || 0)} new`),
+        completenessBar(comp.percent)),
+      orphansOnly
+        ? h('p', { class: 'muted small' },
+          'Orphan .nfo and poster files with no video beside them. Nothing is deleted; rename or remove them on disk if they are leftovers.')
+        : h('div', { class: 'toolbar adflix-file-filters' },
+          h('form', {
+            class: 'adsf-search',
+            onsubmit: (e) => { e.preventDefault(); location.hash = withParams({ q: search.value.trim() }); },
+          }, search),
+          pick('status', 'Metadata status', [
+            ['', 'Any status'], ['complete', 'Complete'], ['partial', 'Partial'],
+            ['missing', 'No metadata'], ['broken', 'Broken'],
+            ['unsupported', 'Unsupported'], ['unrecognised', 'Unrecognised'],
+            ['orphan', 'Orphan'],
+          ], params.get('status') || ''),
+          pick('missing', 'Missing field', [
+            ['', 'Missing: any'], ...FLIX.MISSING_FILTERS,
+          ], params.get('missing') || ''),
+          pick('kind', 'File kind', [
+            ['', 'Any kind'], ['video', 'Video'], ['image', 'Image'],
+            ['nfo', '.nfo'], ['subtitle', 'Subtitle'], ['audio', 'Audio'], ['other', 'Other'],
+          ], params.get('kind') || ''),
+          pick('folder', 'Folder', [
+            ['', 'All folders'], ...(summary.folders || []).map((f) => [f, f]),
+          ], params.get('folder') || ''),
+          pick('ext', 'Extension', [
+            ['', 'Any extension'], ...(summary.exts || []).map((e) => [e, `.${e}`]),
+          ], params.get('ext') || ''),
+          pick('sort', 'Sort', [
+            ['modified', 'Modified'], ['name', 'Name'], ['path', 'Path'],
+            ['size', 'Size'], ['completeness', 'Completeness'], ['duration', 'Duration'],
+          ], params.get('sort') || 'modified'),
+          pick('dir', 'Direction', [['desc', 'Descending'], ['asc', 'Ascending']],
+            params.get('dir') || 'desc'),
+          h('a', {
+            class: `btn small ${layout === 'table' ? '' : 'ghost'}`,
+            href: withParams({ layout: '' }),
+          }, 'Table'),
+          h('a', {
+            class: `btn small ${layout === 'grid' ? '' : 'ghost'}`,
+            href: withParams({ layout: 'grid' }),
+          }, 'Grid')),
+      h('p', { class: 'muted small' },
+        `${num(data.total)} files - page ${num(data.page)} of ${num(data.pages)}`),
+      fileTable(data.rows || [], layout),
+      h('div', { class: 'toolbar' },
+        data.page > 1
+          ? h('a', { class: 'btn small ghost', href: withParams({ page: String(data.page - 1) }) }, 'Previous page')
+          : null,
+        data.page < data.pages
+          ? h('a', { class: 'btn small ghost', href: withParams({ page: String(data.page + 1) }) }, 'Next page')
+          : null));
+  }
+
+  function adflixInboxView() {
+    const data = libFetch('inbox', '/api/hub/adflix/library/inbox');
+    if (!data) {
+      return libCache.error
+        ? h('p', { class: 'err' }, libCache.error)
+        : h('p', { class: 'empty' }, 'Loading new files ...');
+    }
+    const rows = data.rows || [];
+    if (!rows.length) {
+      return h('p', { class: 'empty' },
+        'No new files. Rescan after adding films and they will land here.');
+    }
+    inboxWork.index = Math.max(0, Math.min(rows.length - 1, inboxWork.index));
+    const current = rows[inboxWork.index];
+    const exactReady = inboxWork.exact && inboxWork.exact.length;
+    const workBody = h('div', { class: 'adflix-inbox-work' });
+    const paintWork = () => {
+      const found = inboxWork.candidates[current.path];
+      workBody.replaceChildren(
+        h('h3', null, `Suggestion queue: ${FLIX.queuePositionText(inboxWork.index, rows.length)}`),
+        h('p', { class: 'adflix-file-name', title: current.path }, current.name),
+        h('p', { class: 'muted small' },
+          [current.folder, FLIX.formatBytes(current.size), FLIX.formatDate(current.mtime),
+            current.meta ? `${FLIX.statusLabel(current.meta.status)} (${current.meta.completeness}%)` : null]
+            .filter(Boolean).join(' - ')),
+        badgeChips(current.meta && current.meta.badges),
+        h('div', { class: 'toolbar' },
+          h('button', {
+            class: 'btn small ghost', type: 'button', disabled: inboxWork.index === 0 || null,
+            onclick: () => { inboxWork.index -= 1; render(false); },
+          }, 'Previous'),
+          h('button', {
+            class: 'btn small ghost', type: 'button',
+            disabled: inboxWork.index >= rows.length - 1 || null,
+            onclick: () => { inboxWork.index += 1; render(false); },
+          }, 'Next'),
+          data.tpdbConfigured && current.kind === 'video' ? h('button', {
+            class: 'btn small', type: 'button',
+            onclick: async () => {
+              workBody.replaceChildren(h('p', { class: 'empty' }, 'Searching TPDB ...'));
+              try {
+                const d = await api(`/api/hub/adflix/library/suggest?id=${encodeURIComponent(current.path)}`);
+                inboxWork.candidates[current.path] = d;
+              } catch (e) {
+                inboxWork.candidates[current.path] = { error: e.message, candidates: [] };
+              }
+              paintWork();
+            },
+          }, `Find metadata for "${current.cleanTitle}"`) : null,
+          h('button', {
+            class: 'btn small ghost', type: 'button',
+            onclick: async () => {
+              await postJson('/api/hub/adflix/library/inbox/seen', { paths: [current.path] });
+              toast('Marked seen');
+              libCache.key = ''; libCache.data = null; render(false);
+            },
+          }, 'Mark seen / skip'),
+          h('button', {
+            class: 'btn small ghost', type: 'button',
+            onclick: async () => {
+              await postJson('/api/hub/adflix/library/inbox/dismiss', { paths: [current.path] });
+              toast('Dismissed');
+              libCache.key = ''; libCache.data = null; render(false);
+            },
+          }, 'Dismiss')),
+        found && found.error ? h('p', { class: 'err' }, found.error) : null,
+        found && found.candidates && found.candidates.length
+          ? h('div', { class: 'adflix-meta-grid' }, found.candidates.map((c) =>
+            candidateCard(c, (cand) => confirmFilmCandidate(current.path, cand)
+              .catch((e) => toast(e.message)))))
+          : found ? h('p', { class: 'empty' }, 'No TPDB matches for the cleaned title.') : null);
+    };
+    paintWork();
+    return h('div', null,
+      h('p', null, h('strong', null, `${num(rows.length)} new files`),
+        ' since the last scan. Confirm metadata one by one, or check for single exact-title matches first.'),
+      data.tpdbConfigured ? h('div', { class: 'toolbar' },
+        h('button', {
+          class: 'btn small ghost', type: 'button', disabled: inboxWork.checking || null,
+          onclick: async () => {
+            inboxWork.checking = true;
+            inboxWork.exact = [];
+            render(false);
+            for (const row of rows.filter((r) => r.kind === 'video' && r.filmId)) {
+              try {
+                const d = await api(`/api/hub/adflix/library/suggest?id=${encodeURIComponent(row.path)}`);
+                inboxWork.candidates[row.path] = d;
+                if (d.exactSingle) {
+                  inboxWork.exact.push({
+                    id: row.path,
+                    candidate: d.candidates.find((c) => c.match === 'full'),
+                  });
+                }
+              } catch { /* one failure does not stop the check */ }
+            }
+            inboxWork.checking = false;
+            toast(inboxWork.exact.length
+              ? `${inboxWork.exact.length} single exact-title matches found`
+              : 'No single exact-title matches');
+            render(false);
+          },
+        }, inboxWork.checking ? 'Checking exact matches ...' : 'Check exact-title matches'),
+        exactReady ? h('button', {
+          class: 'btn small', type: 'button',
+          onclick: async () => {
+            try {
+              const d = await postJson('/api/hub/adflix/library/bulk-exact',
+                { items: inboxWork.exact });
+              toast(`${d.confirmed.length} exact matches confirmed`
+                + (d.refused.length ? `, ${d.refused.length} refused` : ''));
+              inboxWork.exact = null;
+              reloadFilmsAndLibrary();
+            } catch (e) { toast(e.message); }
+          },
+        }, `Confirm ${num(inboxWork.exact.length)} exact matches`) : null) : null,
+      workBody,
+      h('div', { class: 'toolbar' },
+        h('button', {
+          class: 'btn small ghost', type: 'button',
+          onclick: async () => {
+            await postJson('/api/hub/adflix/library/inbox/seen', { all: true });
+            libCache.key = ''; libCache.data = null; render(false);
+          },
+        }, 'Mark all seen')),
+      fileTable(rows, 'table'));
+  }
+
+  function adflixMissingView(params) {
+    const missing = params.get('missing') || '';
+    const key = `missing:${missing}`;
+    const data = libFetch(key,
+      `/api/hub/adflix/library/missing${missing ? `?missing=${encodeURIComponent(missing)}` : ''}`);
+    const chips = h('div', { class: 'toolbar adflix-missing-chips' },
+      FLIX.MISSING_FILTERS.map(([id, label]) => h('a', {
+        class: `btn small ${(data && data.missing === id) || missing === id ? '' : 'ghost'}`,
+        href: FLIX.libraryHref({ view: 'missing', missing: id }),
+      }, label)));
+    if (!data) {
+      return h('div', null, chips, libCache.error
+        ? h('p', { class: 'err' }, libCache.error)
+        : h('p', { class: 'empty' }, 'Loading missing-metadata queue ...'));
+    }
+    const comp = (data.summary && data.summary.completeness) || {};
+    const current = data.current;
+    const workBody = h('div', { class: 'adflix-missing-work' });
+    const queueAction = async (body) => {
+      await postJson('/api/hub/adflix/library/queue', body).catch((e) => toast(e.message));
+      libCache.key = ''; libCache.data = null; render(false);
+    };
+    if (current) {
+      const found = inboxWork.candidates[current.path];
+      workBody.replaceChildren(
+        h('h3', null, `Work queue: ${FLIX.queuePositionText(data.index, data.total)}`,
+          data.skipped ? h('span', { class: 'muted small' }, ` (${num(data.skipped)} skipped)`) : null),
+        h('p', { class: 'adflix-file-name', title: current.path }, current.name),
+        h('p', { class: 'muted small' },
+          [current.folder, FLIX.formatBytes(current.size), FLIX.formatDate(current.mtime)]
+            .filter(Boolean).join(' - ')),
+        completenessBar(current.meta && current.meta.completeness),
+        badgeChips(current.meta && current.meta.badges),
+        h('div', { class: 'toolbar' },
+          data.prevId ? h('button', {
+            class: 'btn small ghost', type: 'button',
+            onclick: () => queueAction({ action: 'goto', missing: data.missing, at: data.prevId }),
+          }, 'Previous') : null,
+          data.nextId ? h('button', {
+            class: 'btn small ghost', type: 'button',
+            onclick: () => queueAction({ action: 'goto', missing: data.missing, at: data.nextId }),
+          }, 'Next') : null,
+          h('button', {
+            class: 'btn small ghost', type: 'button',
+            onclick: () => queueAction({ action: 'skip', missing: data.missing, at: current.path }),
+          }, 'Skip for now'),
+          h('button', {
+            class: 'btn small ghost', type: 'button',
+            onclick: () => queueAction({ action: 'reset', missing: data.missing }),
+          }, 'Restart queue'),
+          current.filmId ? h('a', {
+            class: 'btn small ghost', href: FLIX.videoHref({ filmId: current.filmId }),
+          }, 'Open film') : null,
+          data.summary && data.summary.tpdbConfigured && current.kind === 'video'
+            ? h('button', {
+              class: 'btn small', type: 'button',
+              onclick: async () => {
+                workBody.replaceChildren(h('p', { class: 'empty' }, 'Searching TPDB ...'));
+                try {
+                  const d = await api(`/api/hub/adflix/library/suggest?id=${encodeURIComponent(current.path)}`);
+                  inboxWork.candidates[current.path] = d;
+                } catch (e) {
+                  inboxWork.candidates[current.path] = { error: e.message, candidates: [] };
+                }
+                libCache.key = ''; libCache.data = null; render(false);
+              },
+            }, `Find metadata for "${current.cleanTitle}"`) : null),
+        found && found.error ? h('p', { class: 'err' }, found.error) : null,
+        found && found.candidates && found.candidates.length
+          ? h('div', { class: 'adflix-meta-grid' }, found.candidates.map((c) =>
+            candidateCard(c, (cand) => confirmFilmCandidate(current.path, cand)
+              .catch((e) => toast(e.message)))))
+          : found ? h('p', { class: 'empty' }, 'No TPDB matches for the cleaned title.') : null);
+    }
+    return h('div', null,
+      chips,
+      h('p', null,
+        h('strong', null, `Metadata ${comp.percent ?? 100}% complete`),
+        ` across ${num(comp.videos || 0)} videos; ${num(data.total)} in this queue. `,
+        'Position and skips are saved on the server, so the queue resumes where you left it.'),
+      current ? workBody
+        : h('p', { class: 'empty' },
+          data.skipped
+            ? 'Queue finished apart from skipped films. Restart the queue to revisit them.'
+            : 'Nothing missing here. The library metadata is complete for this filter.'));
+  }
+
   function viewAdflixMetadata(params) {
     if (!state.films && !state.filmsError) loadFilms(false);
     const head = adflixHead('metadata');

@@ -661,13 +661,15 @@ function createProvider({
     // with its kind. If one side fails the other still answers, with
     // the failure named in `warnings`; a rate limit or a missing key
     // stops the whole search instead of spending more requests.
-    async searchFilms(query) {
+    // only: 'scene' | 'movie' searches one side (3.2.10 in-film
+    // toggle); anything else searches both, as before.
+    async searchFilms(query, { only = null } = {}) {
       const q = clean(query, 200);
       if (!q) return { candidates: [], warnings: [] };
       const sides = [
         ['scene', '/scenes', { parse: q, per_page: String(PER_PAGE) }],
         ['movie', '/movies', { parse: q, per_page: String(PER_PAGE) }],
-      ];
+      ].filter(([kind]) => !only || kind === only);
       const settled = await Promise.allSettled(
         sides.map(([kind, pathname, params]) => get(pathname, params)
           .then((rows) => rows.map((r) => sceneCandidate(r, kind)).filter(Boolean))),

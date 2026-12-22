@@ -23,7 +23,7 @@ const STATE = {
 
 test('tabs and routes cover every Adflix page', () => {
   assert.deepEqual(FLIX.sectionTabs('home').map((t) => t.id),
-    ['home', 'films', 'studios', 'performers', 'genres', 'history', 'favourites', 'metadata']);
+    ['home', 'films', 'studios', 'performers', 'genres', 'history', 'favourites', 'library', 'metadata']);
   assert.equal(FLIX.sectionTabs('watch').some((t) => t.current), false);
   assert.deepEqual(FLIX.resolveSub([]), { view: 'home' });
   assert.deepEqual(FLIX.resolveSub(['films']), { view: 'films' });

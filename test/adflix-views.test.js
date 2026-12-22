@@ -139,7 +139,7 @@ test('addresses, tabs and sub-route resolution', () => {
   assert.equal(FLIX.filmsHref({ actor: 'Jane Doe' }), '#/adflix/films?actor=Jane+Doe');
   assert.equal(FLIX.filmsHref({}), '#/adflix/films');
   assert.deepEqual(FLIX.sectionTabs('studios').map((t) => [t.id, t.current]),
-    [['home', false], ['films', false], ['studios', true], ['performers', false], ['genres', false], ['history', false], ['favourites', false], ['metadata', false]]);
+    [['home', false], ['films', false], ['studios', true], ['performers', false], ['genres', false], ['history', false], ['favourites', false], ['library', false], ['metadata', false]]);
   assert.deepEqual(FLIX.resolveSub([]), { view: 'home' });
   assert.deepEqual(FLIX.resolveSub(['studios']), { view: 'studios' });
   assert.deepEqual(FLIX.resolveSub(['performers']), { view: 'performers' });
@@ -194,7 +194,7 @@ test('shell: model loads before hub.js, service worker and revalidate carry it',
   const at = html.indexOf('<script src="/hub/adflix.js"></script>');
   assert.ok(at > 0 && at < html.indexOf('<script src="/hub/hub.js"></script>'));
   const sw = read('public/sw.js');
-  assert.match(sw, /const CACHE = 'grabbit-v54';/);
+  assert.match(sw, /const CACHE = 'grabbit-v55';/);
   assert.match(sw, /'\/hub\/adflix\.js',/);
   assert.match(read('server.js'), /'adflix\.js',/, 'the model file is revalidated like its neighbours');
 });
