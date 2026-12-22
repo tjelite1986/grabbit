@@ -232,6 +232,6 @@ test('hub wiring: queue, table, honest states, gaps stated, shell updated', () =
   assert.match(serverJs, /caption: q\.caption/);
   assert.match(read('public/hub/index.html'), /\/hub\/metadata\.js/);
   const sw = read('public/sw.js');
-  assert.match(sw, /const CACHE = 'grabbit-v55';/);
+  assert.match(sw, /const CACHE = 'grabbit-v56';/);
   assert.match(sw, /'\/hub\/metadata\.js',/);
 });

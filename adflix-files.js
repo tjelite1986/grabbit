@@ -1,5 +1,5 @@
 'use strict';
-// Adflix library manager (3.2.10): every file on disk, scan diffs,
+// Adflix library manager (3.2.11): every file on disk, scan diffs,
 // metadata completeness, the missing-metadata work queue, local field
 // edits and file probing.
 //
@@ -62,36 +62,141 @@ function kindOfFile(name) {
 }
 
 // A filename cleaned for a metadata search: no extension, no release
-// tags or quality tokens, no studio/date prefix, separators as spaces.
-// "Studio.Example.2024-06-25.Night.Shift.1080p.WEB-DL.x264.mp4" with
-// studio "Studio Example" -> "Night Shift". Deterministic; the owner
-// can still edit the query before searching.
+// tags or quality tokens, no site/studio/date prefix, separators as
+// spaces. "Studio.Example.2024-06-25.Night.Shift.1080p.WEB-DL.x264.mp4"
+// with studio "Studio Example" -> "Night Shift". The date found in the
+// name is kept as a separate hint, never folded into the query. A
+// title with no usable Latin letters falls back to the film folder
+// name, then the studio, so the search still has something to aim at.
+// Deterministic; the owner can still edit the query before searching.
 const RELEASE_TOKENS = new Set([
-  '1080p', '720p', '480p', '2160p', '4k', 'uhd', 'hdr', 'web', 'webdl',
-  'webrip', 'dl', 'bluray', 'blu', 'ray', 'brrip', 'dvdrip', 'hdtv', 'x264',
-  'x265', 'h264', 'h265', 'hevc', 'avc', 'aac', 'ac3', 'dts', 'mp4',
-  'mkv', 'proper', 'repack', 'internal', 'limited', 'xxx', 'sd', 'hd',
-  'fhd', 'remux', 'extended', 'uncut', 'multi', 'subs', 'subbed',
+  '1080p', '720p', '480p', '2160p', '1440p', '576p', '540p', '360p',
+  '240p', '4k', '8k', 'uhd', 'hdr', 'hdr10', 'sdr', 'dv', 'dovi',
+  '10bit', '8bit', 'web', 'webdl', 'webrip', 'webhd', 'dl', 'bluray',
+  'blu', 'ray', 'brrip', 'bdrip', 'dvdrip', 'dvdscr', 'hdrip', 'hdtv',
+  'x264', 'x265', 'h264', 'h265', 'hevc', 'avc', 'xvid', 'divx', 'aac',
+  'ac3', 'dts', 'atmos', 'truehd', 'mp4', 'mkv', 'avi', 'proper',
+  'repack', 'internal', 'limited', 'xxx', 'sd', 'hd', 'fhd', 'remux',
+  'extended', 'uncut', 'multi', 'subs', 'subbed', 'imax', 'reencoded',
 ]);
-function cleanTitle(filename, studio) {
-  let t = stemOf(String(filename || '').split('/').pop() || '');
+const SITE_PREFIX = /^(?:www[._ -]+)?[a-z0-9][a-z0-9-]*[._ -]+(?:com|net|org|io|tv|me|co|xyz|info|site|club)\b[._ -]*/i;
+const PART_MARKER = /(?:^|[ ._-])(?:cd|dvd|disc|disk|part|pt)[ ._-]?\d{1,2}(?=$|[ ._-])/i;
+
+function dateHintOf(text) {
+  const t = String(text || '');
+  let m = /\b((?:19|20)\d{2})[-._ ](0[1-9]|1[0-2])[-._ ]([0-3]\d)\b/.exec(t);
+  if (m) return `${m[1]}-${m[2]}-${m[3]}`;
+  m = /\b([0-3]\d)[-._ ](0[1-9]|1[0-2])[-._ ]((?:19|20)\d{2})\b/.exec(t);
+  if (m) return `${m[3]}-${m[2]}-${m[1]}`;
+  return null;
+}
+
+const STRONG_RELEASE = new Set([
+  '1080p', '720p', '480p', '2160p', '1440p', '576p', '4k', '8k', 'uhd',
+  'webdl', 'webrip', 'bluray', 'brrip', 'bdrip', 'dvdrip', 'hdrip',
+  'x264', 'x265', 'h264', 'h265', 'hevc', 'xvid', 'remux',
+]);
+function cleanWords(raw, studio) {
+  let t = String(raw || '');
+  t = t.replace(/-(poster|thumb|fanart|backdrop|cover)$/i, '');
+  // Dates anywhere in the name are a hint, not title words.
+  t = t.replace(/\b(?:19|20)\d{2}[-._ ](?:0[1-9]|1[0-2])[-._ ][0-3]\d\b/g, ' ')
+    .replace(/\b[0-3]\d[-._ ](?:0[1-9]|1[0-2])[-._ ](?:19|20)\d{2}\b/g, ' ');
   t = t.replace(/\[[^\]]*\]/g, ' ').replace(/\([^)]*\)/g, ' ');
-  // Separators first so the studio/date prefix rules see words.
   t = t.replace(/[._]+/g, ' ').replace(/\s+/g, ' ').trim();
-  const fromName = titleFromName(t.replace(/ - /g, ' - '), studio);
+  t = t.replace(SITE_PREFIX, '');
+  const fromName = titleFromName(t, studio);
   t = fromName.title;
   const st = String(studio || '').replace(/[._]+/g, ' ').trim().toLowerCase();
   if (st && t.toLowerCase().startsWith(st)) {
     t = t.slice(st.length).replace(/^[\s-]+/, '');
   }
   t = t.replace(/^\d{4}-\d{2}-\d{2}\s*-?\s*/, '');
-  const words = t.split(/[\s-]+/).filter(Boolean)
-    .filter((w) => !RELEASE_TOKENS.has(w.toLowerCase()));
-  // A trailing year is search noise once the title stands alone, but
-  // only drop it when real title words remain.
+  t = t.replace(PART_MARKER, ' ');
+  // A trailing "-GROUP" release tag: only when a release token is
+  // present, so a real hyphenated title word survives.
+  const hadRelease = t.split(/[\s-]+/)
+    .some((w) => RELEASE_TOKENS.has(w.toLowerCase()));
+  if (hadRelease) t = t.replace(/-[A-Za-z0-9]{2,}$/, '');
+  let split = t.split(/[\s-]+/).filter(Boolean);
+  // Everything from the first strong release token on is tags/group.
+  const cut = split.findIndex((w, i) => i > 0
+    && (STRONG_RELEASE.has(w.toLowerCase()) || /^\d{3,4}p$/i.test(w)));
+  if (cut > 0) split = split.slice(0, cut);
+  const words = split
+    .filter((w) => !RELEASE_TOKENS.has(w.toLowerCase())
+      && !/^\d{3,4}p$/i.test(w) && !/^\d+k$/i.test(w)
+      && !/^(?:19|20)\d{2}[-/]\d{2}[-/]\d{2}$/.test(w));
   if (words.length > 1 && /^(19|20)\d{2}$/.test(words[words.length - 1])) words.pop();
-  const out = words.join(' ').trim();
-  return out || stemOf(String(filename || '').split('/').pop() || '');
+  return words.join(' ').trim();
+}
+
+const latinShare = (t) => {
+  const letters = String(t || '').match(/\p{L}/gu) || [];
+  if (!letters.length) return 0;
+  const latin = letters.filter((c) => /[A-Za-zÀ-ÖØ-öø-ÿ]/.test(c)).length;
+  return latin / letters.length;
+};
+
+function cleanTitleInfo(filename, studio, folder = '') {
+  const base = String(filename || '').split('/').pop() || '';
+  const stem = stemOf(base);
+  const dateHint = dateHintOf(stem);
+  let query = cleanWords(stem, studio);
+  let source = 'filename';
+  const folderLeaf = String(folder || '').split('/').filter(Boolean).pop() || '';
+  const usableFolder = folderLeaf && !/^(video_ts|audio_ts)$/i.test(folderLeaf)
+    ? cleanWords(folderLeaf, studio) : '';
+  if (!query || latinShare(query) < 0.4 || (query.match(/[A-Za-z]/g) || []).length < 2) {
+    if (usableFolder && latinShare(usableFolder) >= 0.4) {
+      query = usableFolder;
+      source = 'folder';
+    } else if (studio && String(studio).trim()) {
+      query = String(studio).trim();
+      source = 'studio';
+    } else if (!query) {
+      query = stem;
+      source = 'filename';
+    }
+  }
+  return { query, dateHint, source };
+}
+
+function cleanTitle(filename, studio, folder = '') {
+  return cleanTitleInfo(filename, studio, folder).query;
+}
+
+// Normalised stem for sidecar pairing: artwork suffixes, copy numbers
+// ("Film (1)"), part markers, quality/codec/group tags and separators
+// all fold away, so "Film.1080p.WEB-DL.x264-GRP-poster.jpg" pairs with
+// "Film (1).mp4".
+function normalisedStem(name) {
+  let stem = stemOf(String(name || '').split('/').pop() || '');
+  stem = stem.replace(/-(poster|thumb|fanart|backdrop|cover|folder)$/i, '');
+  return cleanWords(stem, '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+}
+
+// "Film CD1" / "Film.part2" / "Film - Disc 1" -> { base, part }.
+function partInfo(name) {
+  const stem = stemOf(String(name || '').split('/').pop() || '');
+  const m = /(?:^|[ ._-])(cd|dvd|disc|disk|part|pt)[ ._-]?(\d{1,2})(?=$|[ ._-])/i.exec(stem);
+  if (!m) return null;
+  const base = stem.slice(0, m.index).replace(/[ ._-]+$/, '').trim();
+  if (!base) return null;
+  return { base, part: Number(m[2]), marker: m[1].toLowerCase() };
+}
+
+// DVD structure: a VIDEO_TS folder (VTS_*.VOB/.IFO/.BUP inside), or
+// loose VTS/VIDEO_TS system files in the film folder itself. Returns
+// the film folder the DVD belongs to, or null.
+function dvdFolderOf(file) {
+  const segs = String(file.folder || '').split('/').filter(Boolean);
+  const at = segs.findIndex((seg) => /^video_ts$/i.test(seg));
+  if (at >= 0) return segs.slice(0, at).join('/');
+  if (/^(video_ts|vts_\d+(_\d+)?)\.(vob|ifo|bup)$/i.test(file.name || '')) {
+    return file.folder || '';
+  }
+  return null;
 }
 
 // One bounded walk of the whole library root. -> { files, truncated,
@@ -224,6 +329,19 @@ function metadataStatus({ film = null, override = null, local = null, hasNfo = f
 // metadata status for videos, orphan flags for .nfo/poster files with
 // no video beside them, the exact size+name duplicate hint (never a
 // delete suggestion), probe results and new-file flags.
+//
+// Grouping (3.2.11): a DVD structure (VIDEO_TS/VTS_*.VOB, .IFO, .BUP)
+// is ONE item titled from its parent film folder, and CD1/CD2 /
+// part1/part2 files are one item. Members keep their own rows (the
+// file view can still name them) but only the representative counts
+// in completeness, the missing queue and the collapsed file list.
+//
+// Orphans (3.2.11): a sidecar (.nfo / artwork image) is an orphan only
+// when no video can be its film: no normalised-stem match (copy
+// numbers, quality/codec/group tags and -poster/-fanart suffixes fold
+// away) in its folder, its parent film folder or a child folder, and
+// its folder is not a folder-per-film folder holding exactly one
+// video item. Paired sidecars name the video they pair with.
 // ctx: { filmsById, overrides, locals, probes, newPaths }
 function classifyFiles(files, ctx = {}) {
   const filmsById = ctx.filmsById || new Map();
@@ -233,22 +351,63 @@ function classifyFiles(files, ctx = {}) {
   const newPaths = ctx.newPaths || new Set();
   const list = Array.isArray(files) ? files : [];
 
-  // Folder contents, for nfo/poster pairing and orphan detection.
-  const byFolder = new Map();
+  // --- groups ---------------------------------------------------------
+  const groups = new Map(); // key -> { type, title, folder, members }
+  const groupKeyOf = new Map(); // path -> key
   for (const f of list) {
-    if (!byFolder.has(f.folder)) byFolder.set(f.folder, []);
-    byFolder.get(f.folder).push(f);
+    if (f.system) continue;
+    const dvdFolder = dvdFolderOf(f);
+    if (dvdFolder !== null) {
+      const key = `dvd:${dvdFolder}`;
+      if (!groups.has(key)) {
+        const leaf = dvdFolder.split('/').filter(Boolean).pop() || 'DVD';
+        groups.set(key, {
+          type: 'dvd', title: cleanWords(leaf, '') || leaf,
+          folder: dvdFolder, members: [],
+        });
+      }
+      groups.get(key).members.push(f);
+      groupKeyOf.set(f.path, key);
+    }
   }
-  const videoStemsIn = (folder) => new Set(
-    (byFolder.get(folder) || []).filter((f) => f.kind === 'video')
-      .map((f) => stemOf(f.name)));
-  const nfoFor = (f) => {
-    const siblings = byFolder.get(f.folder) || [];
-    const stem = stemOf(f.name);
-    if (siblings.some((s) => s.name === `${stem}.nfo`)) return true;
-    const videos = siblings.filter((s) => s.kind === 'video');
-    return videos.length === 1 && siblings.some((s) => s.name === 'movie.nfo');
-  };
+  const partCandidates = new Map();
+  for (const f of list) {
+    if (f.system || f.kind !== 'video' || groupKeyOf.has(f.path)) continue;
+    const part = partInfo(f.name);
+    if (!part) continue;
+    const key = `part:${f.folder}|${normalisedStem(part.base)}`;
+    if (!partCandidates.has(key)) partCandidates.set(key, []);
+    partCandidates.get(key).push({ file: f, part });
+  }
+  for (const [key, rows] of partCandidates) {
+    const distinct = new Set(rows.map((r) => r.part.part));
+    if (distinct.size < 2) continue; // a lone CD1 stays a plain file
+    rows.sort((a, b) => a.part.part - b.part.part
+      || a.file.path.localeCompare(b.file.path));
+    groups.set(key, {
+      type: 'multipart',
+      title: cleanTitle(rows[0].file.name, '', rows[0].file.folder),
+      folder: rows[0].file.folder,
+      members: rows.map((r) => r.file),
+      parts: rows.map((r) => r.part.part),
+    });
+    for (const r of rows) groupKeyOf.set(r.file.path, key);
+  }
+  const representativeOf = new Map(); // key -> path
+  for (const [key, group] of groups) {
+    let rep;
+    if (group.type === 'dvd') {
+      const vobs = group.members.filter((m) => m.ext === 'vob');
+      rep = (vobs.length ? vobs : group.members)
+        .slice().sort((a, b) => b.size - a.size
+          || a.path.localeCompare(b.path))[0];
+    } else {
+      rep = group.members[0]; // lowest part number
+    }
+    representativeOf.set(key, rep.path);
+    group.representative = rep.path;
+    group.totalSize = group.members.reduce((sum, m) => sum + m.size, 0);
+  }
 
   // Exact size + name duplicates only: same name, same byte size, in
   // different folders. A hint for the owner, nothing more.
@@ -259,97 +418,211 @@ function classifyFiles(files, ctx = {}) {
     dupCounts.set(dupKey(f), (dupCounts.get(dupKey(f)) || 0) + 1);
   }
 
-  return list.map((f) => {
+  // --- base rows --------------------------------------------------------
+  const rows = list.map((f) => {
     const film = filmsById.get(f.path) || null;
     const probe = probes[f.path]
       && probes[f.path].size === f.size && probes[f.path].mtime === f.mtime
       ? probes[f.path].result : null;
-    const row = {
+    const key = groupKeyOf.get(f.path) || null;
+    const group = key ? groups.get(key) : null;
+    const isRep = !key || representativeOf.get(key) === f.path;
+    const studio = film ? film.studio : (f.folder.split('/')[1] || null);
+    const info = group && group.type === 'dvd'
+      ? { query: group.title, dateHint: dateHintOf(group.title), source: 'folder' }
+      : cleanTitleInfo(f.name, studio, f.folder);
+    return {
       ...f,
       filmId: film ? film.id : null,
       title: film ? film.title : null,
-      studio: film ? film.studio : (f.folder.split('/')[1] || null),
-      playable: f.kind === 'video' && PLAYABLE_EXTS.has(f.ext),
+      studio,
+      playable: f.kind === 'video' && PLAYABLE_EXTS.has(f.ext)
+        && !(group && group.type === 'dvd'),
       isNew: newPaths.has(f.path),
       probe,
       broken: !!(probe && probe.broken),
       duplicateHint: f.kind === 'video' && !f.system && dupCounts.get(dupKey(f)) > 1,
       orphan: false,
+      paired: false,
+      pairedWith: null,
+      pairedWithPath: null,
+      groupType: group ? group.type : null,
+      groupKey: key,
+      groupTitle: group ? group.title : null,
+      groupCount: group ? group.members.length : 1,
+      groupTotalSize: group ? group.totalSize : f.size,
+      groupRepresentative: isRep,
+      displayName: group && isRep ? group.title : f.name,
+      searchTitle: info.query,
+      dateHint: info.dateHint,
+      searchSource: info.source,
       meta: null,
     };
-    if (f.kind === 'video' && !f.system) {
-      row.meta = metadataStatus({
-        // An unlisted video still sits in a studio folder; that
-        // folder is its studio for completeness purposes.
-        film: film || { studio: row.studio },
-        override: overrides[f.path] || null,
-        local: locals[f.path] || null,
-        hasNfo: nfoFor(f),
-      });
-      if (!row.playable) row.meta.status = 'unsupported';
-      else if (!film) row.meta.status = 'unrecognised';
-      if (row.broken) row.meta.status = 'broken';
-      row.meta.badges = [
-        ...(row.playable ? [] : ['unsupported']),
-        ...(film ? [] : ['unrecognised']),
-        ...(row.broken ? ['broken'] : []),
-        ...row.meta.badges,
-      ];
-    }
-    if (!f.system && (f.kind === 'nfo' || f.kind === 'image')) {
-      const stems = videoStemsIn(f.folder);
-      const stem = stemOf(f.name);
-      const base = stem.replace(/-(poster|thumb|fanart|backdrop)$/i, '');
-      const paired = stems.has(stem) || stems.has(base)
-        || (f.name === 'movie.nfo' && stems.size === 1)
-        || (['poster', 'folder', 'cover'].includes(stem.toLowerCase()) && stems.size >= 1);
-      // Performer pictures in .actors are system; other images that
-      // pair with nothing are orphan posters. Non-poster images are
-      // only orphans when they look like artwork for a missing film.
-      row.orphan = !paired && (f.kind === 'nfo'
-        || /-(poster|thumb|fanart|backdrop)$/i.test(stem)
-        || ['poster', 'folder', 'cover'].includes(stem.toLowerCase()));
-      if (row.orphan) row.meta = { status: 'orphan', badges: ['orphan'], missing: [], completeness: null, fields: null };
-    }
-    return row;
   });
+  const byPath = new Map(rows.map((r) => [r.path, r]));
+
+  // Video items (representatives + ungrouped videos) per folder, for
+  // sidecar pairing. A DVD item sits in its film folder, not VIDEO_TS.
+  const itemFolderOf = (r) => (r.groupType === 'dvd'
+    ? (groups.get(r.groupKey) || {}).folder ?? r.folder : r.folder);
+  const items = rows.filter((r) => !r.system && r.groupRepresentative
+    && (r.kind === 'video' || r.groupType === 'dvd'));
+  const itemsIn = (folder) => items.filter((r) => itemFolderOf(r) === folder);
+  const itemsUnder = (folder) => items.filter((r) => {
+    const at = itemFolderOf(r);
+    return folder === '' ? at !== '' : at.startsWith(`${folder}/`);
+  });
+
+  // --- sidecar pairing --------------------------------------------------
+  const GENERIC_SIDECARS = new Set(['movie', 'poster', 'folder', 'cover', 'fanart', 'backdrop', 'thumb']);
+  const isSidecar = (r) => !r.system && (r.kind === 'nfo' || r.kind === 'image');
+  const isArtwork = (r) => r.kind === 'nfo'
+    || /-(poster|thumb|fanart|backdrop)$/i.test(stemOf(r.name))
+    || GENERIC_SIDECARS.has(stemOf(r.name).toLowerCase());
+  for (const r of rows) {
+    if (!isSidecar(r) || r.groupType === 'dvd') continue;
+    const parent = r.folder.split('/').slice(0, -1).join('/');
+    const stemKey = normalisedStem(r.name);
+    const generic = GENERIC_SIDECARS.has(stemOf(r.name).toLowerCase());
+    const pools = [itemsIn(r.folder), itemsIn(parent), itemsUnder(r.folder)];
+    let match = null;
+    for (const pool of pools) {
+      match = pool.find((v) => normalisedStem(v.name) === stemKey
+        || (v.groupTitle && normalisedStem(v.groupTitle) === stemKey)) || null;
+      if (match) break;
+    }
+    if (!match && generic) {
+      const depth = r.folder.split('/').filter(Boolean).length;
+      match = pools[0][0] || pools[1][0]
+        || (depth >= 3 ? pools[2][0] : null) || null;
+    }
+    if (!match) {
+      // Folder-per-film: exactly one video item beside it means this
+      // sidecar belongs to that film, whatever either file is called.
+      // Above it only counts inside a film folder (depth, or an
+      // artwork/extras subfolder), never at studio level where a
+      // leftover .nfo would pair with an unrelated lone video; below
+      // it only when every child item sits in one subfolder (the
+      // VIDEO_TS / single-film-subfolder layout).
+      const leaf = r.folder.split('/').filter(Boolean).pop() || '';
+      const parentDepth = parent.split('/').filter(Boolean).length;
+      if (pools[0].length === 1) match = pools[0][0];
+      else if (pools[1].length === 1
+        && (parentDepth >= 3 || /^(artwork|extras|backdrops|images)$/i.test(leaf))) {
+        match = pools[1][0];
+      } else if (pools[2].length >= 1
+        && r.folder.split('/').filter(Boolean).length >= 3) {
+        const childSegs = new Set(pools[2].map((v) => itemFolderOf(v)
+          .slice(r.folder ? r.folder.length + 1 : 0).split('/')[0]));
+        if (childSegs.size === 1 && pools[2].length === 1) match = pools[2][0];
+      }
+    }
+    if (match) {
+      r.paired = true;
+      r.pairedWith = match.displayName || match.name;
+      r.pairedWithPath = match.path;
+    } else if (isArtwork(r)) {
+      r.orphan = true;
+      r.meta = { status: 'orphan', badges: ['orphan'], missing: [], completeness: null, fields: null };
+    }
+  }
+  const nfoPairedTo = new Set(rows
+    .filter((r) => r.kind === 'nfo' && r.pairedWithPath)
+    .map((r) => r.pairedWithPath));
+
+  // --- metadata status ----------------------------------------------------
+  for (const row of rows) {
+    const f = row;
+    if (f.system) continue;
+    const isVideoItem = f.groupRepresentative
+      && (f.kind === 'video' || f.groupType === 'dvd');
+    if (!isVideoItem) {
+      if (f.groupType && !f.groupRepresentative) {
+        row.meta = {
+          status: f.groupType === 'dvd' ? 'dvd' : 'multipart',
+          badges: [f.groupType], missing: [], completeness: null, fields: null,
+        };
+      }
+      continue;
+    }
+    const film = filmsById.get(f.path) || null;
+    row.meta = metadataStatus({
+      // An unlisted video still sits in a studio folder; that
+      // folder is its studio for completeness purposes.
+      film: film || { studio: row.studio },
+      override: overrides[f.path] || null,
+      local: locals[f.path] || null,
+      hasNfo: nfoPairedTo.has(f.path),
+    });
+    if (f.groupType === 'dvd') row.meta.status = 'dvd';
+    else if (!row.playable) row.meta.status = 'unsupported';
+    else if (!film) row.meta.status = 'unrecognised';
+    if (row.broken && f.groupType !== 'dvd') row.meta.status = 'broken';
+    row.meta.badges = [
+      ...(f.groupType ? [f.groupType] : []),
+      ...(f.groupType === 'dvd' || row.playable ? [] : ['unsupported']),
+      ...(film || f.groupType === 'dvd' ? [] : ['unrecognised']),
+      ...(row.broken && f.groupType !== 'dvd' ? ['broken'] : []),
+      ...row.meta.badges,
+    ];
+    // Queue tier: playable recognised first, then playable
+    // unrecognised, then unsupported containers, DVD/system last.
+    row.queueTier = f.groupType === 'dvd' ? 3
+      : !row.playable ? 2 : film ? 0 : 1;
+  }
+  for (const row of rows) {
+    if (row.queueTier === undefined) row.queueTier = 3;
+  }
+  return rows;
 }
 
-// Library-wide completeness over the recognised+unrecognised videos
-// (system files and non-videos never count).
+// Library-wide completeness. The denominator is playable video items
+// only (3.2.11): unsupported containers, DVD structures, sidecars
+// (images/.nfo) and system files never drag the percentage, and a
+// grouped DVD/multi-part film counts once. `videos` keeps counting
+// every video item so the UI can explain files vs videos vs sidecars.
 function completenessSummary(rows) {
-  const videos = (rows || []).filter((r) => r.kind === 'video' && !r.system && r.meta);
+  const all = rows || [];
+  const items = all.filter((r) => !r.system && r.groupRepresentative !== false
+    && (r.kind === 'video' || r.groupType === 'dvd') && r.meta
+    && r.meta.completeness !== null && r.meta.completeness !== undefined);
+  const playable = items.filter((r) => r.playable);
   const missingCounts = { everything: 0 };
   for (const f of META_FIELDS) missingCounts[f] = 0;
   let complete = 0;
   let broken = 0;
-  let unsupported = 0;
-  let orphans = 0;
   let sum = 0;
-  for (const r of videos) {
+  for (const r of playable) {
     sum += r.meta.completeness;
     if (r.meta.missing.length === 0) complete += 1;
     if (r.meta.missing.length === META_FIELDS.length) missingCounts.everything += 1;
     for (const f of r.meta.missing) missingCounts[f] += 1;
     if (r.broken) broken += 1;
-    if (!r.playable) unsupported += 1;
   }
-  for (const r of rows || []) if (r.orphan) orphans += 1;
+  const sidecars = all.filter((r) => !r.system
+    && (r.kind === 'nfo' || r.kind === 'image') && r.groupType !== 'dvd');
   return {
-    videos: videos.length,
+    files: all.length,
+    videos: items.length,
+    playableVideos: playable.length,
     complete,
-    percent: videos.length ? Math.round(sum / videos.length) : 100,
+    percent: playable.length ? Math.round(sum / playable.length) : 100,
     missing: missingCounts,
     broken,
-    unsupported,
-    orphans,
+    unsupported: items.filter((r) => !r.playable && r.groupType !== 'dvd').length,
+    dvdItems: items.filter((r) => r.groupType === 'dvd').length,
+    multipartItems: items.filter((r) => r.groupType === 'multipart').length,
+    unrecognised: playable.filter((r) => !r.filmId).length,
+    sidecars: sidecars.length,
+    pairedSidecars: sidecars.filter((r) => r.paired).length,
+    orphans: all.filter((r) => r.orphan).length,
   };
 }
 
 const SORTS = {
-  name: (a, b) => a.name.localeCompare(b.name),
+  name: (a, b) => (a.displayName || a.name).localeCompare(b.displayName || b.name),
   path: (a, b) => a.path.localeCompare(b.path),
-  size: (a, b) => a.size - b.size,
+  size: (a, b) => (a.groupTotalSize || a.size) - (b.groupTotalSize || b.size),
   modified: (a, b) => a.mtime - b.mtime,
   completeness: (a, b) => ((a.meta && a.meta.completeness) ?? 101)
     - ((b.meta && b.meta.completeness) ?? 101),
@@ -359,7 +632,10 @@ const SORTS = {
 
 // Filter + sort + paginate classified rows. Pure; the route passes
 // query params through. perPage is clamped so one answer stays small
-// however large the library is.
+// however large the library is. Grouped DVD/multi-part members
+// collapse into their representative (one item, summed size, member
+// names still searchable) unless a member itself is asked for by an
+// exact status/kind/ext filter that only it matches.
 function queryFiles(rows, {
   q = '', status = '', folder = '', ext = '', kind = '',
   minSize = null, maxSize = null, from = null, to = null,
@@ -367,18 +643,40 @@ function queryFiles(rows, {
   page = 1, perPage = 50,
 } = {}) {
   const needle = String(q || '').toLowerCase();
-  let list = (rows || []).filter((r) => {
-    if (needle && !r.path.toLowerCase().includes(needle)) return false;
+  const membersOf = new Map();
+  for (const r of rows || []) {
+    if (r.groupKey) {
+      if (!membersOf.has(r.groupKey)) membersOf.set(r.groupKey, []);
+      membersOf.get(r.groupKey).push(r);
+    }
+  }
+  const collapsed = (rows || []).filter((r) => r.groupRepresentative !== false)
+    .map((r) => (r.groupKey ? {
+      ...r,
+      size: r.groupTotalSize || r.size,
+      groupMembers: (membersOf.get(r.groupKey) || []).map((m) => m.name),
+    } : r));
+  let list = collapsed.filter((r) => {
+    if (needle && !r.path.toLowerCase().includes(needle)
+      && !(r.displayName || '').toLowerCase().includes(needle)
+      && !(r.groupMembers || []).some((n) => n.toLowerCase().includes(needle))) return false;
     if (status && (!r.meta || r.meta.status !== status)) return false;
-    if (folder && !(r.folder === folder || r.folder.startsWith(`${folder}/`))) return false;
-    if (ext && r.ext !== String(ext).toLowerCase().replace(/^\./, '')) return false;
-    if (kind && r.kind !== kind) return false;
+    if (folder && !(r.folder === folder || r.folder.startsWith(`${folder}/`)
+      || (r.groupType === 'dvd' && r.folder.startsWith(`${folder}/`)))) return false;
+    if (ext) {
+      const wanted = String(ext).toLowerCase().replace(/^\./, '');
+      const exts = r.groupKey
+        ? (membersOf.get(r.groupKey) || []).map((m) => m.ext) : [r.ext];
+      if (!exts.includes(wanted)) return false;
+    }
+    if (kind && r.kind !== kind
+      && !(kind === 'video' && r.groupType === 'dvd')) return false;
     if (minSize !== null && r.size < minSize) return false;
     if (maxSize !== null && r.size > maxSize) return false;
     if (from !== null && r.mtime < from) return false;
     if (to !== null && r.mtime > to) return false;
     if (missing) {
-      if (!r.meta || r.kind !== 'video') return false;
+      if (!r.meta || (r.kind !== 'video' && r.groupType !== 'dvd')) return false;
       if (missing === 'everything') {
         if (r.meta.missing.length !== META_FIELDS.length) return false;
       } else if (!r.meta.missing.includes(missing)) return false;
@@ -400,17 +698,27 @@ function queryFiles(rows, {
   };
 }
 
-// The missing-metadata work queue: videos missing the chosen field
-// (or everything), worst completeness first, oldest first inside a
-// tie, so working through it is stable and resumable.
-function missingQueue(rows, missing = 'everything') {
+// The missing-metadata work queue (3.2.11): playable recognised
+// videos first, then playable unrecognised, unsupported containers
+// after that and DVD structures last; worst completeness first
+// inside a tier, oldest first inside a tie, so working through it is
+// stable and resumable. scope 'playable' hides unsupported/DVD
+// entirely, 'unsupported' shows only those, 'all' keeps the order.
+const QUEUE_SCOPES = ['all', 'playable', 'unsupported'];
+function missingQueue(rows, missing = 'everything', { scope = 'all' } = {}) {
   const want = MISSING_FILTERS.includes(missing) ? missing : 'everything';
+  const inScope = (r) => scope === 'playable' ? r.playable
+    : scope === 'unsupported' ? !r.playable : true;
   return (rows || [])
-    .filter((r) => r.kind === 'video' && !r.system && r.meta
+    .filter((r) => !r.system && r.groupRepresentative !== false
+      && (r.kind === 'video' || r.groupType === 'dvd') && r.meta
+      && r.meta.completeness !== null && r.meta.completeness !== undefined
+      && inScope(r)
       && (want === 'everything'
         ? r.meta.missing.length > 0
         : r.meta.missing.includes(want)))
-    .sort((a, b) => a.meta.completeness - b.meta.completeness
+    .sort((a, b) => (a.queueTier ?? 3) - (b.queueTier ?? 3)
+      || a.meta.completeness - b.meta.completeness
       || a.mtime - b.mtime || a.path.localeCompare(b.path));
 }
 
@@ -424,7 +732,7 @@ const csvCell = (v) => {
 function exportMissing(rows, format = 'csv') {
   const list = missingQueue(rows, 'everything').map((r) => ({
     path: r.path,
-    name: r.name,
+    name: r.displayName || r.name,
     folder: r.folder,
     size: r.size,
     modified: new Date(r.mtime).toISOString(),
@@ -749,6 +1057,11 @@ module.exports = {
   MISSING_FILTERS,
   kindOfFile,
   cleanTitle,
+  cleanTitleInfo,
+  normalisedStem,
+  partInfo,
+  dvdFolderOf,
+  QUEUE_SCOPES,
   scanAllFiles,
   diffScans,
   metadataStatus,

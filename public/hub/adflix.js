@@ -991,7 +991,7 @@
   }
 
 
-  // --- Library manager (3.2.10) ---------------------------------------
+  // --- Library manager (3.2.10, tablet/null/grouping fixes 3.2.11) ---------------------------------------
   // Pure shaping for the files/inbox/missing views and the in-film
   // metadata panel. The server classifies; this only labels.
   const LIBRARY_VIEWS = ['files', 'inbox', 'missing', 'orphans'];
@@ -1005,17 +1005,29 @@
     complete: 'Complete', partial: 'Partial', missing: 'No metadata',
     broken: 'Broken / unplayable', unsupported: 'Unsupported format',
     unrecognised: 'Not a listed film', orphan: 'Orphan',
+    dvd: 'DVD structure', multipart: 'Multi-part',
   };
-  const statusLabel = (status) => STATUS_LABELS[status] || status || '';
+  // Null-safe text (3.2.11): null/undefined/false and the literal
+  // strings "null"/"undefined" never reach the screen. Every library
+  // view joins and renders through these, so a missing field is an
+  // absent line, not printed text.
+  const textOf = (v) => {
+    if (v === null || v === undefined || v === false) return '';
+    const t = String(v).trim();
+    return t === 'null' || t === 'undefined' ? '' : t;
+  };
+  const joinText = (parts, sep = ' - ') => (Array.isArray(parts) ? parts : [])
+    .map(textOf).filter(Boolean).join(sep);
+  const statusLabel = (status) => STATUS_LABELS[status] || textOf(status);
   const BADGE_LABELS = {
     tpdb: 'TPDB linked', override: 'Local edit', nfo: '.nfo',
     broken: 'Broken', unsupported: 'Unsupported', unrecognised: 'Unrecognised',
-    orphan: 'Orphan',
+    orphan: 'Orphan', dvd: 'DVD', multipart: 'Multi-part', paired: 'Paired',
     'missing-poster': 'No poster', 'missing-performers': 'No performers',
     'missing-studio': 'No studio', 'missing-genres': 'No genres',
     'missing-plot': 'No plot', 'missing-date': 'No date', 'missing-nfo': 'No .nfo',
   };
-  const badgeLabel = (badge) => BADGE_LABELS[badge] || badge;
+  const badgeLabel = (badge) => BADGE_LABELS[badge] || textOf(badge);
   const MISSING_FILTERS = [
     ['everything', 'Missing anything'], ['poster', 'Missing poster'],
     ['performers', 'Missing performers'], ['studio', 'Missing studio'],
@@ -1037,27 +1049,67 @@
     if (!Number.isFinite(n) || n <= 0) return '';
     return new Date(n).toISOString().slice(0, 10);
   };
-  // One file row as the table/grid shows it.
+  // One file row as the table/card shows it. Every text field is
+  // null-safe; grouped DVD/multi-part items show their group title.
   function fileRowView(row) {
     const r = row && typeof row === 'object' ? row : {};
     const probe = r.probe && typeof r.probe === 'object' ? r.probe : null;
+    const meta = r.meta && typeof r.meta === 'object' ? r.meta : null;
+    const completeness = meta && Number.isFinite(meta.completeness)
+      ? meta.completeness : null;
+    const groupLine = r.groupType === 'dvd'
+      ? joinText(['DVD structure', r.groupCount > 1 ? `${r.groupCount} files` : ''])
+      : r.groupType === 'multipart'
+        ? joinText(['Multi-part', r.groupCount > 1 ? `${r.groupCount} parts` : ''])
+        : '';
     return {
-      path: r.path || '', name: r.name || '', folder: r.folder || '',
-      kind: r.kind || 'other', ext: r.ext || '',
+      path: textOf(r.path),
+      name: textOf(r.displayName) || textOf(r.name),
+      fileName: textOf(r.name),
+      folder: textOf(r.folder), kind: textOf(r.kind) || 'other',
+      ext: textOf(r.ext),
       sizeText: formatBytes(r.size), modifiedText: formatDate(r.mtime),
-      durationText: probe && probe.durationSec ? durationText(probe.durationSec) : '',
+      durationText: probe && probe.durationSec ? durationText(probe.durationSec) || '' : '',
       codecText: probe
-        ? [probe.videoCodec, probe.width && probe.height ? `${probe.width}x${probe.height}` : null]
-          .filter(Boolean).join(' ')
+        ? joinText([probe.videoCodec,
+          probe.width && probe.height ? `${probe.width}x${probe.height}` : null], ' ')
         : '',
-      status: r.meta ? r.meta.status : null,
-      statusText: r.meta ? statusLabel(r.meta.status) : '',
-      completeness: r.meta ? r.meta.completeness : null,
-      badges: r.meta && Array.isArray(r.meta.badges) ? r.meta.badges : [],
+      status: meta ? textOf(meta.status) || null : null,
+      statusText: meta ? statusLabel(meta.status) : '',
+      completeness,
+      completenessText: completeness === null ? '' : `${completeness}% metadata`,
+      badges: meta && Array.isArray(meta.badges)
+        ? meta.badges.map(textOf).filter(Boolean) : [],
       isNew: !!r.isNew, broken: !!r.broken, orphan: !!r.orphan,
+      paired: !!r.paired, pairedWith: textOf(r.pairedWith),
+      pairedText: r.paired && textOf(r.pairedWith)
+        ? `Paired with ${textOf(r.pairedWith)}` : '',
       duplicateHint: !!r.duplicateHint, playable: !!r.playable,
-      filmId: r.filmId || null,
+      filmId: textOf(r.filmId) || null,
+      groupType: textOf(r.groupType) || null,
+      groupCount: Number(r.groupCount) || 1,
+      groupLine,
+      searchTitle: textOf(r.searchTitle),
+      dateHint: textOf(r.dateHint),
+      title: textOf(r.title), studio: textOf(r.studio),
     };
+  }
+  // The counts explanation under the library summary: what the
+  // percentage is measured over, and what is counted separately.
+  function libraryCountsText(comp, totalFiles) {
+    const c = comp && typeof comp === 'object' ? comp : {};
+    const n = (v) => (Number.isFinite(Number(v)) ? Number(v) : 0);
+    const bits = [
+      `${n(totalFiles ?? c.files)} files on disk`,
+      `${n(c.playableVideos)} playable videos (metadata % is measured over these)`,
+    ];
+    if (n(c.unsupported)) bits.push(`${n(c.unsupported)} unsupported`);
+    if (n(c.dvdItems)) bits.push(`${n(c.dvdItems)} DVD`);
+    if (n(c.multipartItems)) bits.push(`${n(c.multipartItems)} multi-part`);
+    if (n(c.sidecars)) {
+      bits.push(`${n(c.sidecars)} sidecars (${n(c.pairedSidecars)} paired, ${n(c.orphans)} orphans)`);
+    }
+    return bits.join(' · ');
   }
   // Queue position text, 1-based for the owner.
   const queuePositionText = (index, total) => (total > 0 && index >= 0
@@ -1084,7 +1136,7 @@
     genreGroupingSuggestions,
     LIBRARY_VIEWS, libraryHref, STATUS_LABELS, statusLabel, BADGE_LABELS,
     badgeLabel, MISSING_FILTERS, formatBytes, formatDate, fileRowView,
-    queuePositionText,
+    queuePositionText, textOf, joinText, libraryCountsText,
   };
   root.GrabbitAdflix = api;
   if (typeof module !== 'undefined' && module.exports) module.exports = api;

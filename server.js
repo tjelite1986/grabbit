@@ -8650,7 +8650,7 @@ app.post('/api/hub/adflix/meta/unlink', (req, res) => {
 });
 
 
-// --- Adflix library manager (3.2.10) -----------------------------------
+// --- Adflix library manager (3.2.10; grouping/queue 3.2.11) -----------------------------------
 // Every file on disk, rescan diffs, the new-files inbox, the missing-
 // metadata queue, local field edits, probing and export. Same gate as
 // every Adflix route (admin session + mounted library; unset library
@@ -8740,7 +8740,7 @@ function adflixLibrarySummary(rows) {
       const film = filmsById.get(r.path);
       return {
         path: r.path, name: r.name, mtime: r.mtime, size: r.size,
-        filmId: r.filmId, title: r.title || adflixFiles.cleanTitle(r.name, r.studio),
+        filmId: r.filmId, title: r.title || r.displayName || r.searchTitle || r.name,
         studio: r.studio, playable: r.playable, isNew: r.isNew,
         poster: !!(film && (film.poster || film.thumb)),
         completeness: r.meta ? r.meta.completeness : null,
@@ -8829,7 +8829,7 @@ app.get('/api/hub/adflix/library/inbox', async (req, res) => {
   const inbox = new Set(ADFLIX_FILES.inboxPaths());
   const rows = adflixClassifiedRows().filter((r) => inbox.has(r.path))
     .sort((a, b) => b.mtime - a.mtime)
-    .map((r) => ({ ...r, cleanTitle: adflixFiles.cleanTitle(r.name, r.studio) }));
+    .map((r) => ({ ...r, cleanTitle: r.searchTitle || adflixFiles.cleanTitle(r.name, r.studio, r.folder) }));
   res.setHeader('Cache-Control', 'private, no-store');
   res.json({ ok: true, total: rows.length, rows, tpdbConfigured: TPDB_PROVIDER.isConfigured() });
 });
@@ -8854,7 +8854,7 @@ app.get('/api/hub/adflix/library/suggest', async (req, res) => {
   const row = adflixClassifiedRows().find((r) => r.path === id);
   if (!row) return res.status(404).json({ ok: false, error: 'That file is not in the scan index' });
   const q = String(req.query.q || '').trim().slice(0, 200)
-    || adflixFiles.cleanTitle(row.name, row.studio);
+    || row.searchTitle || adflixFiles.cleanTitle(row.name, row.studio, row.folder);
   try {
     const { candidates, warnings } = await TPDB_PROVIDER.searchFilms(q, {
       only: ['scene', 'movie'].includes(req.query.only) ? req.query.only : null,
@@ -8916,18 +8916,26 @@ app.get('/api/hub/adflix/library/missing', async (req, res) => {
   await adflixEnsureScanned();
   const missing = adflixFiles.MISSING_FILTERS.includes(req.query.missing)
     ? req.query.missing : ADFLIX_FILES.queue().missing;
+  const scope = adflixFiles.QUEUE_SCOPES.includes(req.query.scope)
+    ? req.query.scope : 'all';
   const saved = ADFLIX_FILES.queue();
   const skipped = new Set(saved.missing === missing ? saved.skipped : []);
-  const queue = adflixFiles.missingQueue(adflixClassifiedRows(), missing)
+  const rows = adflixClassifiedRows();
+  const queue = adflixFiles.missingQueue(rows, missing, { scope })
     .filter((r) => !skipped.has(r.path));
   let index = queue.findIndex((r) => r.path === saved.at);
   if (index < 0) index = queue.length ? 0 : -1;
   const current = index >= 0
-    ? { ...queue[index], cleanTitle: adflixFiles.cleanTitle(queue[index].name, queue[index].studio) }
+    ? { ...queue[index], cleanTitle: queue[index].searchTitle
+      || adflixFiles.cleanTitle(queue[index].name, queue[index].studio, queue[index].folder) }
     : null;
   res.setHeader('Cache-Control', 'private, no-store');
   res.json({
-    ok: true, missing, total: queue.length, index,
+    ok: true, missing, scope, total: queue.length, index,
+    queueCounts: {
+      playable: adflixFiles.missingQueue(rows, missing, { scope: 'playable' }).length,
+      unsupported: adflixFiles.missingQueue(rows, missing, { scope: 'unsupported' }).length,
+    },
     skipped: skipped.size, current,
     prevId: index > 0 ? queue[index - 1].path : null,
     nextId: index >= 0 && index < queue.length - 1 ? queue[index + 1].path : null,
@@ -8941,9 +8949,10 @@ app.post('/api/hub/adflix/library/queue', async (req, res) => {
   const body = req.body && typeof req.body === 'object' ? req.body : {};
   const missing = adflixFiles.MISSING_FILTERS.includes(body.missing)
     ? body.missing : ADFLIX_FILES.queue().missing;
+  const scope = adflixFiles.QUEUE_SCOPES.includes(body.scope) ? body.scope : 'all';
   const saved = ADFLIX_FILES.queue();
   const skipped = new Set(saved.missing === missing ? saved.skipped : []);
-  const queue = adflixFiles.missingQueue(adflixClassifiedRows(), missing)
+  const queue = adflixFiles.missingQueue(adflixClassifiedRows(), missing, { scope })
     .filter((r) => !skipped.has(r.path));
   let at = typeof body.at === 'string' ? body.at : saved.at;
   if (body.action === 'reset') {
@@ -8988,7 +8997,7 @@ app.get('/api/hub/adflix/library/file', async (req, res) => {
   res.setHeader('Cache-Control', 'private, no-store');
   res.json({
     ok: true,
-    file: { ...row, cleanTitle: adflixFiles.cleanTitle(row.name, row.studio) },
+    file: { ...row, cleanTitle: row.searchTitle || adflixFiles.cleanTitle(row.name, row.studio, row.folder) },
     local: ADFLIX_FILES.local(id),
     override: ADFLIX_OVERRIDES.film(id),
     tpdbConfigured: TPDB_PROVIDER.isConfigured(),

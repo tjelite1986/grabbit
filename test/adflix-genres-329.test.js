@@ -1,5 +1,5 @@
 'use strict';
-// Adflix 3.2.10 genre artwork/metadata. Synthetic library only:
+// Adflix 3.2.11 genre artwork/metadata. Synthetic library only:
 // invented film titles, studios, performers and generic genre names
 // with abstract pictured flags -- no real titles or names.
 //
@@ -288,13 +288,13 @@ test('hub wiring: mosaic tiles, genre page, picker, cover controls', () => {
   assert.ok(css.includes('.adflix-genre-hero'));
 });
 
-test('version 3.2.10 and service-worker cache v55 are pinned together', () => {
-  assert.equal(require('../version.js').VERSION, '3.2.10');
-  assert.equal(JSON.parse(read('package.json')).version, '3.2.10');
+test('version 3.2.11 and service-worker cache v56 are pinned together', () => {
+  assert.equal(require('../version.js').VERSION, '3.2.11');
+  assert.equal(JSON.parse(read('package.json')).version, '3.2.11');
   const lock = JSON.parse(read('package-lock.json'));
-  assert.equal(lock.version, '3.2.10');
-  assert.equal(lock.packages[''].version, '3.2.10');
-  assert.ok(read('public/sw.js').includes("const CACHE = 'grabbit-v55'"));
+  assert.equal(lock.version, '3.2.11');
+  assert.equal(lock.packages[''].version, '3.2.11');
+  assert.ok(read('public/sw.js').includes("const CACHE = 'grabbit-v56'"));
 });
 
 test('server: genre payload, prefs validation, manual mapping, unlink', async (t) => {

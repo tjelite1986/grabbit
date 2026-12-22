@@ -1293,7 +1293,7 @@ kbd { white-space: nowrap; flex: none; }
   .adflix-genre-tag-results { grid-template-columns: 1fr; }
 }
 
-/* Adflix library manager (3.2.10) */
+/* Adflix library manager (3.2.10; responsive cards/table 3.2.11) */
 .adflix-lib-card { border: 1px solid var(--line); border-radius: var(--radius); background: var(--panel); padding: 14px 16px; margin: 14px 0; }
 .adflix-lib-summary { border: 1px solid var(--line); border-radius: var(--radius); background: var(--panel); padding: 10px 14px; margin: 12px 0; }
 .adflix-complete { display: inline-flex; align-items: center; gap: 8px; vertical-align: middle; margin-left: 8px; }
@@ -1305,20 +1305,16 @@ kbd { white-space: nowrap; flex: none; }
 .adflix-badge-broken, .adflix-badge-unsupported { color: var(--bad); border-color: var(--bad); }
 .adflix-badge-tpdb { color: var(--ok); border-color: var(--ok); }
 .adflix-badge-override { color: var(--accent-2); border-color: var(--accent-2); }
+.adflix-badge-dvd, .adflix-badge-multipart { color: var(--accent-2); border-color: var(--accent-2); }
 .adflix-new { color: var(--ok); border-color: var(--ok); margin-left: 6px; }
 .adflix-dupe-hint { color: var(--warn); border-color: var(--warn); margin-left: 6px; }
-.adflix-table-wrap { overflow-x: auto; border: 1px solid var(--line); border-radius: var(--radius); background: var(--panel); }
-.adflix-file-table { width: 100%; min-width: 820px; border-collapse: collapse; font-size: 13px; }
-.adflix-file-table th, .adflix-file-table td { padding: 8px 10px; text-align: left; vertical-align: top; border-bottom: 1px solid var(--line); }
-.adflix-file-table th { color: var(--muted); font-weight: 600; white-space: nowrap; }
-.adflix-file-name { font-weight: 600; overflow-wrap: anywhere; min-width: 180px; }
-.adflix-row-broken td { background: rgba(255, 93, 115, 0.07); }
+.adflix-file-name { font-weight: 600; overflow-wrap: anywhere; }
+.adflix-group-line { display: block; font-weight: 400; margin-top: 2px; }
+.adflix-row-broken td, .adflix-file-card.adflix-row-broken { background: rgba(255, 93, 115, 0.07); }
 .adflix-file-actions { display: inline-flex; gap: 4px; flex-wrap: wrap; }
-.adflix-file-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 12px; }
-.adflix-file-card { border: 1px solid var(--line); border-radius: var(--radius); background: var(--panel); padding: 12px; display: grid; gap: 6px; align-content: start; }
 .adflix-file-filters, .adflix-library-bar { flex-wrap: wrap; }
 .adflix-scan-line { align-self: center; }
-.adflix-inbox-work, .adflix-missing-work { border: 1px solid var(--line); border-radius: var(--radius); background: var(--panel); padding: 14px 16px; margin: 14px 0; }
+.adflix-inbox-work, .adflix-missing-work { border: 1px solid var(--line); border-radius: var(--radius); background: var(--panel); padding: 14px 16px; margin: 14px 0; overflow-wrap: anywhere; }
 .adflix-film-meta { border: 1px solid var(--line); border-radius: var(--radius); background: var(--panel); padding: 12px 14px; margin: 16px 0; }
 .adflix-film-meta-body { display: grid; gap: 10px; margin-top: 10px; }
 .adflix-film-meta-body:empty { margin-top: 0; }
@@ -1327,8 +1323,63 @@ kbd { white-space: nowrap; flex: none; }
 .adflix-info-table { border-collapse: collapse; font-size: 13px; }
 .adflix-info-table th, .adflix-info-table td { padding: 6px 12px 6px 0; text-align: left; vertical-align: top; overflow-wrap: anywhere; }
 .adflix-info-table th { color: var(--muted); font-weight: 600; white-space: nowrap; }
+
+/* Card/list layout: the default below ~1100px, tablet portrait and
+   landscape included. Poster thumb, filename clamped to two lines,
+   folder, one size/date/duration line, badges wrapping. */
+.adflix-file-cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(340px, 100%), 1fr)); gap: 12px; }
+.adflix-file-card {
+  border: 1px solid var(--line); border-radius: var(--radius);
+  background: var(--panel); padding: 12px;
+  display: grid; grid-template-columns: 64px minmax(0, 1fr);
+  gap: 12px; align-items: start; min-width: 0;
+}
+.adflix-file-thumb {
+  width: 64px; aspect-ratio: 2 / 3; border-radius: 8px; overflow: hidden;
+  background: var(--panel-2); display: grid; place-items: center;
+  color: var(--muted); font-size: 11px; font-weight: 600; text-align: center;
+}
+.adflix-file-thumb img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.adflix-file-card-main { display: grid; gap: 5px; min-width: 0; align-content: start; }
+.adflix-file-card-main p { margin: 0; }
+.adflix-file-card .adflix-file-name {
+  display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical;
+  overflow: hidden; text-overflow: ellipsis; overflow-wrap: anywhere;
+}
+.adflix-file-card .adflix-file-folder {
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.adflix-file-card .adflix-badges { margin-left: 0; }
+.adflix-file-card .adflix-complete { margin-left: 0; }
+.adflix-file-meta-line { overflow-wrap: anywhere; }
+
+/* Table only on wide screens, scrolling inside its own wrapper so
+   the page itself never overflows sideways. */
+.adflix-table-wrap {
+  display: none;
+  overflow: auto; max-height: 75vh; max-width: 100%;
+  border: 1px solid var(--line); border-radius: var(--radius); background: var(--panel);
+}
+.adflix-file-table { width: 100%; min-width: 1020px; border-collapse: collapse; font-size: 13px; }
+.adflix-file-table th, .adflix-file-table td { padding: 8px 10px; text-align: left; vertical-align: top; border-bottom: 1px solid var(--line); }
+.adflix-file-table thead th {
+  color: var(--muted); font-weight: 600; white-space: nowrap;
+  position: sticky; top: 0; z-index: 2; background: var(--panel);
+}
+.adflix-file-table th:nth-child(1), .adflix-file-table td:nth-child(1) { min-width: 260px; max-width: 440px; }
+.adflix-file-table th:nth-child(2), .adflix-file-table td:nth-child(2) { min-width: 150px; max-width: 260px; }
+.adflix-file-table th:nth-child(7), .adflix-file-table td:nth-child(7) { min-width: 220px; }
+.adflix-file-table .adflix-file-folder { overflow-wrap: anywhere; }
+.adflix-file-table .adflix-file-num { white-space: nowrap; font-variant-numeric: tabular-nums; }
+.adflix-file-metadata .adflix-badges { margin-left: 0; margin-top: 4px; }
+.adflix-file-metadata .adflix-complete { margin-left: 0; margin-top: 4px; }
+@media (min-width: 1100px) {
+  .adflix-file-listing .adflix-file-cards { display: none; }
+  .adflix-file-listing .adflix-table-wrap { display: block; }
+}
 @media (max-width: 700px) {
-  .adflix-file-grid { grid-template-columns: 1fr; }
+  .adflix-file-cards { grid-template-columns: 1fr; }
+  .adflix-file-card { grid-template-columns: 52px minmax(0, 1fr); padding: 10px; }
+  .adflix-file-thumb { width: 52px; }
   .adflix-complete-bar { width: 70px; }
-  .adflix-file-table { font-size: 12px; }
 }

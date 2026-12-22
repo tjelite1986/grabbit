@@ -44,8 +44,9 @@
 // v53: 3.2.8 Adflix movie front covers + portrait movie cards.
 // v54: 3.2.9 Adflix genre mosaics + TPDB tag mapping.
 // v55: 3.2.10 Adflix library manager (files, scan, missing queue).
+// v56: 3.2.11 Adflix library tablet cards, orphan/DVD grouping, queue order.
 // v42: 3.1.7 full-page capture black-top fix (phone drawer spacer).
-const CACHE = 'grabbit-v55';
+const CACHE = 'grabbit-v56';
 const SHELL = [
   '/',
   '/share',
