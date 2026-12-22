@@ -5508,6 +5508,33 @@
     loadAdflixSummary(true);
     render(false);
   }
+  // Auto-organize (3.2.14) moved a film's file: the film id is its
+  // path, so carry the open page, its metadata panel and the play
+  // queue over to the new id. organize is the server's answer (or null).
+  function followOrganize(organize) {
+    if (!organize) return;
+    if (!organize.ok) { toast(`File not moved: ${organize.error || 'unknown error'}`); return; }
+    if (!organize.moved) return;
+    const { from, to } = organize.moved;
+    if (metaPanels[from]) {
+      metaPanels[to] = { ...metaPanels[from], file: null, local: null, override: undefined };
+      delete metaPanels[from];
+    }
+    if (filmQueue.ids.includes(from)) {
+      filmQueueSet({ ...filmQueue, ids: filmQueue.ids.map((x) => (x === from ? to : x)) });
+    }
+    // The id rides in the hash both as a path segment and as a query
+    // value (URLSearchParams spells spaces as "+").
+    const forms = [
+      [encodeURIComponent(from), encodeURIComponent(to)],
+      [new URLSearchParams({ x: from }).toString().slice(2), new URLSearchParams({ x: to }).toString().slice(2)],
+    ];
+    let hash = location.hash;
+    for (const [a, b] of forms) hash = hash.split(a).join(b);
+    const folder = to.split('/').slice(0, -1).join('/');
+    toast(`Moved to ${folder}`);
+    if (hash !== location.hash) location.hash = hash;
+  }
   const badgeChips = (badges) => {
     const list = (Array.isArray(badges) ? badges : [])
       .map((b) => FLIX.textOf(b)).filter(Boolean);
@@ -5543,10 +5570,11 @@
           label || 'Use for this film')));
   }
   async function confirmFilmCandidate(filmId, candidate) {
-    await postJson('/api/hub/adflix/meta/confirm', {
+    const d = await postJson('/api/hub/adflix/meta/confirm', {
       targetType: 'film', target: filmId, candidate,
     });
     toast('TPDB metadata saved');
+    followOrganize(d && d.organize);
     reloadFilmsAndLibrary();
   }
 
@@ -5567,6 +5595,7 @@
       panel.file = d.file;
       panel.local = d.local;
       panel.override = d.override;
+      panel.autoOrganize = d.autoOrganize === true;
       if (panel.query === null) panel.query = d.file.cleanTitle || (film && film.title) || '';
       return d.file;
     };
@@ -5646,8 +5675,9 @@
           (local.actors || (film && film.actors) || []).join(', '));
         const plot = field('Plot', local.plot || (film && film.plot), { area: true });
         return [
-          h('p', { class: 'muted small' },
-            'Local edits are stored on this server and layered over the library/TPDB metadata. The library files are never changed.'),
+          h('p', { class: 'muted small' }, panel.autoOrganize
+            ? 'Local edits are stored on this server and layered over the library/TPDB metadata. Changing the studio moves the file into that studio folder under a Whisparr-style name.'
+            : 'Local edits are stored on this server and layered over the library/TPDB metadata. The library files are never changed.'),
           title.node, studio.node, date.node, genres.node, actors.node, plot.node,
           h('div', { class: 'toolbar' },
             h('button', {
@@ -5664,10 +5694,23 @@
                   });
                   panel.local = d.local;
                   toast('Local metadata saved');
+                  followOrganize(d.organize);
                   reloadFilmsAndLibrary();
                 } catch (e) { toast(e.message); }
               },
             }, 'Save local fields'),
+            panel.autoOrganize ? h('button', {
+              class: 'btn small ghost', type: 'button',
+              title: 'Move the file into its studio folder under a Whisparr-style name',
+              onclick: async () => {
+                try {
+                  const d = await postJson('/api/hub/adflix/library/file/organize', { id: filmId });
+                  if (d.organize && d.organize.same) toast('Already in place');
+                  followOrganize(d.organize);
+                  reloadFilmsAndLibrary();
+                } catch (e) { toast(e.message); }
+              },
+            }, 'Move to studio folder') : null,
             panel.local ? h('button', {
               class: 'btn small ghost', type: 'button',
               onclick: async () => {
@@ -6365,13 +6408,14 @@
 
     async function confirm(candidate) {
       try {
-        await api('/api/hub/adflix/meta/confirm', {
+        const d = await api('/api/hub/adflix/meta/confirm', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ targetType: kind, target, candidate }),
         });
         toast('TPDB metadata saved');
         if (kind === 'studio') delete studioPages[target];
+        followOrganize(d && d.organize);
         reload();
       } catch (e) {
         toast(e.message);

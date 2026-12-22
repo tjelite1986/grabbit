@@ -1030,6 +1030,32 @@ function createStore(file, {
       save();
       return { changed: !old || old.size !== size || old.mtime !== mtime };
     },
+    // A file moved on disk (auto-organize): carry every path-keyed row
+    // over to its new path. map: { oldPath: newPath }. -> rows moved.
+    renamePaths(map) {
+      const state = load();
+      const to = (p) => (Object.prototype.hasOwnProperty.call(map, p) ? map[p] : p);
+      let n = 0;
+      for (const key of ['index', 'seen', 'dismissed', 'locals', 'probes']) {
+        for (const [from, dest] of Object.entries(map)) {
+          if (from !== dest && state[key][from] !== undefined) {
+            state[key][dest] = state[key][from];
+            delete state[key][from];
+            n += 1;
+          }
+        }
+      }
+      state.inbox = state.inbox.map(to);
+      state.queue.at = state.queue.at === null ? null : to(state.queue.at);
+      state.queue.skipped = state.queue.skipped.map(to);
+      if (state.lastDiff) {
+        for (const key of ['added', 'changed', 'removed']) {
+          state.lastDiff[key] = state.lastDiff[key].map(to);
+        }
+      }
+      save();
+      return n;
+    },
     queue: () => load().queue,
     setQueue(patch) {
       const state = load();

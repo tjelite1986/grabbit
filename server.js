@@ -57,6 +57,7 @@ const adflixStudios = require('./adflix-studios');
 const adflixGenres = require('./adflix-genres');
 const adflixState = require('./adflix-state');
 const adflixFiles = require('./adflix-files');
+const adflixOrganizer = require('./adflix-organize');
 const audioLibrary = require('./audio-library');
 const audioState = require('./audio-state');
 const adflixImages = require('./adflix-images');
@@ -8584,16 +8585,19 @@ app.get('/api/hub/adflix/meta/candidate-image', async (req, res) => {
 // -> store the owner's picked candidate as the override for a listed
 // film (target = film id) or a named performer (target = cast name).
 // This explicit confirm is the only way metadata is ever applied.
-app.post('/api/hub/adflix/meta/confirm', (req, res) => {
+app.post('/api/hub/adflix/meta/confirm', async (req, res) => {
   if (!ADFLIX_LIBRARY) return adflixNotConfigured(res);
   const body = req.body && typeof req.body === 'object' ? req.body : {};
   const target = typeof body.target === 'string' ? body.target : '';
   let row = null;
+  let organize = null;
   if (body.targetType === 'film') {
     if (!ADFLIX_LIBRARY.get(target)) {
       return res.status(404).json({ ok: false, error: 'That film is not in the Adflix library' });
     }
+    const studioBefore = adflixEffectiveMeta(target).studio;
     row = ADFLIX_OVERRIDES.confirmFilm(target, body.candidate);
+    if (row) organize = await adflixOrganizeIfStudioChanged(target, studioBefore);
   } else if (body.targetType === 'studio') {
     if (!ADFLIX_LIBRARY.list().some((i) => i.studio === target)) {
       return res.status(404).json({ ok: false, error: 'That studio is not in the Adflix library' });
@@ -8625,7 +8629,7 @@ app.post('/api/hub/adflix/meta/confirm', (req, res) => {
     return res.status(400).json({ ok: false, error: 'targetType must be film, performer, studio or genre' });
   }
   if (!row) return res.status(400).json({ ok: false, error: 'The candidate names no TPDB record' });
-  res.json({ ok: true, override: row });
+  res.json({ ok: true, override: row, organize });
 });
 
 // POST /api/hub/adflix/meta/unlink { targetType, target } -> remove
@@ -9002,6 +9006,7 @@ app.get('/api/hub/adflix/library/file', async (req, res) => {
     local: ADFLIX_FILES.local(id),
     override: ADFLIX_OVERRIDES.film(id),
     tpdbConfigured: TPDB_PROVIDER.isConfigured(),
+    autoOrganize: ADFLIX_AUTO_ORGANIZE,
   });
 });
 
@@ -9034,18 +9039,109 @@ app.post('/api/hub/adflix/library/file/rescan', async (req, res) => {
   res.json({ ok: true, changed, file: row || null, probe });
 });
 
+// --- Adflix auto-organize (3.2.14) -------------------------------------
+// When the owner changes a film's studio (local edit or TPDB confirm),
+// the video and its sidecars move to <section>/<Studio>/<Base>/ under a
+// Whisparr-style name (adflix-organize.js), and every path-keyed row
+// (scan index, local edit, probe, TPDB override, watch state) follows.
+// Opt-in: the library mount must be writable for this.
+const ADFLIX_AUTO_ORGANIZE = process.env.ADFLIX_AUTO_ORGANIZE === '1';
+const adflixOrganizing = new Set();
+
+// The metadata the film pages show: local edit > TPDB override >
+// library (.nfo / folder). The studio of a file without one is its
+// studio folder.
+function adflixEffectiveMeta(id) {
+  const film = ADFLIX_LIBRARY.get(id);
+  const local = ADFLIX_FILES.local(id) || {};
+  const override = ADFLIX_OVERRIDES.film(id) || {};
+  const pick = (...values) => values.find((v) => typeof v === 'string' && v.trim()) || null;
+  const segs = id.split('/');
+  return {
+    studio: pick(local.studio, override.studio, film && film.studio, segs.length > 2 ? segs[1] : null),
+    title: pick(local.title, override.title, film && film.title),
+    date: pick(local.date, override.date, film && film.date),
+  };
+}
+
+async function adflixOrganizeFile(id) {
+  if (!ADFLIX_AUTO_ORGANIZE) return { ok: false, skipped: 'disabled' };
+  if (adflixOrganizing.has(id)) return { ok: false, error: 'That file is already being moved' };
+  adflixOrganizing.add(id);
+  try {
+    const root = ADFLIX_LIBRARY.root;
+    const real = adflixFiles.resolveInside(root, id);
+    let st;
+    try { st = real && fs.statSync(real); } catch { st = null; }
+    if (!st || !st.isFile()) return { ok: false, error: 'That file is gone from disk' };
+    // The quality tag needs the height; probe once if nothing is cached.
+    let probe = ADFLIX_FILES.probe(id);
+    if (!probe && adflixFiles.kindOfFile(id) === 'video') {
+      const result = await adflixFiles.probeFile(real, 'video');
+      ADFLIX_FILES.putProbe(id, st.size, Math.round(st.mtimeMs), result);
+      probe = { result };
+    }
+    const meta = { ...adflixEffectiveMeta(id), height: probe && probe.result && probe.result.height };
+    const plan = adflixOrganizer.planMove(root, id, meta);
+    if (plan.error) return { ok: false, error: plan.error };
+    if (plan.same) return { ok: true, same: true, id };
+    const done = adflixOrganizer.executeMove(root, plan, { log: (m) => console.warn(m) });
+    if (!done.ok) return { ok: false, error: done.error };
+    ADFLIX_FILES.renamePaths(done.map);
+    ADFLIX_OVERRIDES.renameFilm(plan.from, plan.to);
+    ADFLIX_STATE.renameFilm(plan.from, plan.to);
+    ADFLIX_LIBRARY.list({ fresh: true });
+    console.log(`adflix organize: moved ${plan.moves.length} file(s): ${plan.from} -> ${plan.to}`);
+    return { ok: true, moved: done.moved, id: plan.to, files: plan.moves.length };
+  } catch (e) {
+    console.error(`adflix organize failed for ${id}: ${e.message}`);
+    return { ok: false, error: 'Could not move the file' };
+  } finally {
+    adflixOrganizing.delete(id);
+  }
+}
+
+// Organize only when the effective studio really changed: editing the
+// plot of a film must not move it.
+async function adflixOrganizeIfStudioChanged(id, studioBefore) {
+  if (!ADFLIX_AUTO_ORGANIZE) return null;
+  const after = adflixEffectiveMeta(id).studio;
+  if (!after || after === studioBefore) return null;
+  return adflixOrganizeFile(id);
+}
+
 // POST /api/hub/adflix/library/file/local { id, fields } -> store the
 // owner's local field edit (never writes the library).
-app.post('/api/hub/adflix/library/file/local', (req, res) => {
+app.post('/api/hub/adflix/library/file/local', async (req, res) => {
   if (!ADFLIX_LIBRARY) return adflixNotConfigured(res);
   const body = req.body && typeof req.body === 'object' ? req.body : {};
   const id = typeof body.id === 'string' ? body.id : '';
   if (!ADFLIX_LIBRARY.get(id) && !ADFLIX_FILES.all().index[id]) {
     return res.status(404).json({ ok: false, error: 'That file is not in the Adflix library' });
   }
+  const studioBefore = adflixEffectiveMeta(id).studio;
   const row = ADFLIX_FILES.setLocal(id, body.fields);
   if (!row) return res.status(400).json({ ok: false, error: 'No usable fields to save' });
-  res.json({ ok: true, local: row });
+  const organize = await adflixOrganizeIfStudioChanged(id, studioBefore);
+  res.json({ ok: true, local: row, organize });
+});
+
+// POST /api/hub/adflix/library/file/organize { id } -> move the file
+// into its studio folder under the Whisparr-style name now, whether or
+// not the studio just changed (ADFLIX_AUTO_ORGANIZE=1 only).
+app.post('/api/hub/adflix/library/file/organize', async (req, res) => {
+  if (!ADFLIX_LIBRARY) return adflixNotConfigured(res);
+  const body = req.body && typeof req.body === 'object' ? req.body : {};
+  const id = typeof body.id === 'string' ? body.id : '';
+  if (!ADFLIX_LIBRARY.get(id) && !ADFLIX_FILES.all().index[id]) {
+    return res.status(404).json({ ok: false, error: 'That file is not in the Adflix library' });
+  }
+  if (!ADFLIX_AUTO_ORGANIZE) {
+    return res.status(409).json({ ok: false, error: 'Auto-organize is off (set ADFLIX_AUTO_ORGANIZE=1 and mount the library writable)' });
+  }
+  const organize = await adflixOrganizeFile(id);
+  if (!organize.ok) return res.status(409).json({ ok: false, error: organize.error, organize });
+  res.json({ ok: true, organize });
 });
 app.post('/api/hub/adflix/library/file/local/clear', (req, res) => {
   if (!ADFLIX_LIBRARY) return adflixNotConfigured(res);

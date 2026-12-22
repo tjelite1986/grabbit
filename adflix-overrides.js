@@ -218,6 +218,15 @@ function createStore(file, {
       return row;
     },
     // Unlink removes the entry; true when one was there.
+    // The film's file moved (auto-organize): keep its override.
+    renameFilm(from, to) {
+      const data = load();
+      if (from === to || !data.films[from] || data.films[to]) return false;
+      data.films[to] = data.films[from];
+      delete data.films[from];
+      save();
+      return true;
+    },
     unlinkFilm(id) {
       if (!load().films[id]) return false;
       delete load().films[id];

@@ -120,6 +120,16 @@ function createStore(file, { now = () => Date.now() } = {}) {
       save();
       return data.films[id] || sanitiseRow(null);
     },
+    // The film's file moved (auto-organize): keep favourite, resume
+    // position and history under the new id.
+    renameFilm(from, to) {
+      load();
+      if (from === to || !data.films[from] || data.films[to]) return false;
+      data.films[to] = data.films[from];
+      delete data.films[from];
+      save();
+      return true;
+    },
     clearHistory() {
       load();
       let removed = 0;

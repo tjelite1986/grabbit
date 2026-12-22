@@ -223,13 +223,13 @@ test('responsive CSS: cards below 1100px, sticky-header table above', () => {
   assert.ok(hub.includes('adflix-file-metadata'), 'metadata column is labelled');
 });
 
-test('version 3.2.13 and service-worker cache v58 are pinned together', () => {
-  assert.equal(require('../version.js').VERSION, '3.2.13');
-  assert.equal(JSON.parse(read('package.json')).version, '3.2.13');
+test('version 3.2.14 and service-worker cache v59 are pinned together', () => {
+  assert.equal(require('../version.js').VERSION, '3.2.14');
+  assert.equal(JSON.parse(read('package.json')).version, '3.2.14');
   const lock = JSON.parse(read('package-lock.json'));
-  assert.equal(lock.version, '3.2.13');
-  assert.equal(lock.packages[''].version, '3.2.13');
-  assert.match(read('public/sw.js'), /const CACHE = 'grabbit-v58';/);
+  assert.equal(lock.version, '3.2.14');
+  assert.equal(lock.packages[''].version, '3.2.14');
+  assert.match(read('public/sw.js'), /const CACHE = 'grabbit-v59';/);
 });
 
 test('library routes: grouped counts, queue scope, paired sidecars', async (t) => {
