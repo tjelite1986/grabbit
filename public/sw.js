@@ -46,8 +46,9 @@
 // v55: 3.2.10 Adflix library manager (files, scan, missing queue).
 // v56: 3.2.11 Adflix library tablet cards, orphan/DVD grouping, queue order.
 // v57: 3.2.12 Adflix library scale (select width, drawer to 1100px).
+// v58: 3.2.13 startup: listen first, deferred dupe engines, boot phase log.
 // v42: 3.1.7 full-page capture black-top fix (phone drawer spacer).
-const CACHE = 'grabbit-v57';
+const CACHE = 'grabbit-v58';
 const SHELL = [
   '/',
   '/share',

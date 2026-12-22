@@ -22,6 +22,11 @@ const { readBodyCapped } = require('./bounded');
 const { createLookupGate, disconnectSignal, sendLookupError } = require('./lookup-limit');
 const { releaseSha } = require('./release');
 const { VERSION, SERIES_LABEL, VERSION_LABEL } = require('./version');
+const { createBootStatus } = require('./boot-status');
+// Boot phases and deferred background work: the server listens first, then
+// the heavy engines start staggered (see boot-status.js). Marks land in the
+// log so a slow start names its phase instead of one silent gap.
+const BOOT = createBootStatus();
 const { isRecoverableYoutubeError, isMusicPremiumLock, findFreeAlternate } = require('./premium-fallback');
 const gda = require('./gda');
 const { createSessions } = require('./sessions');
@@ -3528,9 +3533,7 @@ async function upgradeThumbs() {
 }
 // After start-up: classification needs the item store, the profiles and the
 // job list, which are set up further down this file.
-setImmediate(() => {
-  upgradeThumbs().catch((e) => console.warn('thumbs: the index upgrade failed:', e.message));
-});
+BOOT.defer('thumbs-upgrade', () => upgradeThumbs().catch((e) => console.warn('thumbs: the index upgrade failed:', e.message)), 0);
 
 app.get('/api/media', async (req, res) => {
   const url = req.query.url;
@@ -3606,6 +3609,7 @@ app.get('/api/config', (_req, res) =>
     // build check off. `version` is the product version label (version.js).
     build: BUILD_SHA,
     version: VERSION,
+    boot: BOOT.snapshot(),
     modules: modules.modulesFor({ tikMode: TIKSHORTIS_MODE, egramMode: EGRAM_MODE, adsMode: ADSHORTIS_MODE }),
   })
 );
@@ -4221,6 +4225,7 @@ try {
   console.error(`[grabbit] items.db could not be opened (${e.message}). No app receives anything until it can.`);
 }
 
+BOOT.mark('items-db');
 // The duplicate scan (dupe-scan.js): Grabbit's own folders and the apps'
 // media folders, read-only. It starts only when the owner starts it on the
 // hub's Duplicates page, and resumes after a restart only if it was running.
@@ -4438,11 +4443,10 @@ if (ITEM_STORE && ITEM_STORE.fileSeen && String(process.env.DUPES_SCAN || '').to
       }
     } : null,
   });
-  try {
-    DUPE_SCANNER.boot();
-  } catch (e) {
-    console.error(`dupes: the scan could not resume (${e.message})`);
-  }
+  // Deferred until after listen: resuming the walk here made the whole
+  // server wait behind folder walks and per-file database writes whenever
+  // the disk was busy (3.2.13).
+  BOOT.defer('dupe-scan', () => DUPE_SCANNER.boot(), 5000);
 }
 
 // The engines, the app adapters and the service behind the Smart Duplicate
@@ -4480,14 +4484,11 @@ if (DUPE_DX) {
   DUPE_SERVICE.onJobDuplicate = (job, hit) => {
     if (jobsMap.get(job.id) === job) setJob(job, { duplicate: hit });
   };
-  try {
-    DUPE_ANALYZER.boot();
-  } catch (e) {
-    console.error(`dupes: the analysis could not resume (${e.message})`);
-  }
+  BOOT.defer('dupe-analysis', () => DUPE_ANALYZER.boot(), 8000);
   console.log(`dupes: Smart Duplicate Manager on (adapters: ${[...adapters.values()].map((a) => `${a.app}${a.ready().ok ? '' : ' (not connected)'}`).join(', ') || 'none'})`);
 }
 
+BOOT.mark('dupes-setup');
 // What the source said about an item (caption, tags, raw record), kept in
 // items.db beside the owner's own metadata. Called wherever a save completes.
 // A save that has no item row yet gets one under the registry's rule for its
@@ -14173,7 +14174,10 @@ for (const dir of [VIDEOS_DIR, AUDIO_DIR, ADULTS_DIR, PHOTOS_DIR]) {
   }
 }
 
+BOOT.mark('routes-ready');
 const httpServer = app.listen(PORT, '0.0.0.0', () => {
+  BOOT.mark('listening');
+  BOOT.startDeferred();
   console.log(
     `grabbit listening on :${PORT}, shorts roots main=${CHANNEL_ROOTS.main || '(unset)'} ` +
       `18plus=${CHANNEL_ROOTS['18plus'] || '(unset)'} platform=${CHANNEL_ROOTS.platform || '(unset)'} posts=${POSTS_IMPORT_DIR || '(unset)'}`

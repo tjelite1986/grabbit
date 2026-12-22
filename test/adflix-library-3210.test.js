@@ -1,5 +1,5 @@
 'use strict';
-// Adflix library manager (3.2.12): scan diff, status classification,
+// Adflix library manager (3.2.13): scan diff, status classification,
 // missing queue workflow, in-film search/confirm plumbing, local
 // edits, export and the route gate. Synthetic library only; TPDB is
 // never configured here (stubbed provider for the search-kind unit),
@@ -284,13 +284,13 @@ test('frontend model: library tab, labels, row view', () => {
   assert.equal(FLIX.queuePositionText(1, 5), '2 of 5');
 });
 
-test('version 3.2.12 and service-worker cache v57 are pinned together', () => {
-  assert.equal(require('../version.js').VERSION, '3.2.12');
-  assert.equal(JSON.parse(read('package.json')).version, '3.2.12');
+test('version 3.2.13 and service-worker cache v58 are pinned together', () => {
+  assert.equal(require('../version.js').VERSION, '3.2.13');
+  assert.equal(JSON.parse(read('package.json')).version, '3.2.13');
   const lock = JSON.parse(read('package-lock.json'));
-  assert.equal(lock.version, '3.2.12');
-  assert.equal(lock.packages[''].version, '3.2.12');
-  assert.match(read('public/sw.js'), /const CACHE = 'grabbit-v57';/);
+  assert.equal(lock.version, '3.2.13');
+  assert.equal(lock.packages[''].version, '3.2.13');
+  assert.match(read('public/sw.js'), /const CACHE = 'grabbit-v58';/);
 });
 
 test('library routes: gate, scan, files, inbox, queue, local edit, export', async (t) => {

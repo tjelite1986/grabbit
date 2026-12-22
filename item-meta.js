@@ -417,6 +417,11 @@ function attach(db) {
     // --- duplicate scan records ----------------------------------------------
     // Records a file the walk saw. Returns the row and whether its bytes must
     // be (re)hashed: new, or size, mtime or inode changed since the last read.
+    // One transaction for a batch of walk records: a folder of thousands of
+    // unchanged files is one WAL commit, not thousands of autocommits.
+    fileSeenBatch(entries, now = Date.now()) {
+      return db.transaction(() => entries.map((e) => api.fileSeen(e.root, e.rel, e.stat, now)))();
+    },
     fileSeen(root, rel, stat, now = Date.now()) {
       const f = { root, rel, dev: Number(stat.dev), ino: Number(stat.ino), bytes: Number(stat.size), mtime_ms: Math.floor(Number(stat.mtimeMs)), at: now };
       const prior = st.fileGet.get(root, rel);

@@ -269,6 +269,11 @@ class DupeScanner {
   // Records every media file under one root. Only a walk that finished marks
   // unseen files gone, and a root that is not there marks nothing: an
   // unmounted disk must not read as "every file deleted".
+  recordSeen(entries) {
+    if (typeof this.store.fileSeenBatch === 'function') this.store.fileSeenBatch(entries, this.now());
+    else for (const e of entries) this.store.fileSeen(e.root, e.rel, e.stat, this.now());
+  }
+
   async walkRoot(r) {
     this.phase = 'walking';
     this.current = { root: r.path, rel: null };
@@ -309,6 +314,10 @@ class DupeScanner {
         } else if (d.isFile()) files.push(d.name);
         // Symlinks, sockets, FIFOs and devices are never read.
       }
+      // Record the folder in batches of 200 inside one transaction, handing
+      // the event loop back between batches: a flat folder of thousands of
+      // files must not stall requests (or the boot that resumed the scan).
+      const seen = [];
       for (const name of mediaNames(files)) {
         const rel = path.join(relDir, name);
         let fst;
@@ -318,8 +327,13 @@ class DupeScanner {
           continue;
         }
         if (!fst.isFile()) continue;
-        this.store.fileSeen(r.path, rel, fst, this.now());
+        seen.push({ root: r.path, rel, stat: fst });
+        if (seen.length >= 200) {
+          this.recordSeen(seen.splice(0));
+          await new Promise((res) => setImmediate(res));
+        }
       }
+      if (seen.length) this.recordSeen(seen);
     }
     if (r._incomplete) {
       r._incomplete = false;

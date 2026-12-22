@@ -1,5 +1,5 @@
 'use strict';
-// Adflix library scale fix (3.2.12): the Library filter row must
+// Adflix library scale fix (3.2.13): the Library filter row must
 // never widen the layout viewport. Root cause was
 // select.field.small { flex: 0 0 auto }, which gives a select the
 // width of its longest option - a full folder path - so Android
@@ -52,11 +52,11 @@ test('touch targets at least 40px in library and tabs', () => {
   assert.match(css, /\.adflix-file-filters \.btn, \.adflix-library-bar \.btn,\s*\.adflix-tabs \.btn, \.adflix-file-actions \.btn \{\s*min-height: 40px; font-size: 14px;/);
 });
 
-test('version 3.2.12 and service-worker cache v57 are pinned together', () => {
-  assert.equal(require('../version.js').VERSION, '3.2.12');
-  assert.equal(JSON.parse(read('package.json')).version, '3.2.12');
+test('version 3.2.13 and service-worker cache v58 are pinned together', () => {
+  assert.equal(require('../version.js').VERSION, '3.2.13');
+  assert.equal(JSON.parse(read('package.json')).version, '3.2.13');
   const lock = JSON.parse(read('package-lock.json'));
-  assert.equal(lock.version, '3.2.12');
-  assert.equal(lock.packages[''].version, '3.2.12');
-  assert.match(read('public/sw.js'), /const CACHE = 'grabbit-v57';/);
+  assert.equal(lock.version, '3.2.13');
+  assert.equal(lock.packages[''].version, '3.2.13');
+  assert.match(read('public/sw.js'), /const CACHE = 'grabbit-v58';/);
 });

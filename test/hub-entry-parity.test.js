@@ -130,7 +130,7 @@ test('server: /share and deep links serve the Hub shell, Classic stays', () => {
 });
 
 test('service worker shell covers the Hub share route and entry model', () => {
-  assert.match(swJs, /const CACHE = 'grabbit-v57';/);
+  assert.match(swJs, /const CACHE = 'grabbit-v58';/);
   assert.match(swJs, /'\/share',/);
   assert.match(swJs, /'\/hub\/entry\.js',/);
   assert.match(swJs, /'\/classic\/',/);

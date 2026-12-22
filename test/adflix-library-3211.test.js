@@ -1,5 +1,5 @@
 'use strict';
-// Adflix library hand-test fixes (3.2.12): tablet card layout, the
+// Adflix library hand-test fixes (3.2.13): tablet card layout, the
 // literal "nullnull" queue card, orphan false positives, DVD and
 // multi-part grouping, missing-queue order, playable-only
 // completeness and filename cleaning. Synthetic library only; no
@@ -223,13 +223,13 @@ test('responsive CSS: cards below 1100px, sticky-header table above', () => {
   assert.ok(hub.includes('adflix-file-metadata'), 'metadata column is labelled');
 });
 
-test('version 3.2.12 and service-worker cache v57 are pinned together', () => {
-  assert.equal(require('../version.js').VERSION, '3.2.12');
-  assert.equal(JSON.parse(read('package.json')).version, '3.2.12');
+test('version 3.2.13 and service-worker cache v58 are pinned together', () => {
+  assert.equal(require('../version.js').VERSION, '3.2.13');
+  assert.equal(JSON.parse(read('package.json')).version, '3.2.13');
   const lock = JSON.parse(read('package-lock.json'));
-  assert.equal(lock.version, '3.2.12');
-  assert.equal(lock.packages[''].version, '3.2.12');
-  assert.match(read('public/sw.js'), /const CACHE = 'grabbit-v57';/);
+  assert.equal(lock.version, '3.2.13');
+  assert.equal(lock.packages[''].version, '3.2.13');
+  assert.match(read('public/sw.js'), /const CACHE = 'grabbit-v58';/);
 });
 
 test('library routes: grouped counts, queue scope, paired sidecars', async (t) => {

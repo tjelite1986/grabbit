@@ -217,10 +217,13 @@ class Analyzer {
         continue;
       }
       // 2. Embeddings for pictures that have features but no current vector.
-      const emb = en.ai ? await this.aiReady() : null;
+      // The todo query runs first: aiReady hashes the 44 MB model file and
+      // loads the ONNX runtime synchronously, which must not happen at boot
+      // (or every idle pass) when there is no embedding work waiting.
+      const c = this.cfg();
+      const shas = en.ai ? this.dx.embeddingTodo(c.model, ai.versionOf(c.model), 5) : [];
+      const emb = shas.length ? await this.aiReady() : null;
       if (emb) {
-        const c = this.cfg();
-        const shas = this.dx.embeddingTodo(c.model, ai.versionOf(c.model), 5);
         if (shas.length) {
           for (const sha of shas) {
             if (!this.running()) break;
