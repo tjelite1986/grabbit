@@ -1308,10 +1308,10 @@ kbd { white-space: nowrap; flex: none; }
 .adflix-new { color: var(--ok); border-color: var(--ok); margin-left: 6px; }
 .adflix-dupe-hint { color: var(--warn); border-color: var(--warn); margin-left: 6px; }
 .adflix-table-wrap { overflow-x: auto; border: 1px solid var(--line); border-radius: var(--radius); background: var(--panel); }
-.adflix-file-table { width: 100%; border-collapse: collapse; font-size: 13px; }
+.adflix-file-table { width: 100%; min-width: 820px; border-collapse: collapse; font-size: 13px; }
 .adflix-file-table th, .adflix-file-table td { padding: 8px 10px; text-align: left; vertical-align: top; border-bottom: 1px solid var(--line); }
 .adflix-file-table th { color: var(--muted); font-weight: 600; white-space: nowrap; }
-.adflix-file-name { font-weight: 600; overflow-wrap: anywhere; }
+.adflix-file-name { font-weight: 600; overflow-wrap: anywhere; min-width: 180px; }
 .adflix-row-broken td { background: rgba(255, 93, 115, 0.07); }
 .adflix-file-actions { display: inline-flex; gap: 4px; flex-wrap: wrap; }
 .adflix-file-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 12px; }
