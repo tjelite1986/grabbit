@@ -171,4 +171,51 @@ test('a scan worker stuck on a dead share is killed after the timeout', async ()
   const t0 = Date.now();
   await assert.rejects(lib.scanInWorkerFull(root, { timeoutMs: 200, script }), /timed out/);
   assert.ok(Date.now() - t0 < 5000);
+  await new Promise((r) => setTimeout(r, 300)); // let terminate() finish: the slot frees on real exit
+});
+
+// A worker that ignores terminate(): the slot stays taken until the real
+// exit, repeated refreshes do not spawn more workers, the last good
+// snapshot keeps being served, and the library recovers after the exit.
+test('a stuck worker keeps its slot until it really exits', async () => {
+  const { EventEmitter } = require('node:events');
+  const { root } = makeRoot();
+  const spawned = [];
+  const createWorker = () => {
+    const w = new EventEmitter();
+    w.terminate = () => Promise.resolve(); // ignored: no exit emitted
+    spawned.push(w);
+    return w;
+  };
+  let t = 0;
+  const l = lib.createLibrary(root, {
+    ttlMs: 1000,
+    now: () => t,
+    scanAsync: (r) => lib.scanInWorkerFull(r, { timeoutMs: 30, createWorker }),
+  });
+  const keepAlive = setInterval(() => {}, 1000); // the scan timer is unref'd
+  const first = l.list().length; // cold sync scan
+  t = 5000;
+  l.list();
+  await l.refresh();
+  assert.equal(spawned.length, 1);
+  assert.match(l.status().error, /timed out/);
+  assert.equal(l.list().length, first, 'last good snapshot still served');
+  for (let i = 0; i < 3; i++) {
+    t += 5000;
+    l.list();
+    await l.refresh();
+  }
+  assert.equal(spawned.length, 1, 'no new worker while the old one is alive');
+  assert.match(l.status().error, /not exited/);
+  spawned[0].emit('exit', 1); // the thread finally dies
+  t += 5000;
+  l.list(); // starts the next background scan
+  assert.equal(spawned.length, 2, 'slot released after the real exit');
+  const pending = l.refresh();
+  spawned[1].emit('message', { ok: true, items: l.list(), actorImages: [] });
+  spawned[1].emit('exit', 0);
+  await pending;
+  clearInterval(keepAlive);
+  assert.equal(l.status().error, null);
 });

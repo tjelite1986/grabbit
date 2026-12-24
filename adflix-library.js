@@ -653,13 +653,29 @@ function createLibrary(
 // -> Promise<{ items, actorImages: [[name, rel], ...] }>. A walk stuck
 // on a dead share is killed after `timeoutMs`, so `inflight` never
 // stays set for good and the next ttl can try again.
-function scanInWorkerFull(root, { timeoutMs = 10 * 60000, script } = {}) {
-  const { Worker } = require("worker_threads");
+// A timed-out worker may ignore terminate() while it is blocked in a
+// syscall on a dead share. Its slot is held until the thread has really
+// exited, so repeated refreshes can never pile up live workers.
+let liveWorkers = 0;
+const MAX_LIVE_WORKERS = 1;
+
+function scanInWorkerFull(root, { timeoutMs = 10 * 60000, script, createWorker } = {}) {
   return new Promise((resolve, reject) => {
-    const w = new Worker(script || path.join(__dirname, "adflix-library-worker.js"), {
-      workerData: { root },
-    });
+    if (liveWorkers >= MAX_LIVE_WORKERS) {
+      reject(new Error("a previous scan worker has not exited yet"));
+      return;
+    }
+    const w = createWorker
+      ? createWorker(root)
+      : new (require("worker_threads").Worker)(script || path.join(__dirname, "adflix-library-worker.js"), {
+          workerData: { root },
+        });
+    liveWorkers++;
     let settled = false;
+    let released = false;
+    const release = () => {
+      if (!released) { released = true; liveWorkers--; }
+    };
     const done = (fn, v) => {
       if (settled) return;
       settled = true;
@@ -667,16 +683,23 @@ function scanInWorkerFull(root, { timeoutMs = 10 * 60000, script } = {}) {
       fn(v);
     };
     const timer = setTimeout(() => {
+      // Timed out: reject now, but keep the slot until the real exit.
       done(reject, new Error(`scan timed out after ${timeoutMs} ms`));
-      w.terminate().catch(() => {});
+      try { Promise.resolve(w.terminate()).catch(() => {}); } catch {}
     }, timeoutMs);
     if (timer.unref) timer.unref();
     w.once("message", (m) => {
+      if (settled) return;
+      release(); // the work is finished; exit follows at once
       if (m && m.ok) done(resolve, { items: m.items, actorImages: m.actorImages });
       else done(reject, new Error((m && m.error) || "scan failed"));
     });
-    w.once("error", (e) => done(reject, e));
-    w.once("exit", (code) => done(reject, new Error(`scan worker exited with ${code}`)));
+    w.once("error", (e) => { if (!settled) release(); done(reject, e); });
+    // The only place the slot is released: the thread is really gone.
+    w.once("exit", (code) => {
+      release();
+      done(reject, new Error(`scan worker exited with ${code}`));
+    });
   });
 }
 
