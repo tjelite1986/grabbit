@@ -120,3 +120,55 @@ test('scanInWorker returns the same films as the in-thread walk', async () => {
   const a = await lib.scanInWorker(root);
   assert.deepEqual(a, lib.scanLibrary(root));
 });
+
+// 3.2.18: the `.actors` walk no longer runs on the calling thread when a
+// worker scan or a snapshot already carries it.
+test('a background scan and a snapshot seed never walk .actors on the main thread', async () => {
+  const { root, put } = makeRoot();
+  put('adults/.actors/Jane Doe.jpg');
+  const real = fs.readdirSync;
+  let actorReads = 0;
+  fs.readdirSync = function (p, ...a) {
+    if (String(p).endsWith('.actors')) actorReads++;
+    return real.call(this, p, ...a);
+  };
+  try {
+    let saved = null;
+    let t = 0;
+    const l = lib.createLibrary(root, {
+      ttlMs: 1000,
+      now: () => t,
+      scanAsync: (r) => lib.scanInWorkerFull(r),
+      snapshot: { load: () => saved, save: (items, at, actors) => { saved = { items, at, actors }; } },
+    });
+    l.list(); // cold: one synchronous walk, including .actors
+    const cold = actorReads;
+    assert.ok(cold > 0);
+    t = 5000;
+    l.list();
+    await l.refresh();
+    assert.equal(actorReads, cold, 'worker result swapped in without a main-thread .actors read');
+    assert.ok(l.performerImageSource, 'api present');
+    assert.deepEqual(saved.actors, [['jane doe', 'adults/.actors/Jane Doe.jpg']]);
+    // Boot from the snapshot: no walk at all.
+    const l2 = lib.createLibrary(root, { ttlMs: 1000, now: () => t, scanAsync: () => new Promise(() => {}), snapshot: { load: () => saved, save() {} } });
+    assert.equal(l2.list().length, 2);
+    assert.equal(actorReads, cold);
+    // An older snapshot without actors is seeded expired, still no walk.
+    const l3 = lib.createLibrary(root, { ttlMs: 1000, now: () => t, scanAsync: () => new Promise(() => {}), snapshot: { load: () => ({ items: saved.items, at: t }), save() {} } });
+    assert.equal(l3.list().length, 2);
+    assert.equal(l3.status().running, true, 'background refresh started');
+    assert.equal(actorReads, cold);
+  } finally {
+    fs.readdirSync = real;
+  }
+});
+
+test('a scan worker stuck on a dead share is killed after the timeout', async () => {
+  const { root } = makeRoot();
+  const script = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'adflix-hang-')), 'hang.js');
+  fs.writeFileSync(script, 'setInterval(() => {}, 1000);');
+  const t0 = Date.now();
+  await assert.rejects(lib.scanInWorkerFull(root, { timeoutMs: 200, script }), /timed out/);
+  assert.ok(Date.now() - t0 < 5000);
+});

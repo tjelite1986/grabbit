@@ -3,10 +3,14 @@
 // synchronous readdir/stat/.nfo reads over a network share never stall
 // the server. Started by adflix-library.js scanInWorker.
 const { parentPort, workerData } = require('worker_threads');
-const { scanLibrary } = require('./adflix-library');
+const { scanLibrary, scanActorImages } = require('./adflix-library');
 
 try {
-  parentPort.postMessage({ ok: true, items: scanLibrary(workerData.root) });
+  parentPort.postMessage({
+    ok: true,
+    items: scanLibrary(workerData.root),
+    actorImages: [...scanActorImages(workerData.root)],
+  });
 } catch (e) {
   parentPort.postMessage({ ok: false, error: String((e && e.message) || e) });
 }

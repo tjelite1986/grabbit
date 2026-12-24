@@ -427,12 +427,15 @@ function createLibrary(
     running: false, lastAt: null, lastMs: null, films: null,
     source: null, error: null, scans: 0,
   };
-  function setItems(items, at) {
+  // `actors` (Map or [name, rel] entries) comes from a worker scan or a
+  // snapshot; only without it is the `.actors` walk done here, on the
+  // calling thread (3.2.18: it used to run on every swap, over the share).
+  function setItems(items, at, actors) {
     cache = {
       at,
       items,
       byId: new Map(items.map((i) => [i.id, i])),
-      actorImages: scanActorImages(root),
+      actorImages: actors ? new Map(actors) : scanActorImages(root),
     };
     stats.films = items.length;
   }
@@ -452,9 +455,11 @@ function createLibrary(
     const t0 = Date.now();
     setItems(scan(root), now());
     report("sync", Date.now() - t0);
-    if (snapshot) {
-      try { snapshot.save(cache.items, cache.at); } catch {}
-    }
+    saveSnapshot();
+  }
+  function saveSnapshot() {
+    if (!snapshot) return;
+    try { snapshot.save(cache.items, cache.at, [...cache.actorImages]); } catch {}
   }
   // Start (or join) a background scan. -> Promise that settles when the
   // cache holds its result; it never rejects.
@@ -469,16 +474,15 @@ function createLibrary(
     const t0 = Date.now();
     inflight = (async () => {
       try {
-        const items = await scanAsync(root);
+        const res = await scanAsync(root);
+        const items = Array.isArray(res) ? res : res && res.items;
         if (!Array.isArray(items)) throw new Error("scan returned no list");
-        setItems(items, now());
+        setItems(items, now(), Array.isArray(res) ? null : res.actorImages);
         const again = [...patchedDuring];
         patchedDuring = null;
         if (again.length) patch(again);
         report("background", Date.now() - t0);
-        if (snapshot) {
-          try { snapshot.save(cache.items, cache.at); } catch {}
-        }
+        saveSnapshot();
       } catch (e) {
         patchedDuring = null;
         // Keep serving what we have; try again after another ttl.
@@ -498,7 +502,11 @@ function createLibrary(
       let snap = null;
       try { snap = snapshot.load(); } catch {}
       if (snap && Array.isArray(snap.items)) {
-        setItems(snap.items, Number(snap.at) || 0);
+        // A snapshot without the performer pictures (3.2.15-3.2.17) is
+        // seeded as already expired: no walk here, a background scan
+        // fills them in.
+        const hasActors = Array.isArray(snap.actors);
+        setItems(snap.items, hasActors ? Number(snap.at) || 0 : 0, hasActors ? snap.actors : []);
         stats.source = "snapshot";
       }
     }
@@ -535,9 +543,7 @@ function createLibrary(
     }
     if (patchedDuring) for (const f of folders) patchedDuring.add(f);
     patch(folders);
-    if (snapshot && !inflight) {
-      try { snapshot.save(cache.items, cache.at); } catch {}
-    }
+    if (!inflight) saveSnapshot();
   }
   // Where a performer's library picture comes from, or null. Priority
   // inside the library: a local .nfo thumb, then a remote .nfo thumb,
@@ -644,29 +650,43 @@ function createLibrary(
 }
 
 // One full scan in a worker thread. -> Promise<items>.
-function scanInWorker(root) {
+// -> Promise<{ items, actorImages: [[name, rel], ...] }>. A walk stuck
+// on a dead share is killed after `timeoutMs`, so `inflight` never
+// stays set for good and the next ttl can try again.
+function scanInWorkerFull(root, { timeoutMs = 10 * 60000, script } = {}) {
   const { Worker } = require("worker_threads");
   return new Promise((resolve, reject) => {
-    const w = new Worker(path.join(__dirname, "adflix-library-worker.js"), {
+    const w = new Worker(script || path.join(__dirname, "adflix-library-worker.js"), {
       workerData: { root },
     });
     let settled = false;
-    w.once("message", (m) => {
+    const done = (fn, v) => {
+      if (settled) return;
       settled = true;
-      if (m && m.ok) resolve(m.items);
-      else reject(new Error((m && m.error) || "scan failed"));
+      clearTimeout(timer);
+      fn(v);
+    };
+    const timer = setTimeout(() => {
+      done(reject, new Error(`scan timed out after ${timeoutMs} ms`));
+      w.terminate().catch(() => {});
+    }, timeoutMs);
+    if (timer.unref) timer.unref();
+    w.once("message", (m) => {
+      if (m && m.ok) done(resolve, { items: m.items, actorImages: m.actorImages });
+      else done(reject, new Error((m && m.error) || "scan failed"));
     });
-    w.once("error", (e) => {
-      if (!settled) { settled = true; reject(e); }
-    });
-    w.once("exit", (code) => {
-      if (!settled) { settled = true; reject(new Error(`scan worker exited with ${code}`)); }
-    });
+    w.once("error", (e) => done(reject, e));
+    w.once("exit", (code) => done(reject, new Error(`scan worker exited with ${code}`)));
   });
+}
+
+function scanInWorker(root, opts) {
+  return scanInWorkerFull(root, opts).then((r) => r.items);
 }
 
 module.exports = {
   scanInWorker,
+  scanInWorkerFull,
   THUMB_DIR,
   ACTORS_DIR,
   thumbName,

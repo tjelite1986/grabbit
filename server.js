@@ -7205,16 +7205,16 @@ const ADFLIX_SCAN_FILE = path.join(DATA_DIR, 'adflix-library-scan.json');
 const ADFLIX_SCAN_TTL_MS = Math.max(1, Number(process.env.ADFLIX_SCAN_TTL_MIN) || 60) * 60000;
 const ADFLIX_LIBRARY = process.env.ADFLIX_LIBRARY ? adflixLibrary.createLibrary(process.env.ADFLIX_LIBRARY, {
   ttlMs: ADFLIX_SCAN_TTL_MS,
-  scanAsync: adflixLibrary.scanInWorker,
+  scanAsync: adflixLibrary.scanInWorkerFull,
   snapshot: {
     load() {
       let data;
       try { data = JSON.parse(fs.readFileSync(ADFLIX_SCAN_FILE, 'utf8')); } catch { return null; }
       if (!data || data.version !== 1 || data.root !== process.env.ADFLIX_LIBRARY) return null;
-      return { items: data.items, at: data.at };
+      return { items: data.items, at: data.at, actors: data.actorImages };
     },
-    save(items, at) {
-      writeJsonAtomic(ADFLIX_SCAN_FILE, { version: 1, root: process.env.ADFLIX_LIBRARY, at, items });
+    save(items, at, actorImages) {
+      writeJsonAtomic(ADFLIX_SCAN_FILE, { version: 1, root: process.env.ADFLIX_LIBRARY, at, items, actorImages });
     },
   },
   onScan: ({ source, ms, films, error }) => {
