@@ -516,13 +516,36 @@ function matchOwned(rows, ownedFilms) {
       if (!byProvider.has(`:${o.providerId}`)) byProvider.set(`:${o.providerId}`, f);
     }
   }
+  // A title match needs one shared normalised variant, so each row is
+  // only compared with the films indexed under one of its variants
+  // (built once, on first need) instead of with every film. The first
+  // matching film in library order still wins.
+  let byVariant = null;
+  const candidatesOf = (row) => {
+    if (!byVariant) {
+      byVariant = new Map();
+      films.forEach((f, i) => {
+        for (const t of [f.title, ...(Array.isArray(f.titles) ? f.titles : [])].filter(Boolean)) {
+          for (const v of titleVariants(t, { studio: f.studio, actors: f.actors })) {
+            if (!byVariant.has(v)) byVariant.set(v, new Set());
+            byVariant.get(v).add(i);
+          }
+        }
+      });
+    }
+    const hits = new Set();
+    for (const v of titleVariants(row.title, { studio: row.studio })) {
+      for (const i of byVariant.get(v) || []) hits.add(i);
+    }
+    return [...hits].sort((x, y) => x - y).map((i) => films[i]);
+  };
   return (Array.isArray(rows) ? rows : []).map((row) => {
     let owned = null;
     if (row.providerId) {
       owned = byProvider.get(`${row.kind || ''}:${row.providerId}`)
         || byProvider.get(`:${row.providerId}`) || null;
     }
-    if (!owned) owned = films.find((f) => titleMatch(row, f)) || null;
+    if (!owned) owned = candidatesOf(row).find((f) => titleMatch(row, f)) || null;
     return { ...row, ownedFilmId: owned ? owned.id : null };
   });
 }

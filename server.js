@@ -62,6 +62,7 @@ const audioLibrary = require('./audio-library');
 const audioState = require('./audio-state');
 const adflixImages = require('./adflix-images');
 const tpdb = require('./tpdb');
+const metadataHub = require('./metadata-hub');
 const { copyInto } = require('./safe-copy');
 const { clampBytes, safeCreator, safeTitle, safeMusicPart } = require('./name-safety');
 const {
@@ -7235,6 +7236,67 @@ const ADFLIX_STATE = adflixState.createStore(path.join(DATA_DIR, 'adflix-state.j
 const ADFLIX_FILES = adflixFiles.createStore(path.join(DATA_DIR, 'adflix-library.json'));
 const ADFLIX_IMAGE_CACHE = adflixImages.createImageCache(path.join(DATA_DIR, 'adflix-image-cache'));
 const TPDB_PROVIDER = tpdb.createProvider();
+// Metadata Hub: the shared metadata service (see metadata-hub.js).
+// METADATA_HUB_URL unset = the integration does not exist. Set, it stays
+// off until the flag is turned on (POST /api/hub/adflix/metadata-hub, or
+// METADATA_HUB_ENABLED=1); METADATA_HUB_ENABLED=0 forces it off. Hub
+// data only ever overlays an answer -- no local file is rewritten from
+// it -- so with the flag off every Adflix answer is what it was before.
+// Adflix is 18+ by definition: every read here names the adult audience.
+const METADATA_HUB = metadataHub.createHub({
+  baseUrl: process.env.METADATA_HUB_URL,
+  envFlag: process.env.METADATA_HUB_ENABLED,
+  timeoutMs: process.env.METADATA_HUB_TIMEOUT_MS,
+  dir: DATA_DIR,
+});
+if (process.env.METADATA_HUB_URL && !METADATA_HUB.configured()) {
+  console.warn('METADATA_HUB_URL is not a plain http(s) origin; the Metadata Hub integration is off');
+}
+// The detail a performer/studio page shows: the cached TPDB detail of
+// the confirmed record, with the hub's cached record filling what it
+// lacks (metadata-hub.js mergeDetail: local fields always win). Hub
+// off, no confirmed record or nothing cached -> exactly the local
+// detail. Memoised per name on the two source objects, because the
+// film list asks for every cast member's summary.
+const adflixHubDetailMemo = new Map();
+function adflixHubDetail(type, name, o, cached, sanitise) {
+  const local = cached && o && cached.providerId === o.providerId ? cached.detail : null;
+  const rec = o ? METADATA_HUB.peek(type, o.providerId, 'adult') : null;
+  if (!rec) return { detail: local, fetchedAt: local ? cached.fetchedAt : null, hub: null };
+  const memoKey = `${type}:${name}`;
+  const memo = adflixHubDetailMemo.get(memoKey);
+  if (memo && memo.local === local && memo.hubDetail === rec.detail) return memo.out;
+  let hubDetail = sanitise({ ...rec.detail, providerId: o.providerId });
+  if (hubDetail && !local) {
+    // No cached detail to outrank the hub: the fields the owner
+    // confirmed in the override still do.
+    hubDetail = { ...hubDetail };
+    for (const [k, v] of Object.entries(o)) {
+      if (!(k in hubDetail) || ['scenes', 'movies', 'counts', 'owned', 'images'].includes(k)) continue;
+      if (v !== null && v !== undefined && v !== '' && !(Array.isArray(v) && !v.length)) hubDetail[k] = v;
+    }
+  }
+  const out = {
+    detail: metadataHub.mergeDetail(local, hubDetail),
+    fetchedAt: local ? cached.fetchedAt : rec.fetchedAt,
+    hub: {
+      id: rec.hubId,
+      detailSource: local && hubDetail ? 'local+hub' : local ? 'local' : hubDetail ? 'hub' : null,
+      stale: rec.stale,
+    },
+  };
+  if (adflixHubDetailMemo.size > 2000) adflixHubDetailMemo.clear();
+  adflixHubDetailMemo.set(memoKey, { local, hubDetail: rec.detail, out });
+  return out;
+}
+const adflixPerformerDetail = (name) => {
+  const o = ADFLIX_OVERRIDES.performer(name);
+  return adflixHubDetail('person', name, o, o ? ADFLIX_PERFORMERS.detail(name) : null, adflixPerformers.sanitiseDetail);
+};
+const adflixStudioDetail = (name) => {
+  const o = ADFLIX_OVERRIDES.studio(name);
+  return adflixHubDetail('studio', name, o, o ? ADFLIX_STUDIOS.detail(name) : null, adflixStudios.sanitiseDetail);
+};
 // Candidate image URLs a search just returned, so the picker can show
 // them through the cache without the image route becoming an open
 // proxy: only a URL named here, by a confirmed override, or by a
@@ -7317,9 +7379,9 @@ function adflixTpdbImageUrls(name) {
   const urls = [];
   const o = ADFLIX_OVERRIDES.performer(name);
   if (o && o.imageUrl) urls.push(o.imageUrl);
-  const cached = ADFLIX_PERFORMERS.detail(name);
-  if (cached && o && cached.providerId === o.providerId) {
-    for (const url of cached.detail.images) if (!urls.includes(url)) urls.push(url);
+  const { detail } = adflixPerformerDetail(name);
+  if (detail) {
+    for (const url of detail.images) if (!urls.includes(url)) urls.push(url);
   }
   return urls;
 }
@@ -7338,10 +7400,10 @@ function adflixPerformerImage(name) {
 // initial), link state, detail summary and local prefs.
 function adflixPerformerSummary(name) {
   const o = ADFLIX_OVERRIDES.performer(name);
-  const cached = o ? ADFLIX_PERFORMERS.detail(name) : null;
-  const detail = cached && cached.providerId === o.providerId ? cached.detail : null;
+  const { detail, fetchedAt: detailFetchedAt, hub } = adflixPerformerDetail(name);
   const { prefs, resolved } = adflixPerformerImage(name);
   return {
+    ...(hub ? { metadataHub: hub } : {}),
     image: resolved.tier,
     metaSource: o ? 'tpdb' : null,
     override: o ? {
@@ -7356,7 +7418,7 @@ function adflixPerformerSummary(name) {
       birthplaceCode: detail.birthplaceCode || null,
       uuid: detail.uuid || null, numericId: detail.numericId || null, slug: detail.slug || null,
       aliases: detail.aliases, counts: detail.counts,
-      fetchedAt: cached.fetchedAt,
+      fetchedAt: detailFetchedAt,
       stale: !ADFLIX_PERFORMERS.isFresh(name, o.providerId),
     } : null,
     favourite: prefs.favourite,
@@ -7401,8 +7463,7 @@ function adflixPerformerGallery(name) {
 function adflixPerformerPayload(name, warning = null) {
   const summary = adflixPerformerSummary(name);
   const o = ADFLIX_OVERRIDES.performer(name);
-  const cached = o ? ADFLIX_PERFORMERS.detail(name) : null;
-  const detail = cached && cached.providerId === o.providerId ? cached.detail : null;
+  const { detail, fetchedAt: detailFetchedAt } = adflixPerformerDetail(name);
   const films = adflixDisplayedFilms();
   const ownedFilms = films.filter((f) => f.actors.includes(name));
   const filmography = (rows) => adflixPerformers.matchOwned(rows || [], films)
@@ -7437,7 +7498,7 @@ function adflixPerformerPayload(name, warning = null) {
     movies,
     counts: detail ? detail.counts : { scenes: null, movies: null },
     collection: { scenes: scenesShare, movies: moviesShare, all: allShare },
-    detailFetchedAt: detail ? cached.fetchedAt : null,
+    detailFetchedAt: detail ? detailFetchedAt : null,
     detailStale: o ? !ADFLIX_PERFORMERS.isFresh(name, o.providerId) : false,
     warning,
   };
@@ -7544,6 +7605,8 @@ app.get('/api/hub/adflix', async (req, res) => {
         provider: o.provider, kind: o.kind, providerId: o.providerId,
         studio: o.studio, savedAt: o.savedAt,
       } : null,
+      ...(o && METADATA_HUB.linkOf('films', i.id, o.providerId)
+        ? { metadataHubId: METADATA_HUB.linkOf('films', i.id, o.providerId) } : {}),
     };
   });
   const performers = {};
@@ -7621,8 +7684,8 @@ app.get('/api/hub/adflix/performer-image', async (req, res) => {
       ? sendAdflixRemoteImage(res, url) : noPicture();
   }
   if (source === 'filmography') {
-    const cached = ADFLIX_PERFORMERS.detail(name);
-    const rows = cached ? [...cached.detail.scenes, ...cached.detail.movies] : [];
+    const { detail } = adflixPerformerDetail(name);
+    const rows = detail ? [...detail.scenes, ...detail.movies] : [];
     return rows.some((r) => [r.imageUrl, r.frontUrl, r.backUrl, r.posterUrl, r.backdropUrl]
       .includes(url))
       ? sendAdflixRemoteImage(res, url) : noPicture();
@@ -7649,13 +7712,19 @@ app.get('/api/hub/adflix/performer', async (req, res) => {
   }
   const o = ADFLIX_OVERRIDES.performer(name);
   let warning = null;
-  if (o && TPDB_PROVIDER.isConfigured() && !ADFLIX_PERFORMERS.isFresh(name, o.providerId)) {
+  // Metadata Hub first (flag on): one cached read. When the hub's own
+  // TPDB facts are as recent as a TPDB refresh would be, the automatic
+  // TPDB call is not made at all; the manual refresh still goes to TPDB.
+  const hubRecord = o ? await METADATA_HUB.record('person', o.providerId, 'adult') : null;
+  const hubIsFresh = !!(hubRecord && hubRecord.sourceFetchedAt
+    && Date.now() - hubRecord.sourceFetchedAt < adflixPerformers.DETAIL_TTL_MS);
+  if (o && TPDB_PROVIDER.isConfigured() && !hubIsFresh && !ADFLIX_PERFORMERS.isFresh(name, o.providerId)) {
     try {
       await adflixRefreshPerformer(name);
     } catch (e) {
       warning = String(e.message || e);
     }
-  } else if (o && !TPDB_PROVIDER.isConfigured() && !ADFLIX_PERFORMERS.detail(name)) {
+  } else if (o && !TPDB_PROVIDER.isConfigured() && !adflixPerformerDetail(name).detail) {
     warning = 'TPDB is not configured: set TPDB_API_KEY in the server environment';
   }
   res.setHeader('Cache-Control', 'private, no-store');
@@ -7813,10 +7882,10 @@ const adflixStudioImageSrc = (name, source, url) =>
   + (url ? `&url=${encodeURIComponent(url)}` : '');
 function adflixStudioSummary(name) {
   const o = ADFLIX_OVERRIDES.studio(name);
-  const cached = o ? ADFLIX_STUDIOS.detail(name) : null;
-  const detail = cached && cached.providerId === o.providerId ? cached.detail : null;
+  const { detail, fetchedAt: detailFetchedAt, hub } = adflixStudioDetail(name);
   const prefs = ADFLIX_STUDIOS.prefs(name);
   return {
+    ...(hub ? { metadataHub: hub } : {}),
     linked: !!o,
     logo: !!((detail && detail.logoUrl) || (o && o.logoUrl)),
     banner: !!((detail && detail.bannerUrl) || (o && o.bannerUrl)),
@@ -7831,7 +7900,7 @@ function adflixStudioSummary(name) {
     detail: detail ? {
       uuid: detail.uuid || null, numericId: detail.numericId || null,
       slug: detail.slug || null, counts: detail.counts,
-      fetchedAt: cached.fetchedAt,
+      fetchedAt: detailFetchedAt,
       stale: !ADFLIX_STUDIOS.isFresh(name, o.providerId),
     } : null,
   };
@@ -7839,8 +7908,7 @@ function adflixStudioSummary(name) {
 function adflixStudioPayload(name, warning = null) {
   const summary = adflixStudioSummary(name);
   const o = ADFLIX_OVERRIDES.studio(name);
-  const cached = o ? ADFLIX_STUDIOS.detail(name) : null;
-  const detail = cached && cached.providerId === o.providerId ? cached.detail : null;
+  const { detail, fetchedAt: detailFetchedAt } = adflixStudioDetail(name);
   const films = adflixDisplayedFilms();
   const own = films.filter((f) => f.studio === name);
   const filmography = (rows) => adflixPerformers.matchOwned(rows || [], films)
@@ -7871,7 +7939,7 @@ function adflixStudioPayload(name, warning = null) {
     movies,
     counts: detail ? detail.counts : { scenes: null, movies: null },
     collection: { scenes: scenesShare, movies: moviesShare },
-    detailFetchedAt: detail ? cached.fetchedAt : null,
+    detailFetchedAt: detail ? detailFetchedAt : null,
     detailStale: o ? !ADFLIX_STUDIOS.isFresh(name, o.providerId) : false,
     warning,
   };
@@ -7939,13 +8007,17 @@ app.get('/api/hub/adflix/studio', async (req, res) => {
   }
   const o = ADFLIX_OVERRIDES.studio(name);
   let warning = null;
+  // Metadata Hub (flag on): fills what the cached site detail lacks and
+  // stands in when TPDB cannot be asked. It carries no logo/banner, so
+  // the automatic TPDB refresh is kept for studios.
+  if (o) await METADATA_HUB.record('studio', o.providerId, 'adult');
   if (o && TPDB_PROVIDER.isConfigured() && !ADFLIX_STUDIOS.isFresh(name, o.providerId)) {
     try {
       await adflixRefreshStudio(name);
     } catch (e) {
       warning = String(e.message || e);
     }
-  } else if (o && !TPDB_PROVIDER.isConfigured() && !ADFLIX_STUDIOS.detail(name)) {
+  } else if (o && !TPDB_PROVIDER.isConfigured() && !adflixStudioDetail(name).detail) {
     warning = 'TPDB is not configured: set TPDB_API_KEY in the server environment';
   }
   res.setHeader('Cache-Control', 'private, no-store');
@@ -8059,8 +8131,7 @@ app.get('/api/hub/adflix/studio-image', async (req, res) => {
   const noPicture = () => res.status(404).json({ ok: false, error: 'No picture available' });
   if (!adflixNamedStudios().has(name)) return noPicture();
   const o = ADFLIX_OVERRIDES.studio(name);
-  const cached = o ? ADFLIX_STUDIOS.detail(name) : null;
-  const detail = cached && cached.providerId === o.providerId ? cached.detail : null;
+  const { detail } = adflixStudioDetail(name);
   if (source === 'logo' || source === 'banner') {
     const target = detail && (source === 'logo' ? detail.logoUrl : detail.bannerUrl)
       || o && (source === 'logo' ? o.logoUrl : o.bannerUrl);
@@ -8278,6 +8349,7 @@ app.get('/api/hub/adflix/video', async (req, res) => {
       if (!film) return res.status(404).json({ ok: false, error: 'That film is not in the Adflix library' });
       let detail = adflixLibraryVideoDetail(film);
       let warning = null;
+      let fromTpdb = false;
       if (film.override && TPDB_PROVIDER.isConfigured()) {
         try {
           const tpdbDetail = await adflixTpdbVideo(film.override.kind, film.override.providerId);
@@ -8288,8 +8360,26 @@ app.get('/api/hub/adflix/video', async (req, res) => {
             studio: tpdbDetail.studio || detail.studio,
             libraryImage: detail.libraryImage,
           };
+          fromTpdb = true;
         } catch (e) {
           warning = String(e.message || e);
+        }
+      }
+      // Metadata Hub (flag on) as the fallback for a linked film TPDB
+      // could not describe: it only fills what the library detail
+      // lacks (runtime, genres); cast and title stay the library's.
+      if (film.override && !fromTpdb) {
+        const hubWork = await METADATA_HUB.record('work', film.override.providerId, 'adult');
+        if (hubWork) {
+          const h = hubWork.detail;
+          detail = {
+            ...detail,
+            durationSec: detail.durationSec || h.durationSec || null,
+            durationMin: detail.durationMin || (h.durationSec ? Math.round(h.durationSec / 60) : null),
+            genres: detail.genres && detail.genres.length ? detail.genres
+              : (Array.isArray(h.genres) ? h.genres.filter((g) => typeof g === 'string').slice(0, 40) : []),
+            date: detail.date || h.date || null,
+          };
         }
       }
       const payload = adflixVideoPayload(detail, film);
@@ -8533,6 +8623,61 @@ app.post('/api/hub/audio/playlists', (req, res) => {
   if (!result) return res.status(400).json({ ok: false, error: 'Playlist action refused' });
   res.setHeader('Cache-Control', 'private, no-store');
   res.json({ ok: true, result, playlists: AUDIO_STATE.playlists() });
+});
+
+// --- Metadata Hub management -------------------------------------------
+// GET  /api/hub/adflix/metadata-hub        -> flag, reachability, links, cache
+// POST /api/hub/adflix/metadata-hub        { enabled } -> turn the flag on/off
+// POST /api/hub/adflix/metadata-hub/sync   -> match the library against the hub
+// POST /api/hub/adflix/metadata-hub/reset  { links? } -> drop the fetched
+//      records (and, with links: true, the stored links)
+// Same gate as every Adflix route: no library, no routes. The hub's
+// address is never reported, only whether one is configured.
+app.get('/api/hub/adflix/metadata-hub', async (req, res) => {
+  if (!ADFLIX_LIBRARY) return adflixNotConfigured(res);
+  const health = req.query.ping === '1' && METADATA_HUB.configured() ? await METADATA_HUB.ping() : null;
+  res.setHeader('Cache-Control', 'private, no-store');
+  res.json({ ok: true, ...METADATA_HUB.status(), ...(health ? { health } : {}) });
+});
+app.post('/api/hub/adflix/metadata-hub', (req, res) => {
+  if (!ADFLIX_LIBRARY) return adflixNotConfigured(res);
+  const body = req.body && typeof req.body === 'object' ? req.body : {};
+  if (typeof body.enabled !== 'boolean') {
+    return res.status(400).json({ ok: false, error: 'enabled must be true or false' });
+  }
+  const r = METADATA_HUB.setEnabled(body.enabled);
+  if (!r.ok) return res.status(r.status).json({ ok: false, error: r.error });
+  adflixHubDetailMemo.clear();
+  res.json({ ok: true, ...METADATA_HUB.status() });
+});
+// Links come from the external ids the owner confirmed (film, performer
+// and studio overrides); films without one are compared by exact title
+// and only reported as suggestions. Nothing in the library, the
+// overrides or the caches is changed by a sync.
+app.post('/api/hub/adflix/metadata-hub/sync', async (req, res) => {
+  if (!ADFLIX_LIBRARY) return adflixNotConfigured(res);
+  const overrides = ADFLIX_OVERRIDES.all();
+  const named = adflixNamedPerformers();
+  const studios = adflixNamedStudios();
+  const result = await METADATA_HUB.sync({
+    films: adflixDisplayedFilms(),
+    performers: Object.entries(overrides.performers || {})
+      .filter(([name, o]) => named.has(name) && o && o.providerId)
+      .map(([name, o]) => ({ name, providerId: o.providerId })),
+    studios: Object.entries(overrides.studios || {})
+      .filter(([name, o]) => studios.has(name) && o && o.providerId)
+      .map(([name, o]) => ({ name, providerId: o.providerId })),
+  }, 'adult', adflixPerformers);
+  // A hub that does not answer is a state, not a server error: 422 keeps
+  // the JSON body intact behind a proxy that replaces 5xx pages.
+  res.status(result.ok ? 200 : 422).json(result);
+});
+app.post('/api/hub/adflix/metadata-hub/reset', (req, res) => {
+  if (!ADFLIX_LIBRARY) return adflixNotConfigured(res);
+  const body = req.body && typeof req.body === 'object' ? req.body : {};
+  METADATA_HUB.reset({ links: body.links === true });
+  adflixHubDetailMemo.clear();
+  res.json({ ok: true, ...METADATA_HUB.status() });
 });
 
 // GET /api/hub/adflix/meta/status -> whether TPDB search is configured
