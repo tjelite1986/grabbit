@@ -208,7 +208,7 @@ test('U6: isolation and version labels', () => {
   assert.match(shared, /normaliseAudience\(vm\.status\)/);
   assert.match(shared, /normaliseAudience\(g\.audience\) === aud/);
   const version = read('version.js');
-  assert.match(version, /3\.2\.17/);
+  assert.match(version, /3\.2\.18/);
   assert.match(read('public/sw.js'), /const CACHE = 'grabbit-v62';/);
 });
 

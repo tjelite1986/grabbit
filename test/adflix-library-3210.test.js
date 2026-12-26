@@ -284,12 +284,12 @@ test('frontend model: library tab, labels, row view', () => {
   assert.equal(FLIX.queuePositionText(1, 5), '2 of 5');
 });
 
-test('version 3.2.17 and service-worker cache v62 are pinned together', () => {
-  assert.equal(require('../version.js').VERSION, '3.2.17');
-  assert.equal(JSON.parse(read('package.json')).version, '3.2.17');
+test('version 3.2.18 and service-worker cache v62 are pinned together', () => {
+  assert.equal(require('../version.js').VERSION, '3.2.18');
+  assert.equal(JSON.parse(read('package.json')).version, '3.2.18');
   const lock = JSON.parse(read('package-lock.json'));
-  assert.equal(lock.version, '3.2.17');
-  assert.equal(lock.packages[''].version, '3.2.17');
+  assert.equal(lock.version, '3.2.18');
+  assert.equal(lock.packages[''].version, '3.2.18');
   assert.match(read('public/sw.js'), /const CACHE = 'grabbit-v62';/);
 });
 

@@ -124,12 +124,12 @@ test('repeated captures: distinct pictures on capture 1, 2 and 3', () => {
     /const opts = \{\s+cacheBust: true,[\s\S]*?includeQueryParams: true,/);
 });
 
-test('version 3.2.17 and service-worker cache v62 are pinned together', () => {
-  assert.equal(require('../version.js').VERSION, '3.2.17');
-  assert.equal(JSON.parse(read('package.json')).version, '3.2.17');
+test('version 3.2.18 and service-worker cache v62 are pinned together', () => {
+  assert.equal(require('../version.js').VERSION, '3.2.18');
+  assert.equal(JSON.parse(read('package.json')).version, '3.2.18');
   const lock = JSON.parse(read('package-lock.json'));
-  assert.equal(lock.version, '3.2.17');
-  assert.equal(lock.packages[''].version, '3.2.17');
-  assert.match(read('README.md'), /badge\/version-3\.2\.17-/);
+  assert.equal(lock.version, '3.2.18');
+  assert.equal(lock.packages[''].version, '3.2.18');
+  assert.match(read('README.md'), /badge\/version-3\.2\.18-/);
   assert.match(read('public/sw.js'), /const CACHE = 'grabbit-v62';/);
 });
