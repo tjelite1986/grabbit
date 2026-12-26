@@ -38,6 +38,7 @@
 //                            disposable, rebuilt from the hub on demand
 const path = require('path');
 const stateFile = require('./state-file');
+const { readBodyCapped } = require('./bounded');
 
 const VERSION = 1;
 const FRESH_MS = 6 * 60 * 60000; // a cached record is served as-is for 6 h
@@ -498,16 +499,15 @@ function createHub({
       signal: AbortSignal.timeout(timeout),
     });
     if (res.status === 404) {
-      try {
-        await res.arrayBuffer();
-      } catch {
-        /* body not needed */
-      }
+      if (res.body) res.body.cancel().catch(() => {});
       return { status: 404, body: null };
     }
-    if (res.status !== 200) throw new Error(`HTTP ${res.status}`);
-    const buf = Buffer.from(await res.arrayBuffer());
-    if (buf.length > MAX_BODY_BYTES) throw new Error('answer too large');
+    if (res.status !== 200) {
+      if (res.body) res.body.cancel().catch(() => {});
+      throw new Error(`HTTP ${res.status}`);
+    }
+    // Capped while reading: the read stops once the cap is passed.
+    const buf = await readBodyCapped(res, MAX_BODY_BYTES);
     const body = JSON.parse(buf.toString('utf8'));
     if (!body || typeof body !== 'object') throw new Error('unexpected answer shape');
     lastOkAt = now();

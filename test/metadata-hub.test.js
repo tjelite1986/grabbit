@@ -586,3 +586,29 @@ test('matchOwned: the indexed title match answers exactly what the pairwise scan
   );
   assert.ok(expected.some(Boolean) && expected.some((x) => !x), 'the fixture exercises both outcomes');
 });
+
+test('an oversized answer is cut off while reading and means local metadata', async (t) => {
+  let pulled = 0;
+  const chunk = new Uint8Array(1024 * 1024).fill(32);
+  const { h } = make(
+    t,
+    {},
+    {
+      fetchImpl: async () =>
+        new Response(
+          new ReadableStream({
+            pull(c) {
+              pulled++;
+              if (pulled > 200) c.close();
+              else c.enqueue(chunk);
+            },
+          }),
+          { status: 200 },
+        ),
+    },
+  );
+  h.setEnabled(true);
+  assert.equal(await h.record('person', P_TPDB, 'adult'), null);
+  assert.match(h.status().lastError.message, /over \d+ bytes/);
+  assert.ok(pulled < 40, `the read stopped near the cap (${pulled} MiB pulled of 200)`);
+});
