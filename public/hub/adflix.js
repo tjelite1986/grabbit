@@ -680,22 +680,27 @@
     const profiles = (Array.isArray(identity.profiles) ? identity.profiles : []).filter(Boolean);
     const list = (v) => (Array.isArray(v) ? v : []).filter(Boolean);
     const isSelf = (p) => providerId !== null
-      && list(p.externalIds).some((e) => String(e.externalId) === String(providerId));
-    const seen = new Set();
+      && list(p.externalIds).some((e) => e.source === 'tpdb' && String(e.externalId) === String(providerId));
+    // One row per account. When two profiles list the same one, the row keeps
+    // a verified mark and a link if either of them has it.
+    const seen = new Map();
     const accounts = [];
     for (const p of profiles) {
       for (const a of list(p.accounts)) {
         const platform = cleanName(a.platform);
         const handle = cleanName(a.accountId);
         const key = `${foldText(platform)}:${foldText(handle)}`;
-        if (!platform || !handle || seen.has(key)) continue;
-        seen.add(key);
-        accounts.push({
-          platform,
-          handle,
-          url: typeof a.url === 'string' && /^https?:\/\//i.test(a.url) ? a.url : null,
-          verified: a.verified === true,
-        });
+        if (!platform || !handle) continue;
+        const url = typeof a.url === 'string' && /^https?:\/\//i.test(a.url) ? a.url : null;
+        const row = seen.get(key);
+        if (row) {
+          row.verified = row.verified || a.verified === true;
+          row.url = row.url || url;
+          continue;
+        }
+        const fresh = { platform, handle, url, verified: a.verified === true };
+        seen.set(key, fresh);
+        accounts.push(fresh);
       }
     }
     return {

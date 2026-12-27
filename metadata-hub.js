@@ -685,6 +685,7 @@ function createHub({
           if (view.status === 200) {
             const detail = identityToDetail(view.body, audience);
             if (!detail) throw new Error(`the hub did not confirm an ${audience} identity`);
+            if (detail.id !== hit.identity_id.toLowerCase()) throw new Error('the hub answered with another identity');
             rec = { at: now(), hubId: detail.id, audience, detail, sourceFetchedAt: null };
           }
         }

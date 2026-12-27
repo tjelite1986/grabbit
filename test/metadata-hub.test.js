@@ -852,3 +852,18 @@ test('identityView: short id, other profiles, accounts once, http(s) links only'
   assert.equal(alone.hasDetails, false);
   assert.deepEqual(alone.accounts, []);
 });
+
+test('identity view: a later verified duplicate upgrades the row; self needs the TPDB source', () => {
+  const FLIX = require('../public/hub/adflix');
+  const v = FLIX.identityView({
+    id: '99999999-9999-4999-8999-999999999999',
+    profiles: [
+      { name: 'A', externalIds: [{ source: 'iafd', externalId: 'same-id' }], accounts: [{ platform: 'instagram', accountId: 'dup', verified: false }] },
+      { name: 'B', externalIds: [{ source: 'tpdb', externalId: 'same-id' }], accounts: [{ platform: 'Instagram', accountId: 'DUP', verified: true, url: 'https://instagram.com/dup' }] },
+    ],
+  }, { providerId: 'same-id' });
+  assert.equal(v.accounts.length, 1);
+  assert.equal(v.accounts[0].verified, true);
+  assert.equal(v.accounts[0].url, 'https://instagram.com/dup');
+  assert.deepEqual(v.otherProfiles.map((p) => p.name), ['A'], 'only the profile holding the TPDB id is this performer');
+});
