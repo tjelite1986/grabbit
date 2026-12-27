@@ -612,3 +612,33 @@ test('an oversized answer is cut off while reading and means local metadata', as
   assert.match(h.status().lastError.message, /over \d+ bytes/);
   assert.ok(pulled < 40, `the read stopped near the cap (${pulled} MiB pulled of 200)`);
 });
+
+test('the read token is sent as a bearer header, only when it is one printable word', async (t) => {
+  const seen = [];
+  const run = async (token) => {
+    const { h, logs } = make(
+      t,
+      {},
+      {
+        token,
+        fetchImpl: async (url, init) => {
+          seen.push({ url: String(url), headers: init.headers, redirect: init.redirect });
+          return new Response('{"error":"not found"}', { status: 404 });
+        },
+      },
+    );
+    h.setEnabled(true);
+    await h.record('person', P_TPDB, 'adult');
+    return { last: seen[seen.length - 1], logs, status: JSON.stringify(h.status()) };
+  };
+  const SECRET = 'mh1.c_0123abcd.S3cretPartOfTheToken';
+  const sent = await run(`  ${SECRET}\n`);
+  assert.equal(sent.last.headers.authorization, `Bearer ${SECRET}`);
+  assert.equal(sent.last.redirect, 'error', 'a redirect cannot carry the token to another host');
+  assert.ok(sent.last.url.startsWith('http://hub.example:8091/'), 'the token goes to the configured origin only');
+  assert.ok(!sent.logs.join('\n').includes(SECRET) && !sent.status.includes(SECRET), 'the token is neither logged nor in the status');
+  for (const bad of [undefined, null, '', '   ', 'two words', 'line\nbreak', 'x'.repeat(301), 42]) {
+    const r = await run(bad);
+    assert.deepEqual(Object.keys(r.last.headers), ['accept'], `no authorization header for ${JSON.stringify(bad)}`);
+  }
+});

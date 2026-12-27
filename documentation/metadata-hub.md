@@ -44,6 +44,7 @@ off by default.
 | Step | How |
 | --- | --- |
 | Configure | `METADATA_HUB_URL=http://host:port` in the server environment |
+| Read token | `METADATA_HUB_TOKEN=<token>` when the hub requires authenticated reads |
 | Turn on | `POST /api/hub/adflix/metadata-hub` with `{"enabled": true}`, or `METADATA_HUB_ENABLED=1` |
 | Match the library | `POST /api/hub/adflix/metadata-hub/sync` |
 | Look | `GET /api/hub/adflix/metadata-hub` (add `?ping=1` to ask the hub's health) |

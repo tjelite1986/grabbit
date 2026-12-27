@@ -422,11 +422,12 @@ function normaliseCache(parsed) {
 }
 
 /**
- * createHub({ baseUrl, dir, envFlag, timeoutMs, fetchImpl, now, log })
+ * createHub({ baseUrl, token, dir, envFlag, timeoutMs, fetchImpl, now, log })
  * baseUrl/envFlag are the raw environment values.
  */
 function createHub({
   baseUrl = null,
+  token = null,
   dir,
   envFlag = null,
   timeoutMs = DEFAULT_TIMEOUT_MS,
@@ -438,6 +439,13 @@ function createHub({
 } = {}) {
   const base = parseBaseUrl(baseUrl);
   const forced = parseEnvFlag(envFlag);
+  // The hub's read token (Metadata Hub 1.1). Sent only to the configured
+  // origin; get() never follows a redirect, so it cannot travel further.
+  // Anything that is not one printable word is ignored, never sent.
+  const bearer = typeof token === 'string' && /^[\x21-\x7e]{1,300}$/.test(token.trim()) ? token.trim() : null;
+  const requestHeaders = bearer
+    ? { accept: 'application/json', authorization: `Bearer ${bearer}` }
+    : { accept: 'application/json' };
   const file = path.join(dir, 'metadata-hub.json');
   const cacheFile = path.join(dir, 'metadata-hub-cache.json');
   const timeout = Number(timeoutMs) > 0 ? Math.min(Number(timeoutMs), 30000) : DEFAULT_TIMEOUT_MS;
@@ -495,7 +503,7 @@ function createHub({
     const res = await fetchImpl(`${base}${pathAndQuery}`, {
       method: 'GET',
       redirect: 'error',
-      headers: { accept: 'application/json' },
+      headers: requestHeaders,
       signal: AbortSignal.timeout(timeout),
     });
     if (res.status === 404) {

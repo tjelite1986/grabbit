@@ -7245,6 +7245,7 @@ const TPDB_PROVIDER = tpdb.createProvider();
 // Adflix is 18+ by definition: every read here names the adult audience.
 const METADATA_HUB = metadataHub.createHub({
   baseUrl: process.env.METADATA_HUB_URL,
+  token: process.env.METADATA_HUB_TOKEN,
   envFlag: process.env.METADATA_HUB_ENABLED,
   timeoutMs: process.env.METADATA_HUB_TIMEOUT_MS,
   dir: DATA_DIR,
