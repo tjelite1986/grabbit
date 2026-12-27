@@ -171,7 +171,7 @@ test('person: mapped to a performer detail, cached, and one request per record',
 
 test('audience: a general read never receives an adult record, and the reverse', async (t) => {
   // An older or misbehaving API that ignores ?audience= and answers anyway.
-  const { h, calls } = make(t, { [PERSON_PATH]: personAnswer('adult') });
+  const { h, calls } = make(t, { [PERSON_PATH]: personAnswer('adult') }, { generalToken: 'tok-general' });
   h.setEnabled(true);
   assert.equal(await h.record('person', P_TPDB, 'general'), null, 'adult answer refused for a general read');
   assert.equal(h.peek('person', P_TPDB, 'general'), null);
@@ -726,6 +726,63 @@ test('identity: resolve then view, normalised, cached, one audience only', async
   assert.equal(await h.identity('adult', 'not a source', P_TPDB), null);
   assert.equal(await h.identity('adult', 'tpdb', ''), null);
   assert.equal(calls.length, 2, 'a refused argument makes no request');
+});
+
+test('identity refs: one batched lookup per chunk, per audience, each with its own token', async (t) => {
+  const seen = [];
+  const routes = {
+    [RESOLVE_PATH]: (u) => {
+      const out = {};
+      for (const k of u.searchParams.getAll('key')) out[k] = k.endsWith(':7') ? null : { identity_id: I_ID, person_id: P_HUB, member_count: k.endsWith(':2') ? 3 : 1 };
+      return { audience: u.searchParams.get('audience'), identities: out };
+    },
+  };
+  const { calls, build } = make(t, routes, { envFlag: '1' });
+  const f = (headers) => async (url, init) => { seen.push({ url, auth: init.headers.authorization || null }); return headers(url, init); };
+  const base = build();
+  // No general token: no general request is made at all, and the 18+ token is never used for one.
+  const only18 = hub.createHub({ baseUrl: 'http://hub.example:8091', dir: fs.mkdtempSync(path.join(os.tmpdir(), 'grabbit-mhub-')), envFlag: '1', token: 'tok-adult',
+    fetchImpl: f(async () => new Response('{}', { status: 200 })) });
+  assert.equal((await only18.identityRefs('general', ['grabbit:1'])).size, 0);
+  assert.equal(seen.length, 0, 'a general read without a general client is not sent');
+
+  const keys = Array.from({ length: 230 }, (_, i) => `grabbit:${i + 1}`);
+  const got = await base.identityRefs('general', keys);
+  assert.equal(got.size, 0, 'the plain test hub has no general token either');
+  assert.equal(calls.length, 0);
+
+  const both = hub.createHub({ baseUrl: 'http://hub.example:8091', dir: fs.mkdtempSync(path.join(os.tmpdir(), 'grabbit-mhub-')), envFlag: '1', token: 'tok-adult', generalToken: 'tok-general',
+    fetchImpl: f(async (url) => { const u = new URL(url); return new Response(JSON.stringify(routes[RESOLVE_PATH](u)), { status: 200 }); }) });
+  const g = await both.identityRefs('general', keys);
+  assert.equal(seen.length, 3, '230 keys travel in three requests');
+  assert.ok(seen.every((c) => c.auth === 'Bearer tok-general' && c.url.includes('audience=general')));
+  assert.equal(g.size, 229, 'a key the hub does not know is left out');
+  assert.deepEqual(g.get('grabbit:2'), { id: I_ID, profileCount: 3 });
+  assert.deepEqual(g.get('grabbit:1'), { id: I_ID, profileCount: 1 });
+  assert.equal(g.has('grabbit:7'), false);
+  await both.identityRefs('general', keys);
+  assert.equal(seen.length, 3, 'answers, and misses, are remembered');
+  seen.length = 0;
+  await both.identityRefs('adult', ['grabbit:900']);
+  assert.deepEqual(seen.map((c) => c.auth), ['Bearer tok-adult']);
+  assert.ok(seen[0].url.includes('audience=adult'));
+  assert.equal((await both.identityRefs('everyone', keys)).size, 0);
+  assert.equal((await both.identityRefs('general', ['not a key', 'a:b c', 42])).size, 0);
+});
+
+test('identity refs: a hub that is down or refuses the token leaves the list alone', async (t) => {
+  let mode = 'down';
+  const fetchImpl = async () => { if (mode === 'down') throw new Error('connect ECONNREFUSED'); return new Response('x', { status: mode }); };
+  const mk = () => hub.createHub({ baseUrl: 'http://hub.example:8091', dir: fs.mkdtempSync(path.join(os.tmpdir(), 'grabbit-mhub-')), envFlag: '1', token: 'a', generalToken: 'g', fetchImpl, log: () => {} });
+  const down = mk();
+  assert.equal((await down.identityRefs('general', ['grabbit:1', 'grabbit:2'])).size, 0);
+  assert.ok(down.status().lastError, 'a hub that is down opens the breaker');
+  mode = 403;
+  const refused = mk();
+  assert.equal((await refused.identityRefs('general', ['grabbit:1'])).size, 0);
+  assert.equal(refused.status().lastError, null, 'a refused token does not pause the reads that work');
+  mode = 404;
+  assert.equal((await mk().identityRefs('general', ['grabbit:1'])).size, 0, 'a hub without identities');
 });
 
 test('identity: an answer with no member of the asked audience is refused', async (t) => {

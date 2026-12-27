@@ -481,12 +481,13 @@ function normaliseCache(parsed) {
 }
 
 /**
- * createHub({ baseUrl, token, dir, envFlag, timeoutMs, fetchImpl, now, log })
+ * createHub({ baseUrl, token, generalToken, dir, envFlag, timeoutMs, fetchImpl, now, log })
  * baseUrl/envFlag are the raw environment values.
  */
 function createHub({
   baseUrl = null,
   token = null,
+  generalToken = null,
   dir,
   envFlag = null,
   timeoutMs = DEFAULT_TIMEOUT_MS,
@@ -501,10 +502,15 @@ function createHub({
   // The hub's read token (Metadata Hub 1.1). Sent only to the configured
   // origin; get() never follows a redirect, so it cannot travel further.
   // Anything that is not one printable word is ignored, never sent.
-  const bearer = typeof token === 'string' && /^[\x21-\x7e]{1,300}$/.test(token.trim()) ? token.trim() : null;
-  const requestHeaders = bearer
-    ? { accept: 'application/json', authorization: `Bearer ${bearer}` }
-    : { accept: 'application/json' };
+  const word = (t) => (typeof t === 'string' && /^[\x21-\x7e]{1,300}$/.test(t.trim()) ? t.trim() : null);
+  const headersWith = (b) => (b ? { accept: 'application/json', authorization: `Bearer ${b}` } : { accept: 'application/json' });
+  const requestHeaders = headersWith(word(token));
+  // General reads have a client of their own (the hub pins each client to
+  // one audience). Without it no general read is sent at all: the 18+
+  // token never travels on a general request, and the other way round.
+  const generalBearer = word(generalToken);
+  const generalHeaders = headersWith(generalBearer);
+  const isGeneral = (pathAndQuery) => /[?&]audience=general(&|$)/.test(pathAndQuery);
   const file = path.join(dir, 'metadata-hub.json');
   const cacheFile = path.join(dir, 'metadata-hub-cache.json');
   const timeout = Number(timeoutMs) > 0 ? Math.min(Number(timeoutMs), 30000) : DEFAULT_TIMEOUT_MS;
@@ -558,11 +564,13 @@ function createHub({
   // One GET. Resolves { status, body } for 200/404, throws on anything
   // else; never follows a redirect and never reads an unbounded body.
   async function get(pathAndQuery) {
+    const general = isGeneral(pathAndQuery);
+    if (general && !generalBearer) return { status: 404, body: null };
     stats.requests++;
     const res = await fetchImpl(`${base}${pathAndQuery}`, {
       method: 'GET',
       redirect: 'error',
-      headers: requestHeaders,
+      headers: general ? generalHeaders : requestHeaders,
       signal: AbortSignal.timeout(timeout),
     });
     if (res.status === 404) {
@@ -724,6 +732,76 @@ function createHub({
     if (!k) return null;
     const rec = await cached(k.key, () => loadIdentity(k.src, k.id, audience, k.key));
     return rec ? rec.detail : null;
+  }
+
+  // Identity references for a list: many keys, one request per REF_CHUNK.
+  // Kept in memory only (a list of thousands must not push the record
+  // cache out), with the same freshness rules as a record.
+  const refs = new Map();
+  const REF_CHUNK = 100;
+  const MAX_REFS = 20000;
+  const refKey = (audience, key) => `${audience}|${key}`;
+  const refsInFlight = new Map();
+
+  /**
+   * The Mecloud ID behind each of many keys ("source:id") of one audience:
+   * Map key -> { id, profileCount }, holding only the keys the hub knows.
+   * profileCount is the hub's count of profiles of this audience. Read-only;
+   * a hub that is off, down, without identities or without a token for this
+   * audience yields an empty map, never an error. Nothing local is linked.
+   */
+  async function identityRefs(audience, keys) {
+    const out = new Map();
+    if (!enabled() || !AUDIENCES.has(audience) || !Array.isArray(keys)) return out;
+    if (audience === 'general' && !generalBearer) return out;
+    const wanted = [...new Set(keys.filter((k) => typeof k === 'string' && /^[a-z0-9._-]{1,60}:[^\s&]{1,200}$/i.test(k)))].slice(0, 2000);
+    const todo = [];
+    for (const k of wanted) {
+      const hit = refs.get(refKey(audience, k));
+      if (hit && now() - hit.at < (hit.ref ? FRESH_MS : MISSING_MS)) {
+        if (hit.ref) out.set(k, hit.ref);
+      } else todo.push(k);
+    }
+    for (let i = 0; i < todo.length && now() >= downUntil; i += REF_CHUNK) {
+      const chunk = todo.slice(i, i + REF_CHUNK);
+      const flightKey = `${audience}|${chunk.join(',')}`;
+      if (!refsInFlight.has(flightKey)) {
+        refsInFlight.set(flightKey, loadRefs(audience, chunk).finally(() => refsInFlight.delete(flightKey)));
+      }
+      const got = await refsInFlight.get(flightKey);
+      if (!got) break;
+      for (const k of chunk) if (got.get(k)) out.set(k, got.get(k));
+    }
+    return out;
+  }
+
+  async function loadRefs(audience, chunk) {
+    const q = new URLSearchParams({ audience });
+    for (const k of chunk) q.append('key', k);
+    let map = null;
+    try {
+      const got = await get(`/api/v1/identities/resolve?${q}`);
+      // A 404 is a hub without identities (before 1.2): every key is unknown.
+      map = got.status === 200 ? got.body.identities : {};
+      if (!map || typeof map !== 'object') throw new Error('unexpected answer shape');
+    } catch (e) {
+      if (!/^HTTP 40[13]$/.test(String(e && e.message))) {
+        fail(reasonOf(e));
+        return null;
+      }
+      map = {};
+    }
+    const out = new Map();
+    for (const k of chunk) {
+      const hit = map[k];
+      const ref = hit && isUuid(hit.identity_id)
+        ? { id: hit.identity_id.toLowerCase(), profileCount: Number.isInteger(hit.member_count) && hit.member_count > 0 ? hit.member_count : 1 }
+        : null;
+      if (refs.size >= MAX_REFS) refs.clear();
+      refs.set(refKey(audience, k), { at: now(), ref });
+      out.set(k, ref);
+    }
+    return out;
   }
 
   /** The cached identity only: never waits, never calls the hub. */
@@ -962,6 +1040,7 @@ function createHub({
     peek,
     identity,
     peekIdentity,
+    identityRefs,
     resolve,
     worksIndex,
     sync,

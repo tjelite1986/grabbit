@@ -122,6 +122,22 @@
   // Adapter: one Hub Profiles list/detail record -> creator view-model.
   // Behaviour-preserving: every field the Profiles pages show today is
   // carried through; nothing is inferred about audience or identity.
+  // The Metadata Hub identity of a profile, as the server read it for the
+  // profile's own audience: { id, shortId, profileCount } or null.
+  function normaliseMecloud(m) {
+    if (!m || typeof m.id !== 'string' || !/^[0-9a-f]{8}-[0-9a-f-]{27}$/i.test(m.id)) return null;
+    const n = Number(m.profileCount);
+    return { id: m.id.toLowerCase(), shortId: m.id.slice(0, 8).toLowerCase(), profileCount: Number.isInteger(n) && n > 0 ? n : 1 };
+  }
+  function mecloudChip(vm) {
+    if (!vm || !vm.mecloud) return null;
+    const more = vm.mecloud.profileCount > 1;
+    return el('span', {
+      class: 'chip mecloud-id',
+      title: `Mecloud ID ${vm.mecloud.id}${more ? ` · ${vm.mecloud.profileCount} profiles of this audience in the Metadata Hub` : ''}`,
+    }, more ? `ID ${vm.mecloud.shortId} · ${vm.mecloud.profileCount} profiles` : `ID ${vm.mecloud.shortId}`);
+  }
+
   function fromHubProfile(p) {
     const profile = p || {};
     const aliases = (Array.isArray(profile.aliases) ? profile.aliases : []).map(normaliseAlias);
@@ -148,6 +164,7 @@
       following: null,
       limited: false,
       note: profile.note || null,
+      mecloud: normaliseMecloud(profile.mecloud),
       files,
       lastAt: profile.lastAt || null,
     };
@@ -400,7 +417,7 @@
     return el('tr', null,
       el('td', null, opts.checkbox || null),
       el('td', null, el('span', { class: 'who' }, avatarDisc(vm), el('a', { href: vm.href }, vm.name)), ' ',
-        audienceBadge(vm.status, { hideGeneral: true })),
+        audienceBadge(vm.status, { hideGeneral: true }), vm.mecloud ? ' ' : null, mecloudChip(vm)),
       el('td', null, vm.accounts.length ? accountChips(vm) : el('span', { class: 'muted' }, vm.sites.join(', '))),
       el('td', { class: 'num' }, num(countOf(vm, 'downloaded'))),
       el('td', null, ago(vm.lastAt)));
@@ -1373,6 +1390,7 @@
     accountKey,
     identityKey,
     creatorRow,
+    mecloudChip,
     creatorCard,
     creatorTileCard,
     creatorHeader,

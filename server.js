@@ -4753,15 +4753,40 @@ app.get('/api/hub/route-preview', (req, res) => {
   }
 });
 
+// The Metadata Hub's identity (Mecloud ID) of each listed profile, read in
+// one batched lookup per audience on the profile's own id. Each profile is
+// asked for under its effective audience and with that audience's client:
+// a general profile never learns of an 18+ one, and an unclassified profile
+// is not asked for at all. Read-only overlay: hub off, down or without the
+// profile leaves the row exactly as it was; nothing is linked or merged.
+async function withMecloudIds(items) {
+  if (!Array.isArray(items) || !items.length || !METADATA_HUB.enabled()) return items;
+  try {
+    const keyOf = (p) => `grabbit:${p.id}`;
+    const found = {};
+    await Promise.all(['general', 'adult'].map(async (aud) => {
+      found[aud] = await METADATA_HUB.identityRefs(aud, items.filter((p) => p.status === aud).map(keyOf));
+    }));
+    return items.map((p) => {
+      const ref = found[p.status] ? found[p.status].get(keyOf(p)) : null;
+      return ref ? { ...p, mecloud: { id: ref.id, profileCount: ref.profileCount } } : p;
+    });
+  } catch {
+    return items;
+  }
+}
+
 // GET /api/hub/profiles?q=&audience=general|adult&limit=
-app.get('/api/hub/profiles', (req, res) => {
+app.get('/api/hub/profiles', async (req, res) => {
+  let out;
   try {
     const { store, stats } = readProfiles();
     const audience = profiles.AUDIENCES.includes(req.query.audience) ? req.query.audience : '';
-    res.json({ ok: true, platforms: profiles.PLATFORMS, ...profiles.list(store, stats, { q: req.query.q, audience, limit: Number(req.query.limit) || 200 }) });
+    out = { ok: true, platforms: profiles.PLATFORMS, ...profiles.list(store, stats, { q: req.query.q, audience, limit: Number(req.query.limit) || 200 }) };
   } catch (e) {
-    profileError(res, e);
+    return profileError(res, e);
   }
+  res.json({ ...out, items: await withMecloudIds(out.items) });
 });
 
 // GET /api/hub/profiles/merge-suggestions[?audience=general|adult|unknown&limit=]
@@ -7246,6 +7271,8 @@ const TPDB_PROVIDER = tpdb.createProvider();
 const METADATA_HUB = metadataHub.createHub({
   baseUrl: process.env.METADATA_HUB_URL,
   token: process.env.METADATA_HUB_TOKEN,
+  // The general audience has its own hub client; unset, no general read is made.
+  generalToken: process.env.METADATA_HUB_TOKEN_GENERAL,
   envFlag: process.env.METADATA_HUB_ENABLED,
   timeoutMs: process.env.METADATA_HUB_TIMEOUT_MS,
   dir: DATA_DIR,
