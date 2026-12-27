@@ -642,3 +642,213 @@ test('the read token is sent as a bearer header, only when it is one printable w
     assert.deepEqual(Object.keys(r.last.headers), ['accept'], `no authorization header for ${JSON.stringify(bad)}`);
   }
 });
+
+// --- Unified Identity (hub 1.2) ------------------------------------------------
+const I_ID = 'dddddddd-dddd-4ddd-8ddd-dddddddddddd';
+const P2_HUB = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa2';
+const P3_HUB = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa3';
+const RESOLVE_PATH = '/api/v1/identities/resolve';
+const VIEW_PATH = `/api/v1/identities/${I_ID}`;
+const resolveAnswer = (hit = { identity_id: I_ID, person_id: P_HUB, member_count: 2 }) => ({
+  identities: { [`tpdb:${P_TPDB}`]: hit },
+});
+const identityAnswer = () => ({
+  identity: { id: I_ID, display_name: 'Jane Example', kind: 'person', member_count: 3 },
+  members: [
+    {
+      person_id: P_HUB,
+      kind: 'performer',
+      audience: 'adult',
+      display_name: 'Jane Example',
+      external_ids: [
+        { source: 'tpdb', id_type: 'uuid', external_id: P_TPDB, external_url: 'https://tpdb.example/p/jane' },
+      ],
+      accounts: [
+        {
+          platform: 'instagram',
+          id_type: 'handle',
+          account_id: 'jane',
+          url: 'https://instagram.example/jane',
+          kind: 'external',
+          audience: 'adult',
+          verified: true,
+        },
+        { platform: 'site', account_id: 'jane-x', url: 'javascript:alert(1)', kind: 'external', verified: false },
+        { platform: 'ftp', account_id: 'jane-f', url: 'ftp://files.example/jane', kind: 'external', verified: 'yes' },
+      ],
+    },
+    {
+      person_id: P2_HUB,
+      kind: 'creator',
+      audience: 'adult',
+      display_name: 'Jane E',
+      external_ids: [{ source: 'elitogram', id_type: 'local', external_id: '42', external_url: null }],
+      accounts: [],
+    },
+    { person_id: P3_HUB, kind: 'creator', audience: 'general', display_name: 'Jane Daytime', external_ids: [], accounts: [] },
+  ],
+});
+
+test('identity: resolve then view, normalised, cached, one audience only', async (t) => {
+  const { h, calls, build } = make(t, { [RESOLVE_PATH]: () => resolveAnswer(), [VIEW_PATH]: identityAnswer });
+  h.setEnabled(true);
+  const id = await h.identity('adult', 'tpdb', P_TPDB);
+  assert.equal(calls.length, 2);
+  assert.equal(calls[0], `${RESOLVE_PATH}?audience=adult&key=tpdb%3A${P_TPDB}`);
+  assert.equal(calls[1], `${VIEW_PATH}?audience=adult`);
+  assert.equal(id.id, I_ID);
+  assert.equal(id.displayName, 'Jane Example');
+  assert.deepEqual(
+    id.profiles.map((p) => [p.personId, p.name, p.kind, p.audience]),
+    [
+      [P_HUB, 'Jane Example', 'performer', 'adult'],
+      [P2_HUB, 'Jane E', 'creator', 'adult'],
+    ],
+    'the member of another audience is dropped',
+  );
+  assert.equal(id.memberCount, 2, 'the count is of the profiles kept, not the number the hub states');
+  assert.ok(!JSON.stringify(id).includes('Jane Daytime'));
+  assert.deepEqual(id.profiles[0].externalIds, [
+    { source: 'tpdb', idType: 'uuid', externalId: P_TPDB, url: 'https://tpdb.example/p/jane' },
+  ]);
+  assert.deepEqual(id.profiles[0].accounts, [
+    { platform: 'instagram', accountId: 'jane', url: 'https://instagram.example/jane', verified: true, kind: 'external' },
+    { platform: 'site', accountId: 'jane-x', url: null, verified: false, kind: 'external' },
+    { platform: 'ftp', accountId: 'jane-f', url: null, verified: false, kind: 'external' },
+  ]);
+  assert.deepEqual(await h.identity('adult', 'tpdb', P_TPDB), id);
+  assert.deepEqual(h.peekIdentity('adult', 'tpdb', P_TPDB), id);
+  assert.equal(calls.length, 2, 'the second read is served from the cache');
+  assert.equal(h.peekIdentity('general', 'tpdb', P_TPDB), null, 'the cache is per audience');
+  assert.deepEqual(await build().identity('adult', 'tpdb', P_TPDB), id, 'the cache survives a restart');
+  assert.equal(calls.length, 2);
+  assert.equal(await h.identity('everyone', 'tpdb', P_TPDB), null);
+  assert.equal(await h.identity('adult', 'not a source', P_TPDB), null);
+  assert.equal(await h.identity('adult', 'tpdb', ''), null);
+  assert.equal(calls.length, 2, 'a refused argument makes no request');
+});
+
+test('identity: an answer with no member of the asked audience is refused', async (t) => {
+  const { h } = make(t, {
+    [RESOLVE_PATH]: () => resolveAnswer(),
+    [VIEW_PATH]: () => ({ ...identityAnswer(), members: identityAnswer().members.slice(2) }),
+  });
+  h.setEnabled(true);
+  assert.equal(await h.identity('adult', 'tpdb', P_TPDB), null);
+  assert.equal(h.status().breakerOpen, true);
+  assert.match(h.status().lastError.message, /adult identity/);
+});
+
+test('identity: a null key is null and remembered; no view request', async (t) => {
+  const { h, calls, clock } = make(t, { [RESOLVE_PATH]: () => resolveAnswer(null), [VIEW_PATH]: identityAnswer });
+  h.setEnabled(true);
+  assert.equal(await h.identity('adult', 'tpdb', P_TPDB), null);
+  assert.equal(await h.identity('adult', 'tpdb', P_TPDB), null);
+  assert.deepEqual(calls.length, 1);
+  assert.equal(h.status().breakerOpen, false);
+  assert.equal(h.status().cache.missing, 1);
+  clock.t += hub.MISSING_MS + 1;
+  await h.identity('adult', 'tpdb', P_TPDB);
+  assert.equal(calls.length, 2);
+});
+
+test('identity: an older hub (404) is null, remembered as missing, and pauses nothing', async (t) => {
+  const { h, calls } = make(t, { [PERSON_PATH]: () => personAnswer() });
+  h.setEnabled(true);
+  assert.equal(await h.identity('adult', 'tpdb', P_TPDB), null);
+  assert.equal(await h.identity('adult', 'tpdb', P_TPDB), null);
+  assert.equal(calls.length, 1, 'not asked again within the hour');
+  assert.equal(h.status().cache.missing, 1);
+  assert.equal(h.status().breakerOpen, false, 'a 404 is an answer, not a failure');
+  assert.ok(await h.record('person', P_TPDB, 'adult'), 'record reads go on');
+});
+
+test('identity: a token that may not read identities does not pause record reads', async (t) => {
+  const { h, calls } = make(t, { [RESOLVE_PATH]: { __status: 403 }, [PERSON_PATH]: () => personAnswer() });
+  h.setEnabled(true);
+  assert.equal(await h.identity('adult', 'tpdb', P_TPDB), null);
+  assert.equal(await h.identity('adult', 'tpdb', P_TPDB), null);
+  assert.equal(calls.length, 1);
+  assert.equal(h.status().breakerOpen, false);
+  assert.ok(await h.record('person', P_TPDB, 'adult'));
+});
+
+test('identity: hub disabled or unconfigured -> no request; hub down -> null and the shared pause', async (t) => {
+  const off = make(t, { [RESOLVE_PATH]: () => resolveAnswer(), [VIEW_PATH]: identityAnswer });
+  assert.equal(await off.h.identity('adult', 'tpdb', P_TPDB), null);
+  assert.equal(off.h.peekIdentity('adult', 'tpdb', P_TPDB), null);
+  const none = make(t, { [RESOLVE_PATH]: () => resolveAnswer() }, { baseUrl: '' });
+  assert.equal(await none.h.identity('adult', 'tpdb', P_TPDB), null);
+  const forcedOff = make(t, { [RESOLVE_PATH]: () => resolveAnswer() }, { envFlag: '0' });
+  assert.equal(await forcedOff.h.identity('adult', 'tpdb', P_TPDB), null);
+  assert.equal(off.calls.length + none.calls.length + forcedOff.calls.length, 0);
+
+  const down = make(t, { [RESOLVE_PATH]: () => new Error('connect ECONNREFUSED'), [PERSON_PATH]: () => personAnswer() });
+  down.h.setEnabled(true);
+  assert.equal(await down.h.identity('adult', 'tpdb', P_TPDB), null);
+  assert.equal(await down.h.identity('adult', 'tpdb', P_TPDB), null);
+  assert.equal(await down.h.record('person', P_TPDB, 'adult'), null);
+  assert.equal(down.calls.length, 1, 'a dead hub costs one request');
+  assert.equal(down.h.status().breakerOpen, true);
+});
+
+test('identity: the read token is sent on both requests, redirects refused', async (t) => {
+  const seen = [];
+  const { h } = make(
+    t,
+    {},
+    {
+      token: 'mh1.c_0123abcd.S3cretPartOfTheToken',
+      fetchImpl: async (url, init) => {
+        seen.push({ url: String(url), auth: init.headers.authorization, redirect: init.redirect });
+        const body = new URL(url).pathname === RESOLVE_PATH ? resolveAnswer() : identityAnswer();
+        return new Response(JSON.stringify(body), { status: 200 });
+      },
+    },
+  );
+  h.setEnabled(true);
+  assert.ok(await h.identity('adult', 'tpdb', P_TPDB));
+  assert.equal(seen.length, 2);
+  for (const s of seen) {
+    assert.equal(s.auth, 'Bearer mh1.c_0123abcd.S3cretPartOfTheToken');
+    assert.equal(s.redirect, 'error');
+    assert.ok(s.url.startsWith('http://hub.example:8091/api/v1/identities/'));
+  }
+});
+
+test('identity: a general view drops an account the hub marks adult', () => {
+  const answer = identityAnswer();
+  answer.members = [{ ...answer.members[0], audience: 'general' }];
+  const out = hub.identityToDetail(answer, 'general');
+  assert.deepEqual(out.profiles[0].accounts.map((a) => a.accountId), ['jane-x', 'jane-f']);
+  assert.equal(hub.identityToDetail({ identity: { id: 'nope' }, members: answer.members }, 'general'), null);
+  assert.equal(hub.identityToDetail(null, 'adult'), null);
+});
+
+test('identityView: short id, other profiles, accounts once, http(s) links only', () => {
+  const FLIX = require('../public/hub/adflix');
+  assert.equal(FLIX.identityView(null), null);
+  assert.equal(FLIX.identityView({}), null);
+  const identity = hub.identityToDetail(identityAnswer(), 'adult');
+  identity.profiles[1].accounts = [
+    { platform: 'Instagram', accountId: 'JANE', url: 'https://instagram.example/jane', verified: false },
+    { platform: 'x', accountId: 'bad', url: 'javascript:alert(1)', verified: true },
+  ];
+  const v = FLIX.identityView(identity, { providerId: P_TPDB });
+  assert.equal(v.id, I_ID);
+  assert.equal(v.shortId, 'dddddddd');
+  assert.equal(v.hasDetails, true);
+  assert.deepEqual(v.otherProfiles, [{ name: 'Jane E', kind: 'creator' }]);
+  assert.deepEqual(
+    v.accounts.map((a) => [a.platform, a.handle, a.url, a.verified]),
+    [
+      ['instagram', 'jane', 'https://instagram.example/jane', true],
+      ['site', 'jane-x', null, false],
+      ['ftp', 'jane-f', null, false],
+      ['x', 'bad', null, true],
+    ],
+  );
+  const alone = FLIX.identityView({ id: I_ID, profiles: [{ personId: P_HUB, name: 'Jane', externalIds: [], accounts: [] }] });
+  assert.equal(alone.hasDetails, false);
+  assert.deepEqual(alone.accounts, []);
+});

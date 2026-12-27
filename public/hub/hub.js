@@ -4383,6 +4383,26 @@
             'Find on TPDB')
           : h('p', { class: 'muted small' },
             'TPDB is not configured: set TPDB_API_KEY in the server environment to enable search.'));
+    const identity = payload
+      ? FLIX.identityView(payload.identity, { providerId: payload.override && payload.override.providerId }) : null;
+    const identityNode = identity ? h('div', { class: 'adflix-link-panel' },
+      h('p', { class: 'muted small' }, 'Mecloud ID ',
+        h('code', { title: identity.id }, identity.shortId),
+        identity.profileCount > 1 ? ` · ${num(identity.profileCount)} profiles in the Metadata Hub` : null),
+      identity.hasDetails && identity.otherProfiles.length && identity.profileCount > 1
+        ? h('div', { class: 'adflix-chips' }, h('span', { class: 'muted small' }, 'Other profiles:'),
+          identity.otherProfiles.map((p) => h('span', { class: 'chip' }, p.kind ? `${p.name} (${p.kind})` : p.name)))
+        : null,
+      identity.accounts.length
+        ? h('div', { class: 'adflix-chips' }, h('span', { class: 'muted small' }, 'Accounts:'),
+          identity.accounts.map((a) => {
+            const label = `${a.platform}: ${a.handle}${a.verified ? ' ✓' : ''}`;
+            const title = a.verified ? 'Verified account' : 'Unverified account';
+            return a.url
+              ? h('a', { class: 'chip', href: a.url, target: '_blank', rel: 'noopener noreferrer', title }, label)
+              : h('span', { class: 'chip', title }, label);
+          }))
+        : null) : null;
     const filmographyPanel = (kind) => filmographyPanelFor({
       stateKey: `${name}|${kind}|${payload && payload.detailFetchedAt ? payload.detailFetchedAt : ''}`,
       kind,
@@ -4430,6 +4450,7 @@
             ? `TPDB: linked${payload.override ? ` as ${payload.override.name}` : ''}. `
             : 'TPDB: not linked. ',
           h('a', { href: tabHref('info') }, 'Performer info & link state')),
+        identityNode,
         PL.externalLinkPanel(
           { app: 'adflix', kind: 'performer', refId: name, name, audience: 'adult' },
           { onChanged: () => render(false) })),

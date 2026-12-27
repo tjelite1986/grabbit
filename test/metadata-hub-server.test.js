@@ -19,6 +19,8 @@ const W_TPDB = '22222222-2222-4222-8222-222222222222';
 const W_HUB = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
 const W2_HUB = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbb2';
 const S_HUB = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc';
+const I_ID = 'dddddddd-dddd-4ddd-8ddd-dddddddddddd';
+const P2_HUB = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa2';
 
 function seedLibrary(root) {
   const flix = path.join(root, 'adflix');
@@ -121,6 +123,26 @@ async function fakeHub(t) {
       persons: { [`tpdb:${P_TPDB}`]: { id: P_HUB, audience: state.audience } },
       works: { [`tpdb:${W_TPDB}`]: { id: W_HUB, audience: state.audience } },
       studios: { 'tpdb:77': { id: S_HUB, audience: state.audience } },
+    }),
+    '/api/v1/identities/resolve': () => ({
+      identities: { [`tpdb:${P_TPDB}`]: { identity_id: I_ID, person_id: P_HUB, member_count: 2 } },
+    }),
+    [`/api/v1/identities/${I_ID}`]: () => ({
+      identity: { id: I_ID, display_name: 'Jane Example', kind: 'person', member_count: 2 },
+      members: [
+        {
+          person_id: P_HUB,
+          kind: 'performer',
+          audience: state.audience,
+          display_name: 'Jane Example',
+          external_ids: [{ source: 'tpdb', id_type: 'uuid', external_id: P_TPDB, external_url: null }],
+          accounts: [
+            { platform: 'instagram', id_type: 'handle', account_id: 'jane', url: 'https://instagram.example/jane', kind: 'external', verified: true },
+            { platform: 'site', id_type: 'handle', account_id: 'jane-x', url: 'javascript:alert(1)', kind: 'external', verified: false },
+          ],
+        },
+        { person_id: P2_HUB, kind: 'creator', audience: 'general', display_name: 'Jane Daytime', external_ids: [], accounts: [] },
+      ],
     }),
     '/api/works/index': () => ({
       audience: 'adult',
@@ -361,6 +383,48 @@ test('flag on: overlay, links, fallback, and off again restores every answer', a
   assert.equal((await post(s, '/api/hub/adflix/metadata-hub', { enabled: false })).body.enabled, false);
   for (const p of paths) assert.deepEqual((await s.call(p)).body, baseline[p], `${p} after turning the flag off`);
   assert.deepEqual(localBytes(s), filesBefore);
+});
+
+test('identity: the performer page carries the Mecloud ID, and still answers when the hub is gone', async (t) => {
+  const { s, hub } = await setup(t);
+  const baseline = (await s.call(PERFORMER)).body;
+  assert.equal('identity' in baseline, false, 'flag off: no identity');
+  assert.equal(hub.state.requests.length, 0);
+  const filesBefore = localBytes(s);
+  await post(s, '/api/hub/adflix/metadata-hub', { enabled: true });
+
+  const perf = await s.call(PERFORMER);
+  assert.equal(perf.status, 200);
+  assert.equal(perf.body.identity.id, I_ID);
+  assert.equal(perf.body.identity.memberCount, 1);
+  assert.deepEqual(perf.body.identity.profiles.map((p) => p.personId), [P_HUB]);
+  assert.deepEqual(perf.body.identity.profiles[0].accounts, [
+    { platform: 'instagram', accountId: 'jane', url: 'https://instagram.example/jane', verified: true, kind: 'external' },
+    { platform: 'site', accountId: 'jane-x', url: null, verified: false, kind: 'external' },
+  ]);
+  assert.ok(!perf.text.includes('Jane Daytime') && !perf.text.includes('javascript:'));
+  assert.equal(perf.body.metadataHub.id, P_HUB);
+  assert.equal(perf.body.metadataHub.mecloudId, I_ID);
+  const identityCalls = hub.state.requests.filter((q) => q.includes('/api/v1/identities/'));
+  assert.equal(identityCalls.length, 2);
+  assert.ok(identityCalls.every((q) => q.includes('audience=adult')));
+  await s.call(PERFORMER);
+  assert.equal(hub.state.requests.filter((q) => q.includes('/api/v1/identities/')).length, 2, 'cached');
+  assert.deepEqual(localBytes(s), filesBefore, 'nothing local is rewritten');
+
+  // The hub goes away: the cached identity keeps serving; with the cache
+  // dropped the page answers promptly without one.
+  await hub.close();
+  const cached = await s.call(PERFORMER);
+  assert.equal(cached.status, 200);
+  assert.equal(cached.body.identity.id, I_ID);
+  assert.equal((await post(s, '/api/hub/adflix/metadata-hub/reset')).status, 200);
+  const started = Date.now();
+  const down = await s.call(PERFORMER);
+  await s.call(PERFORMER);
+  assert.equal(down.status, 200);
+  assert.deepEqual(down.body, baseline);
+  assert.ok(Date.now() - started < 5000, 'a dead hub costs at most one timeout');
 });
 
 test('audience: a hub answering with another audience is ignored', async (t) => {

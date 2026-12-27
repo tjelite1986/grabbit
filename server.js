@@ -7483,10 +7483,16 @@ function adflixPerformerPayload(name, warning = null) {
       scenesShare.owned + moviesShare.owned, scenesShare.total + moviesShare.total)
     : (scenesShare || moviesShare);
   const infoSource = detail || (o ? { ...o } : null);
+  // The hub's person identity (Mecloud ID), cached read only: shown
+  // read-only, nothing local is linked or merged from it.
+  const identity = o ? METADATA_HUB.peekIdentity('adult', 'tpdb', o.providerId) : null;
   return {
     ok: true,
     name,
     ...summary,
+    ...(identity ? { identity } : {}),
+    ...(identity && summary.metadataHub
+      ? { metadataHub: { ...summary.metadataHub, mecloudId: identity.id } } : {}),
     linked: !!o,
     tpdbConfigured: TPDB_PROVIDER.isConfigured(),
     bio: (detail && detail.bio) || (o && o.bio) || null,
@@ -7716,7 +7722,13 @@ app.get('/api/hub/adflix/performer', async (req, res) => {
   // Metadata Hub first (flag on): one cached read. When the hub's own
   // TPDB facts are as recent as a TPDB refresh would be, the automatic
   // TPDB call is not made at all; the manual refresh still goes to TPDB.
-  const hubRecord = o ? await METADATA_HUB.record('person', o.providerId, 'adult') : null;
+  // The identity read runs beside it, so a slow hub costs one timeout.
+  const [hubRecord] = o
+    ? await Promise.all([
+      METADATA_HUB.record('person', o.providerId, 'adult'),
+      METADATA_HUB.identity('adult', 'tpdb', o.providerId),
+    ])
+    : [null];
   const hubIsFresh = !!(hubRecord && hubRecord.sourceFetchedAt
     && Date.now() - hubRecord.sourceFetchedAt < adflixPerformers.DETAIL_TTL_MS);
   if (o && TPDB_PROVIDER.isConfigured() && !hubIsFresh && !ADFLIX_PERFORMERS.isFresh(name, o.providerId)) {

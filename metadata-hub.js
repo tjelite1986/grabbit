@@ -274,6 +274,65 @@ function workToDetail(answer) {
   };
 }
 
+const httpUrl = (v) => {
+  if (typeof v !== 'string' || v.length > 2048) return null;
+  try {
+    const u = new URL(v);
+    return (u.protocol === 'https:' || u.protocol === 'http:') && !u.username && !u.password ? u.href : null;
+  } catch {
+    return null;
+  }
+};
+const MAX_IDENTITY_ROWS = 50;
+
+/**
+ * A hub identity view -> { id, displayName, memberCount, profiles } for one
+ * audience, or null when the answer is not an identity of that audience.
+ * A member the hub states for another audience is dropped here as well as
+ * on the hub, and so is an adult account in a general view; the count is
+ * of the profiles kept, never the hub's own number.
+ */
+function identityToDetail(answer, audience) {
+  const identity = answer && answer.identity;
+  if (!identity || !isUuid(identity.id)) return null;
+  const rows = (list) => (Array.isArray(list) ? list : []).filter((x) => x && typeof x === 'object');
+  const profiles = rows(answer.members)
+    .filter((m) => m.audience === audience && isUuid(m.person_id))
+    .slice(0, MAX_IDENTITY_ROWS)
+    .map((m) => ({
+      personId: m.person_id,
+      name: text(m.display_name),
+      kind: text(m.kind),
+      audience,
+      externalIds: rows(m.external_ids)
+        .filter((e) => text(e.source) && text(e.external_id))
+        .slice(0, MAX_IDENTITY_ROWS)
+        .map((e) => ({
+          source: text(e.source),
+          idType: text(e.id_type),
+          externalId: text(e.external_id),
+          url: httpUrl(e.external_url),
+        })),
+      accounts: rows(m.accounts)
+        .filter((a) => text(a.platform) && text(a.account_id) && !(audience === 'general' && a.audience === 'adult'))
+        .slice(0, MAX_IDENTITY_ROWS)
+        .map((a) => ({
+          platform: text(a.platform),
+          accountId: text(a.account_id),
+          url: httpUrl(a.url),
+          verified: a.verified === true,
+          kind: text(a.kind),
+        })),
+    }));
+  if (!profiles.length) return null;
+  return {
+    id: identity.id.toLowerCase(),
+    displayName: text(identity.display_name) || profiles[0].name,
+    memberCount: profiles.length,
+    profiles,
+  };
+}
+
 const MAPPERS = { person: personToDetail, studio: studioToDetail, work: workToDetail };
 const SUBJECT = { person: 'person', studio: 'studio', work: 'work' };
 
@@ -578,6 +637,13 @@ function createHub({
     const id = text(externalId);
     if (!id || id.length > 300) return null;
     const key = cacheKey(type, source, id, audience);
+    return cached(key, () => load(type, source, id, audience, key));
+  }
+
+  // The cache rules every read shares: fresh answers at once, stale
+  // answers at once and refreshes behind, unseen waits for `loader`
+  // unless the breaker is open. One request per key at a time.
+  async function cached(key, loader) {
     const hit = loadCache().records[key];
     const age = hit ? now() - hit.at : Infinity;
     if (hit && age < (hit.missing ? MISSING_MS : FRESH_MS)) {
@@ -589,7 +655,7 @@ function createHub({
       if (!inFlight.has(key)) {
         inFlight.set(
           key,
-          load(type, source, id, audience, key).finally(() => inFlight.delete(key)),
+          loader().finally(() => inFlight.delete(key)),
         );
       }
       return inFlight.get(key);
@@ -601,6 +667,69 @@ function createHub({
     }
     const loaded = await refresh();
     return publicRecord(loaded, false);
+  }
+
+  async function loadIdentity(source, externalId, audience, key) {
+    let rec = { at: now(), missing: true };
+    try {
+      const lookup = `${source}:${externalId}`;
+      const got = await get(`/api/v1/identities/resolve?${new URLSearchParams({ audience, key: lookup })}`);
+      // A 404 is a hub without identities (before 1.2): remembered as missing.
+      if (got.status === 200) {
+        const map = got.body.identities;
+        if (!map || typeof map !== 'object') throw new Error('unexpected answer shape');
+        const hit = map[lookup];
+        if (hit) {
+          if (!isUuid(hit.identity_id)) throw new Error('unexpected answer shape');
+          const view = await get(`/api/v1/identities/${hit.identity_id}?audience=${audience}`);
+          if (view.status === 200) {
+            const detail = identityToDetail(view.body, audience);
+            if (!detail) throw new Error(`the hub did not confirm an ${audience} identity`);
+            rec = { at: now(), hubId: detail.id, audience, detail, sourceFetchedAt: null };
+          }
+        }
+      }
+    } catch (e) {
+      // A token that may not read identities must not pause the record
+      // reads that do work: remembered as missing, the breaker stays shut.
+      if (!/^HTTP 40[13]$/.test(String(e && e.message))) {
+        fail(reasonOf(e));
+        return null;
+      }
+      rec = { at: now(), missing: true };
+    }
+    loadCache().records[key] = rec;
+    saveCache();
+    return rec;
+  }
+
+  const identityKey = (audience, source, externalId) => {
+    const src = text(source);
+    const id = text(externalId);
+    if (!enabled() || !AUDIENCES.has(audience) || !src || !id) return null;
+    if (!/^[a-z0-9._-]{1,60}$/i.test(src) || id.length > 300) return null;
+    return { src, id, key: cacheKey('identity', src, id, audience) };
+  };
+
+  /**
+   * The person identity (the canonical "Mecloud ID") behind an external id
+   * or a verified account, with its profiles of this audience:
+   * { id, displayName, memberCount, profiles: [{ personId, name, kind,
+   * audience, externalIds, accounts }] }, or null. Read-only and cached
+   * exactly like record(); nothing local is linked or merged from it.
+   */
+  async function identity(audience, source, externalId) {
+    const k = identityKey(audience, source, externalId);
+    if (!k) return null;
+    const rec = await cached(k.key, () => loadIdentity(k.src, k.id, audience, k.key));
+    return rec ? rec.detail : null;
+  }
+
+  /** The cached identity only: never waits, never calls the hub. */
+  function peekIdentity(audience, source, externalId) {
+    const k = identityKey(audience, source, externalId);
+    const hit = k ? loadCache().records[k.key] : null;
+    return hit && !hit.missing && now() - hit.at < STALE_MS ? hit.detail : null;
   }
 
   /** The cached record only: never waits, never calls the hub. */
@@ -830,6 +959,8 @@ function createHub({
     enabled,
     record,
     peek,
+    identity,
+    peekIdentity,
     resolve,
     worksIndex,
     sync,
@@ -858,6 +989,7 @@ module.exports = {
   personToDetail,
   studioToDetail,
   workToDetail,
+  identityToDetail,
   mergeDetail,
   suggestByTitle,
   normaliseState,

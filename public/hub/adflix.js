@@ -671,6 +671,44 @@
     return out;
   }
 
+  // The Metadata Hub identity block (Mecloud ID): the short and full id,
+  // the person's other hub profiles (not the one behind `providerId`) and
+  // every account once. Read-only; null when there is no identity.
+  function identityView(identity, { providerId = null } = {}) {
+    const id = identity && typeof identity.id === 'string' ? identity.id : '';
+    if (!id) return null;
+    const profiles = (Array.isArray(identity.profiles) ? identity.profiles : []).filter(Boolean);
+    const list = (v) => (Array.isArray(v) ? v : []).filter(Boolean);
+    const isSelf = (p) => providerId !== null
+      && list(p.externalIds).some((e) => String(e.externalId) === String(providerId));
+    const seen = new Set();
+    const accounts = [];
+    for (const p of profiles) {
+      for (const a of list(p.accounts)) {
+        const platform = cleanName(a.platform);
+        const handle = cleanName(a.accountId);
+        const key = `${foldText(platform)}:${foldText(handle)}`;
+        if (!platform || !handle || seen.has(key)) continue;
+        seen.add(key);
+        accounts.push({
+          platform,
+          handle,
+          url: typeof a.url === 'string' && /^https?:\/\//i.test(a.url) ? a.url : null,
+          verified: a.verified === true,
+        });
+      }
+    }
+    return {
+      id,
+      shortId: id.slice(0, 8),
+      profileCount: profiles.length,
+      otherProfiles: profiles.filter((p) => !isSelf(p))
+        .map((p) => ({ name: cleanName(p.name) || 'Unnamed profile', kind: cleanName(p.kind) || null })),
+      accounts,
+      hasDetails: profiles.length > 1 || accounts.length > 0,
+    };
+  }
+
   // Performer page tabs. Scenes/Movies exist only with a confirmed
   // TPDB link (their counts may still be unknown); Info & sites and
   // Accounts always exist so the link state is reachable.
@@ -1128,7 +1166,7 @@
     videoHref, tpdbPerformerHref, GALLERY_STEP, galleryStep, galleryWheel, galleryDrag,
     countryFlag, durationText, videoInfoRows, mergeFilmography,
     PERFORMER_SORTS, PERFORMER_FILTERS, filmographyView, sitesView,
-    infoRows, performerTabs, studioMeta, studioCard, studioListView,
+    infoRows, performerTabs, identityView, studioMeta, studioCard, studioListView,
     STUDIO_SORTS, STUDIO_LETTERS, studioLetter, studioInfoRows, isExactSiteSuggestion,
     genreMetaOf, genreAliases, genreCoverRank, genreMosaic, genreMosaicGrid,
     genreInitial, genreCard, genreListView, GENRE_SORTS, GENRE_FILTERS,
