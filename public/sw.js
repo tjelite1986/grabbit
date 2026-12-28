@@ -52,7 +52,8 @@
 // v42: 3.1.7 full-page capture black-top fix (phone drawer spacer).
 // v61: 3.2.16 one menu breakpoint (1100px) for hub, feed player and TikShortis.
 // v62: 3.2.17 Adshortis genre change in the native player (A1G).
-const CACHE = 'grabbit-v62';
+// v63: 3.2.19 Review items: classify every match of a filter at once.
+const CACHE = 'grabbit-v63';
 const SHELL = [
   '/',
   '/share',

@@ -5674,14 +5674,28 @@ app.get('/api/hub/review/items', (req, res) => {
     res.status(500).json({ ok: false, error: 'The item store could not be read. See the server log.' });
   }
 });
-// POST /api/hub/review/items { audience, ids: [id] }
+// POST /api/hub/review/items { audience, ids: [id] } or { audience, all: true, q, site, refused, expected }
+// `all` classifies every unclassified item the queue shows under q, site and
+// refused, on every page; `expected` must be the count the owner saw, so a
+// queue that changed meanwhile is not classified blind.
 app.post('/api/hub/review/items', (req, res) => {
   const b = req.body || {};
   const aud = reviewAudience(b.audience);
   if (!aud) return res.status(400).json({ ok: false, error: 'audience must be general or adult' });
   if (!ITEM_STORE) return res.status(503).json({ ok: false, error: `The item store is unavailable (${ITEM_STORE_ERROR || 'not opened'}).` });
   try {
-    const r = ITEM_STORE.classifyItems(b.ids, aud);
+    let r;
+    if (b.all === true) {
+      if (b.q != null && typeof b.q !== 'string') return res.status(400).json({ ok: false, error: 'q must be a string' });
+      if (b.site != null && typeof b.site !== 'string') return res.status(400).json({ ok: false, error: 'site must be a string' });
+      if (b.refused != null && typeof b.refused !== 'boolean') return res.status(400).json({ ok: false, error: 'refused must be true or false' });
+      r = ITEM_STORE.classifyMatching({ q: b.q || '', site: b.site || '', refused: b.refused === true }, aud, b.expected);
+      if (r.mismatch != null) {
+        return res.status(409).json({ ok: false, error: `The list changed: ${r.mismatch} items match now, not ${b.expected}. Reload and check again.` });
+      }
+    } else {
+      r = ITEM_STORE.classifyItems(b.ids, aud);
+    }
     if (r.changed.length) scheduleAudienceChanged();
     console.log(`review: ${r.changed.length} item(s) classified ${aud} by hand, ${r.skipped.length} skipped`);
     res.json({ ok: true, changed: r.changed, skipped: r.skipped });

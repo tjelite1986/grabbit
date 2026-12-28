@@ -8551,16 +8551,26 @@
     const inner = h('div', null, h('p', { class: 'empty' }, 'Loading ...'));
     const picked = new Set();
     let page = 0;
+    let total = 0;
     let loadedIds = [];
 
-    async function decide(aud, ids, names) {
-      if (!ids.length) return toast('Tick the items first'), false;
+    // `all` classifies every item the current filter matches, on every page,
+    // not only the ticked ones; the server checks the count shown here.
+    async function decide(aud, ids, names, all) {
+      const n = all ? total : ids.length;
+      if (!n) return toast(all ? 'No item matches' : 'Tick the items first'), false;
+      const f = RV.normaliseFilters(filters);
+      const what = all
+        ? `all ${num(n)} unclassified items${f.source ? ` from ${f.source}` : ''}${f.refusedOnly ? ' refused by a general app' : ''}${f.q ? ` matching "${f.q}"` : ''}`
+        : `${num(n)} item(s)`;
       const msg = aud === 'adult'
-        ? `Classify ${ids.length} item(s) as 18+? This cannot be undone.`
-        : `Classify ${ids.length} item(s) as general? Only these items, not their creators.`;
+        ? `Classify ${what} as 18+? This cannot be undone.`
+        : `Classify ${what} as general? Only these items, not their creators.`;
       if (!confirm(msg)) return false;
       try {
-        const body = RV.classifyBody({ kind: 'items', audience: aud, ids });
+        const body = RV.classifyBody(all
+          ? { kind: 'items', audience: aud, all: true, q: f.q, site: f.source, refused: f.refusedOnly, expected: total }
+          : { kind: 'items', audience: aud, ids });
         const r = await jsonPost('/api/hub/review/items', body);
         toast(`${num(r.changed.length)} classified ${aud === 'adult' ? '18+' : 'general'}.${skippedNote(r)}`);
         noteSessionDecision('items', aud, r.changed, names);
@@ -8575,10 +8585,12 @@
       try {
         const d = await api(RV.itemsQuery(filters, { limit: SIZE, offset: page * SIZE }));
         loadedIds = d.items.map((r) => r.id);
+        total = d.total;
         if (!d.total) {
           return inner.replaceChildren(h('p', { class: 'empty' },
             filters.refusedOnly ? 'No refused item is waiting.' : filters.q || filters.source ? 'No unclassified item matches.' : 'No unclassified item.'));
         }
+        const pageAllPicked = loadedIds.length > 0 && loadedIds.every((id) => picked.has(id));
         const cards = d.items.map((r) => {
           const label = r.title || r.filename || r.key;
           const href = webHref(r.source_url);
@@ -8618,8 +8630,15 @@
           h('div', { class: 'toolbar' },
             h('b', null, `${num(d.total)} unclassified items${filters.refusedOnly ? ', refused by a general app' : ''}`),
             h('span', { class: 'muted' }, RV.windowNote({ shown: d.items.length, total: d.total, filtered: RV.filtersActive(filters) })),
+            h('label', { class: 'review-pick-page' },
+              h('input', { type: 'checkbox', checked: pageAllPicked,
+                onchange: (e) => { for (const id of loadedIds) { if (e.target.checked) picked.add(id); else picked.delete(id); } fill(); } }),
+              ' Select this page'),
             h('button', { class: 'btn small', type: 'button', onclick: () => decide('general', [...picked]) }, `General (${picked.size})`),
-            h('button', { class: 'btn small ghost danger', type: 'button', onclick: () => decide('adult', [...picked]) }, `18+ (${picked.size})`)),
+            h('button', { class: 'btn small ghost danger', type: 'button', onclick: () => decide('adult', [...picked]) }, `18+ (${picked.size})`),
+            h('span', { class: 'muted' }, 'or every match:'),
+            h('button', { class: 'btn small ghost', type: 'button', onclick: () => decide('general', null, null, true) }, `All ${num(d.total)} general`),
+            h('button', { class: 'btn small ghost danger', type: 'button', onclick: () => decide('adult', null, null, true) }, `All ${num(d.total)} 18+`)),
           h('div', { class: 'review-queue' }, cards),
           pager(page, d.total, SIZE, (n) => { page = n; fill(); }) || '');
       } catch (e) {

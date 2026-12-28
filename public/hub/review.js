@@ -128,9 +128,17 @@
   // Classify request bodies, exactly the existing endpoint semantics.
   // Anything that is not 'adult' is not silently general: an unrecognised
   // audience yields null and the caller must not post.
-  function classifyBody({ kind, audience, ids, all, q, group, site, expected, reason } = {}) {
+  function classifyBody({ kind, audience, ids, all, q, group, site, refused, expected, reason } = {}) {
     if (audience !== 'general' && audience !== 'adult') return null;
     if (kind === 'items') {
+      // Every match: the same filter the item list was fetched with, plus
+      // the count the owner saw. No count, no post.
+      if (all) {
+        if (!Number.isInteger(expected)) return null;
+        const body = { audience, all: true, q: String(q || '').trim(), refused: Boolean(refused), expected };
+        if (site) body.site = String(site);
+        return body;
+      }
       if (!Array.isArray(ids) || !ids.length) return null;
       return { audience, ids: ids.slice() };
     }

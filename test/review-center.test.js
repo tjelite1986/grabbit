@@ -87,6 +87,15 @@ test('classify bodies keep existing semantics; refused/unknown never post', () =
   assert.equal(RV.classifyBody({ kind: 'creators', audience: 'adult', ids: [1], reason: 'source-suggestion' }), null);
   assert.equal(RV.classifyBody({ kind: 'creators', audience: 'general', all: true, q: '', group: '' }), null, 'all-matching needs the expected count');
   assert.equal(RV.classifyBody({ kind: 'items', audience: 'general', ids: [] }), null);
+  // Items, every match: the list's own filter plus the count that was shown.
+  assert.deepEqual(
+    RV.classifyBody({ kind: 'items', audience: 'general', all: true, q: ' cat ', site: 'facebook', refused: true, expected: 12 }),
+    { audience: 'general', all: true, q: 'cat', refused: true, expected: 12, site: 'facebook' });
+  assert.deepEqual(
+    RV.classifyBody({ kind: 'items', audience: 'adult', all: true, expected: 0 }),
+    { audience: 'adult', all: true, q: '', refused: false, expected: 0 });
+  assert.equal(RV.classifyBody({ kind: 'items', audience: 'general', all: true, site: 'facebook' }), null, 'every match needs the expected count');
+  assert.equal(RV.classifyBody({ kind: 'items', audience: 'unknown', all: true, expected: 3 }), null);
 });
 
 test('keyboard flow and advance-after-decision', () => {
@@ -239,7 +248,7 @@ test('wiring: shared creator cards, existing endpoints, counter href, sw precach
   assert.match(serverJs, /itemSites: ITEM_STORE && ITEM_STORE\.unknownSites/);
   assert.match(read('public/hub/index.html'), /<script src="\/hub\/review\.js"><\/script>/);
   const sw = read('public/sw.js');
-  assert.match(sw, /const CACHE = 'grabbit-v62';/);
+  assert.match(sw, /const CACHE = 'grabbit-v63';/);
   assert.match(sw, /'\/hub\/review\.js',/);
   // Review never asks for the adult view: no adultParam on review paths.
   assert.doesNotMatch(hubJs, /adultParam\([^)]*review/);

@@ -349,6 +349,25 @@ function kindOfFilename(name) {
   return k === 'other' ? null : k;
 }
 const CLASSIFY_MAX = 5000;
+
+// The review queue's filter as SQL over `items i`: one audience, optionally
+// only items a general app refused, one exact site, and a free-text needle.
+// Shared by the list and by "classify every match", so both see the same rows.
+function queueFilter({ audience = 'unknown', refused = false, q = '', site = '' } = {}) {
+  const aud = ['general', 'adult', 'unknown'].includes(audience) ? audience : 'unknown';
+  const where = ['i.audience = @aud'];
+  const args = { aud };
+  if (refused) where.push("EXISTS (SELECT 1 FROM deliveries d WHERE d.item_id = i.id AND d.status = 'refused')");
+  // P8 source filter: opt-in, exact site, unknown queue only in practice.
+  const siteName = String(site || '').trim();
+  if (siteName) { args.site = siteName; where.push('i.site = @site'); }
+  const needle = String(q || '').trim();
+  if (needle) {
+    args.q = `%${needle.replace(/[\\%_]/g, (c) => `\\${c}`)}%`;
+    where.push("(i.creator LIKE @q ESCAPE '\\' OR i.filename LIKE @q ESCAPE '\\' OR i.title LIKE @q ESCAPE '\\' OR i.key LIKE @q ESCAPE '\\')");
+  }
+  return { where: where.join(' AND '), args };
+}
 const SCHEMA_VERSION = MIGRATIONS.length;
 
 class StoreError extends Error {}
@@ -738,26 +757,38 @@ function wrap(db, migrationBackup) {
       })();
       return { changed, skipped };
     },
+    // The owner's decision for every unclassified item the review queue shows
+    // under one filter (refused, q, site), all pages of it. `expected` is the
+    // count the owner saw: when the queue holds another number now, nothing is
+    // classified and `mismatch` carries the current count. The filter and the
+    // write share one transaction, so the ids classified are the ids counted.
+    // Only 'unknown' items are ever matched; an 18+ item is out of reach here.
+    classifyMatching({ refused = false, q = '', site = '' } = {}, audience, expected, now = Date.now()) {
+      if (audience !== 'general' && audience !== 'adult') throw new StoreError('audience must be general or adult');
+      const f = queueFilter({ audience: 'unknown', refused, q, site });
+      const changed = [];
+      let mismatch = null;
+      db.transaction(() => {
+        const ids = db.prepare(`SELECT i.id FROM items i WHERE ${f.where} ORDER BY i.id`).all(f.args).map((r) => r.id);
+        if (!Number.isInteger(expected) || expected !== ids.length) { mismatch = ids.length; return; }
+        const reasons = JSON.stringify([`classified ${audience} by hand`]);
+        for (const id of ids) {
+          st.classify.run({ id, audience, reasons, at: now });
+          changed.push(id);
+        }
+      })();
+      return mismatch == null ? { changed, skipped: [] } : { changed: [], skipped: [], mismatch };
+    },
     // The review queue: items of one audience, the ones a general app refused
     // first (latest refusal first), then the most recently touched.
     listItems({ audience = 'unknown', refused = false, q = '', site = '', limit = 100, offset = 0 } = {}) {
-      const aud = ['general', 'adult', 'unknown'].includes(audience) ? audience : 'unknown';
-      const where = ['i.audience = @aud'];
+      const f = queueFilter({ audience, refused, q, site });
+      const w = f.where;
       const args = {
-        aud,
+        ...f.args,
         limit: Math.max(1, Math.min(1000, Number(limit) || 100)),
         offset: Math.max(0, Number(offset) || 0),
       };
-      if (refused) where.push("EXISTS (SELECT 1 FROM deliveries d WHERE d.item_id = i.id AND d.status = 'refused')");
-      // P8 source filter: opt-in, exact site, unknown queue only in practice.
-      const siteName = String(site || '').trim();
-      if (siteName) { args.site = siteName; where.push('i.site = @site'); }
-      const needle = String(q || '').trim();
-      if (needle) {
-        args.q = `%${needle.replace(/[\\%_]/g, (c) => `\\${c}`)}%`;
-        where.push("(i.creator LIKE @q ESCAPE '\\' OR i.filename LIKE @q ESCAPE '\\' OR i.title LIKE @q ESCAPE '\\' OR i.key LIKE @q ESCAPE '\\')");
-      }
-      const w = where.join(' AND ');
       const total = db.prepare(`SELECT COUNT(*) AS n FROM items i WHERE ${w}`).get(args).n;
       const rows = db.prepare(`
         SELECT i.*, r.refusals, r.last_refused_at,

@@ -488,6 +488,58 @@ test('review groups: a whole group is classified only with its exact count, and 
   assert.equal((await s.save(s.fakeUrl('video', 'tiktok', 'Max', 'm1'), 'main')).status, 422);
 });
 
+test('review items: every match of one source is classified only with its exact count, and only that source', async (t) => {
+  const s = await boot(t);
+  const jpost = (p, body) =>
+    fetch(`${s.base}${p}`, { method: 'POST', headers: { ...s.headers, 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
+      .then(async (r) => ({ status: r.status, body: await r.json() }));
+  const jget = (p) => fetch(`${s.base}${p}`, { headers: s.headers }).then((r) => r.json());
+
+  // Three unclassified items from one source, one from another, one 18+.
+  for (const id of ['f1', 'f2', 'f3']) assert.equal((await s.save(s.fakeUrl('video', 'facebook', `page ${id}`, id), 'main')).status, 422);
+  assert.equal((await s.save(s.fakeUrl('video', 'tiktok', 'stranger', 't1'), 'main')).status, 422);
+  assert.equal((await s.save(s.fakeUrl('video', 'redgifs.com', 'stranger', 'r1'), '18plus')).status, 200);
+
+  const fb = await jget('/api/hub/review/items?site=facebook&limit=2');
+  assert.equal(fb.total, 3, JSON.stringify(fb));
+  assert.equal(fb.items.length, 2, 'the page is smaller than the match');
+  const all = { audience: 'general', all: true, site: 'facebook', q: '', refused: false };
+
+  // No count, a stale count, or a filter of the wrong type: nothing is classified.
+  assert.equal((await jpost('/api/hub/review/items', all)).status, 409);
+  const stale = await jpost('/api/hub/review/items', { ...all, expected: 2 });
+  assert.equal(stale.status, 409);
+  assert.match(stale.body.error, /3 items match now, not 2/);
+  assert.equal((await jpost('/api/hub/review/items', { ...all, expected: '3' })).status, 409);
+  assert.equal((await jpost('/api/hub/review/items', { ...all, site: ['facebook'], expected: 3 })).status, 400);
+  assert.equal((await jpost('/api/hub/review/items', { ...all, refused: 'yes', expected: 3 })).status, 400);
+  assert.equal((await jpost('/api/hub/review/items', { ...all, audience: 'maybe', expected: 3 })).status, 400);
+  assert.equal(s.items().rows.filter((r) => r.audience === 'general').length, 0);
+
+  // The exact count classifies all three, beyond the page that was shown.
+  const ok = await jpost('/api/hub/review/items', { ...all, expected: 3 });
+  assert.equal(ok.status, 200, JSON.stringify(ok.body));
+  assert.equal(ok.body.changed.length, 3);
+  const rows = s.items().rows;
+  assert.deepEqual(rows.filter((r) => r.site === 'facebook').map((r) => [r.audience, r.classified_by_hand]), [['general', 1], ['general', 1], ['general', 1]]);
+  // The other source still waits, and the 18+ item is untouched.
+  assert.equal(rows.find((r) => r.site === 'tiktok').audience, 'unknown');
+  assert.equal(rows.filter((r) => r.audience === 'adult').length, 1);
+  assert.equal((await jget('/api/hub/review/items?site=facebook')).total, 0);
+  // A classified item is delivered now; the creator was not classified.
+  assert.equal((await s.save(s.fakeUrl('video', 'facebook', 'page f1', 'f1'), 'main')).status, 200);
+  assert.equal((await s.save(s.fakeUrl('video', 'facebook', 'page f1', 'f9'), 'main')).status, 422);
+
+  // Every match with a text filter and "refused only"; an unfiltered "all" takes what is left and never an 18+ item.
+  const q = await jpost('/api/hub/review/items', { audience: 'adult', all: true, q: 'f9', refused: true, expected: 1 });
+  assert.equal(q.status, 200, JSON.stringify(q.body));
+  assert.equal(s.items().rows.filter((r) => r.audience === 'adult').length, 2);
+  const rest = await jpost('/api/hub/review/items', { audience: 'general', all: true, expected: 1 });
+  assert.equal(rest.status, 200, JSON.stringify(rest.body));
+  assert.equal(s.items().rows.filter((r) => r.audience === 'adult').length, 2);
+  assert.equal(s.items().rows.filter((r) => r.audience === 'unknown').length, 0);
+});
+
 test('reddclips reaches no general app without a hand classification', async (t) => {
   const registry = { 'id:reddclips:old': { filename: 'someuser_-_old old.mp4', at: 1, channel: 'main' } };
   const s = await boot(t, { registry });
