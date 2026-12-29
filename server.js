@@ -20,6 +20,7 @@ const { COOKIES_DIR, cookieArgs, cookieFileFor, sanitizeCookieName, listCookieFi
 const { safeFetch } = require('./url-guard');
 const { readBodyCapped, runBounded } = require('./bounded');
 const SUBTITLES = require('./subtitles');
+const AUDIO_LANG = require('./audio-lang');
 const { createLookupGate, disconnectSignal, sendLookupError } = require('./lookup-limit');
 const { releaseSha } = require('./release');
 const { VERSION, SERIES_LABEL, VERSION_LABEL } = require('./version');
@@ -2808,6 +2809,9 @@ app.get('/api/resolve', async (req, res) => {
       // Subtitle languages the source offers (yt-dlp sites; [] when none or
       // unknown), so the UI can say whether subfile=1 will find anything.
       subtitles: Array.isArray(job.subtitles) ? job.subtitles : [],
+      // Audio languages to choose from ([{ lang, name }]; [] when the source
+      // has one track or none is known). The pick comes back as alang=.
+      audioLangs: Array.isArray(job.audioLangs) ? job.audioLangs : [],
       // The site's metadata could not be read (a broken extractor, or content
       // that needs a login). The download may still work, so this is a warning
       // on the card rather than an error — without it the result just reads
@@ -12222,7 +12226,7 @@ async function produceEliteVideo(job, meta, params, onProgress) {
   try {
     if (!skipImport) fs.mkdirSync(destDir, { recursive: true });
     if (meta.kind === 'direct') await downloadDirect(meta, tmpPath, { onProgress });
-    else await downloadYtdlp(meta, tmpPath, { quality: params.quality, onProgress, extraArgs: params.extraArgs });
+    else await downloadYtdlp(meta, tmpPath, { quality: params.quality, audioLang: params.audioLang, onProgress, extraArgs: params.extraArgs });
     setJob(job, { phase: 'processing', percent: 100 });
     await embedMetadata(tmpPath, buildPath, meta, params.web, 'mp4');
     if (!skipImport) commitDrop(params.channel, meta, destDir, buildPath, finalPath, sidecarName, sidecar);
@@ -12347,7 +12351,7 @@ async function produceServerVideo(job, meta, params, onProgress) {
     if (advanced) {
       // yt-dlp does the muxing + embedding; the produced file lands at tmpPath.
       await downloadYtdlp(meta, tmpPath, {
-        quality: params.quality, onProgress, container,
+        quality: params.quality, audioLang: params.audioLang, onProgress, container,
         embedThumb: params.embedThumb, embedSubs: params.embedSubs,
         sponsorblock: params.sponsorblock, embedMeta: true,
         extraArgs: params.extraArgs,
@@ -12358,7 +12362,7 @@ async function produceServerVideo(job, meta, params, onProgress) {
       fs.copyFileSync(tmpPath, libPath);
     } else {
       if (meta.kind === 'direct') await downloadDirect(meta, tmpPath, { onProgress });
-      else await downloadYtdlp(meta, tmpPath, { quality: params.quality, onProgress, extraArgs: params.extraArgs });
+      else await downloadYtdlp(meta, tmpPath, { quality: params.quality, audioLang: params.audioLang, onProgress, extraArgs: params.extraArgs });
       setJob(job, { phase: 'processing', percent: 100 });
       await embedMetadata(tmpPath, libPath, meta, false);
     }
@@ -12427,6 +12431,7 @@ async function produceAudio(job, meta, params, onProgress) {
       // Library files always get the cover embedded — it's the album art.
       outPath = await downloadYtdlpAudio(meta, base, afmt, {
         aq: params.aq,
+        audioLang: params.audioLang,
         embedThumb: params.embedThumb || isAudioLibraryDest(params.dest),
         sponsorblock: params.sponsorblock,
         extraArgs: params.extraArgs,
@@ -12656,6 +12661,7 @@ async function produceCut(job, meta, params, onProgress) {
       afmt: params.afmt,
       aq: params.aq,
       quality: params.quality,
+      audioLang: params.audioLang,
       container: params.container,
       embedThumb: params.embedThumb,
       embedSubs: params.embedSubs,
@@ -12752,7 +12758,7 @@ function ytdlpCut(job, tmpDir, stem, opts = {}) {
 function ytdlpCutRaw(job, tmpDir, stem, opts = {}) {
   return new Promise((resolve, reject) => {
     const q = opts.quality;
-    const fmt = q ? `bv*[height<=${q}]+ba/b[height<=${q}]/bv*+ba/b` : 'bv*+ba/b';
+    const fmt = AUDIO_LANG.videoFormat(q, opts.audioLang);
     const ck = cookieArgs(job.url);
     const wantProgress = typeof opts.onProgress === 'function';
     const hasSections = opts.sections && opts.sections.length;
@@ -12778,7 +12784,7 @@ function ytdlpCutRaw(job, tmpDir, stem, opts = {}) {
       '--no-warnings', '--no-playlist',
       ...ck.args,
       ...(opts.audio
-        ? ['-f', 'ba/b', '-x', '--audio-format', opts.afmt || 'm4a', ...(opts.aq ? ['--audio-quality', opts.aq] : [])]
+        ? ['-f', AUDIO_LANG.audioFormat(opts.audioLang), '-x', '--audio-format', opts.afmt || 'm4a', ...(opts.aq ? ['--audio-quality', opts.aq] : [])]
         : ['-f', fmt, '--merge-output-format', opts.container || 'mp4']),
       ...(opts.embedThumb ? ['--embed-thumbnail'] : []),
       ...(opts.embedSubs && !opts.audio ? ['--embed-subs'] : []),
@@ -12903,6 +12909,8 @@ function startJobFromQuery(query, who, via) {
       embedSubs: req.query.subs === '1',
       // Subtitles as separate .srt files next to a server-library video.
       subsFile: req.query.subfile === '1',
+      // Audio track language for a multi-language source (yt-dlp sites).
+      audioLang: AUDIO_LANG.parseAudioLang(req.query.alang),
       sponsorblock: parseSponsor(req.query.sponsor),
       sections: parseSections(req.query.sections),
       splitChapters: req.query.split === '1',
@@ -13903,9 +13911,7 @@ function resolveYtdlpOutput(dest) {
 function downloadYtdlpRaw(job, dest, opts = {}) {
   return new Promise((resolve, reject) => {
     const q = opts.quality;
-    const fmt = q
-      ? `bv*[height<=${q}]+ba/b[height<=${q}]/bv*+ba/b`
-      : 'bv*+ba/b';
+    const fmt = AUDIO_LANG.videoFormat(q, opts.audioLang);
     const wantProgress = typeof opts.onProgress === 'function';
     // TikTok's hevc (bytevc1) formats claim aac audio in metadata but the
     // actual streams are silent — prefer h264 there so downloads keep audio.
@@ -13988,7 +13994,7 @@ function downloadYtdlpAudioRaw(job, destNoExt, afmt, opts = {}) {
     const args = [
       '--no-warnings', '--no-playlist',
       ...ck.args,
-      '-f', 'ba/b', '-x', '--audio-format', afmt,
+      '-f', AUDIO_LANG.audioFormat(opts.audioLang), '-x', '--audio-format', afmt,
       ...(opts.aq ? ['--audio-quality', opts.aq] : []),
       ...(opts.embedThumb ? ['--embed-thumbnail'] : []),
       ...sponsorArgs(opts.sponsorblock),

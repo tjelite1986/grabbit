@@ -10,6 +10,7 @@ const { cookieArgs } = require('../cookies');
 const { isRecoverableYoutubeError, isMusicPremiumLock, findFreeAlternate } = require('../premium-fallback');
 const { ytdlpRaw } = require('../source-meta');
 const { listLangs } = require('../subtitles');
+const { listAudioLangs } = require('../audio-lang');
 
 const YTDLP = process.env.YTDLP_BIN || 'yt-dlp';
 
@@ -290,6 +291,8 @@ async function resolve(url) {
     job.sourceMeta = ytdlpRaw(info);
     // Subtitle languages on offer (manual tracks), for subtitle sidecars.
     job.subtitles = listLangs(info);
+    // Audio languages, when the source has more than one to choose from.
+    job.audioLangs = listAudioLangs(info);
   }
   // The site's own age gate (Reddit over_18, YouTube age restriction) is an
   // 18+ signal on the item itself. The audience gate lets it tighten an item

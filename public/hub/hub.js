@@ -664,6 +664,17 @@
     let prefilledFor = '';
     let prefillPromise = null;
     let descText = '';
+    // Audio languages of the resolved link ([{ lang, name }]); the picker
+    // shows only when there are at least two.
+    let audioLangs = [];
+    let langsFor = '';
+    let langTimer = null;
+    const audioLangLabel = (lang) => {
+      try {
+        const name = new Intl.DisplayNames(['en'], { type: 'language' }).of(lang);
+        return name && name !== lang ? `${name} (${lang})` : lang;
+      } catch { return lang; }
+    };
 
     const fields = {};
     const field = (key, label, control, hint) => {
@@ -875,6 +886,7 @@
         select('aq', 'Audio bitrate', aqOpts)),
       check('thumb', 'Embed thumbnail', 'Cover art inside the file'),
       check('subs', 'Embed subtitles', 'When the source has them'),
+      select('alang', 'Audio language', [['', 'Default']], 'This link has more than one audio track'),
       select('sponsor', 'SponsorBlock', [['', 'Off'], ['remove', 'Remove segments'], ['mark', 'Keep, mark as chapters']]),
       field('folder', 'Library folder', folderSelect),
       text('newFolder', 'New folder name', 'my-folder'),
@@ -924,6 +936,12 @@
       show('aq', vis.audioFormat);
       show('thumb', vis.thumb);
       show('subs', vis.subs);
+      // Offered only for the link the list was read from: an edited link
+      // would be asked for a track it may not have.
+      const langFor = extractUrls(getInput());
+      const langOk = vis.audioLang && audioLangs.length > 1 && langFor.length === 1 && langFor[0] === langsFor;
+      if (!langOk && sheet.alang) setField('alang', '');
+      show('alang', langOk);
       show('sponsor', vis.sponsor);
       show('folder', vis.folder);
       show('newFolder', vis.folder && sheet.folder === '__new__');
@@ -942,6 +960,33 @@
       show('musicTrack', vis.music && sheet.musicRelease !== 'single');
       show('bookPart', vis.book && !sheet.split);
       if (engaged && vis.folder) loadFolders();
+    }
+
+    // The audio language picker follows the link in the box: filled from
+    // the resolve that prefills the sheet, and read again (languages only,
+    // no other field is touched) when the link is replaced while the sheet
+    // is open.
+    function applyAudioLangs(url, d) {
+      langsFor = url;
+      audioLangs = (Array.isArray(d && d.audioLangs) ? d.audioLangs : []).filter((a) => a && typeof a.lang === 'string');
+      sheet.alangInput.replaceChildren(h('option', { value: '' }, 'Default'),
+        ...audioLangs.map((a) => h('option', { value: a.lang }, a.name ? `${a.name} (${a.lang})` : audioLangLabel(a.lang))));
+      setField('alang', '');
+    }
+    function linkChanged() {
+      clearTimeout(langTimer);
+      if (!engaged) return;
+      sync();
+      const urls = extractUrls(getInput());
+      if (body.hidden || urls.length !== 1 || urls[0] === langsFor) return;
+      langTimer = setTimeout(async () => {
+        let d = null;
+        try { d = await api(`/api/resolve?url=${encodeURIComponent(urls[0])}`); } catch { return; }
+        const now = extractUrls(getInput());
+        if (now.length !== 1 || now[0] !== urls[0]) return;
+        applyAudioLangs(urls[0], d);
+        sync();
+      }, 800);
     }
 
     // One link in the box: read its metadata once, like Classic's sheet
@@ -973,6 +1018,7 @@
       setEmpty('bookPart', m.track || d.title);
       setEmpty('bookDate', m.year ? String(m.year) : '');
       setEmpty('bookGenres', m.genre);
+      applyAudioLangs(urls[0], d);
       descText = String(d.description || '').trim();
       if (descText) descBox.querySelector('pre').textContent = descText;
       if (d.rule && d.rule.apply) {
@@ -1037,10 +1083,12 @@
       sheet,
       engaged: () => engaged,
       sync,
+      linkChanged,
       // Sheet parameters for a destination, or { error }. Untouched sheet:
       // no parameters at all, the pre-P3c submit unchanged.
       paramsFor(dest, batch) {
         if (!engaged) return { params: {} };
+        sync();
         return DL.sheetParams(dest, sheet, { batch });
       },
       // P3d share entry: open the sheet (engaging it like a tap would) and
@@ -1108,6 +1156,7 @@
     advSheet = buildAdvancedSheet(() => select.value, () => input.value);
     const grow = () => { input.style.height = 'auto'; input.style.height = `${Math.min(input.scrollHeight, 200)}px`; };
     input.addEventListener('input', grow);
+    input.addEventListener('input', () => advSheet.linkChanged());
     // Enter adds, Shift+Enter starts a new line.
     input.addEventListener('keydown', (e) => {
       if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); form.requestSubmit(); }

@@ -539,6 +539,16 @@ are not fetched. Asking again for a video that is already saved adds the
 missing subtitle file and leaves the video alone. The choice is remembered in
 the browser. API parameter: `subfile=1`.
 
+**Audio language** — a list in the advanced options, *shown only when the
+link has more than one audio track* (a dubbed film, an "enhanced speech"
+mix). Open the advanced options with one link in the box and pick the track;
+*Default* leaves the choice to the source. It applies to video and to audio
+extraction, and a track that is not there fails the download instead of
+saving another language. The file name does not carry the language, so a
+second language of the same video needs its own **Title**, otherwise it is
+reported as already in the library. API parameter: `alang=<language tag>`,
+with the tags listed as `audioLangs` by `/api/resolve`.
+
 A video with subtitle files beside it plays with them in Grabbit's own
 player: the **CC** button at the top of the video feed steps through the
 languages and off, and the plain viewer has a subtitle list in its header.

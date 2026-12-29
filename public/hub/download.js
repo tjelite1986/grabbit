@@ -46,6 +46,7 @@
       audioOnly: false,
       thumb: false,
       subs: false,
+      alang: '',
       sponsor: '',
       cuts: '',
       split: false,
@@ -89,6 +90,9 @@
     return {
       audioOnly: dest === 'server',
       quality: !audioish,
+      // Audio language: one resolved link only; hub.js hides it when the
+      // source has no choice to offer.
+      audioLang: !batch,
       container: serverVideo,
       thumb: serverVideo,
       subs: serverVideo,
@@ -132,6 +136,7 @@
     if (vis.container && CONTAINERS.includes(s.container) && s.container !== 'mp4') p.container = s.container;
     if (vis.thumb && s.thumb) p.thumb = '1';
     if (vis.subs && s.subs) p.subs = '1';
+    if (vis.audioLang && /^[A-Za-z0-9][A-Za-z0-9_-]{0,34}$/.test(text(s.alang))) p.alang = text(s.alang);
     if (vis.sponsor && SPONSOR_MODES.includes(s.sponsor) && s.sponsor) p.sponsor = s.sponsor;
     if (vis.audioFormat) {
       if (AUDIO_FORMATS.includes(s.afmt)) p.afmt = s.afmt;
