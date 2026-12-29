@@ -760,6 +760,10 @@
       set('musicTitle', c.title);
       set('musicArtists', (c.artists || []).join(', '));
       set('musicAlbum', c.album);
+      // The number belongs to the picked album: a forced pick replaces it even
+      // when the new row has none.
+      if (force) setField('musicTrack', c.track ? String(c.track) : '');
+      else set('musicTrack', c.track ? String(c.track) : '');
       set('musicDate', c.date || '');
       set('musicGenres', (c.genres || []).join(', '));
     };
@@ -883,6 +887,7 @@
           select('musicRelease', 'Release type', [['album', 'Album'], ['single', 'Single'], ['ep', 'EP']],
             'A single has no album - it is filed under its own name'),
           text('musicAlbum', 'Album'),
+          text('musicTrack', 'Track number on the album', 'e.g. 7 (blank = unknown, filed as 00)'),
           text('musicDate', 'Release date', 'YYYY or YYYY-MM-DD'),
           text('musicGenres', 'Genres (commas, spaces or #hashtags)', '#neurofunk #dnb')),
         genreBtn, genreBox),
@@ -931,6 +936,7 @@
       if (bookBlock) bookBlock.hidden = !vis.book;
       descBox.hidden = !descText || !(vis.music || vis.book);
       show('musicAlbum', vis.music && sheet.musicRelease !== 'single');
+      show('musicTrack', vis.music && sheet.musicRelease !== 'single');
       show('bookPart', vis.book && !sheet.split);
       if (engaged && vis.folder) loadFolders();
     }
@@ -2094,11 +2100,14 @@
         [['album', 'Album'], ['single', 'Single'], ['ep', 'EP']]
           .map(([v, l]) => h('option', { value: v, selected: v === fields.release }, l)));
       const albumField = text('album', 'Album');
+      const trackField = text('track', 'Track number on the album', 'e.g. 7 (blank = unknown, filed as 00)');
       releaseSel.addEventListener('change', () => {
         fields.release = releaseSel.value;
         albumField.hidden = fields.release === 'single';
+        trackField.hidden = fields.release === 'single';
       });
       albumField.hidden = fields.release === 'single';
+      trackField.hidden = fields.release === 'single';
       const libSel = h('select', { class: 'field', 'aria-label': 'Music library' },
         [['main', 'My music'], ['kids', 'Kids library']]
           .map(([v, l]) => h('option', { value: v, selected: v === fields.lib }, l)));
@@ -2139,6 +2148,7 @@
             setEmpty('title', c.title);
             setEmpty('artists', (c.artists || []).join(', '));
             setEmpty('album', c.album);
+            setEmpty('track', c.track ? String(c.track) : '');
             setEmpty('date', c.date || '');
             setEmpty('genres', (c.genres || []).join(', '));
             if (Array.isArray(d.tagGenres) && d.tagGenres.length) setEmpty('genres', d.tagGenres.join(', '));
@@ -2215,6 +2225,7 @@
           text('artists', 'Artists / group (comma-separated)', 'Artist 1, Artist 2'),
           h('label', { class: 'adv-field' }, h('span', { class: 'adv-label' }, 'Release type'), releaseSel),
           albumField,
+          trackField,
           text('date', 'Release date', 'YYYY or YYYY-MM-DD'),
           text('genres', 'Genres (commas, spaces or #hashtags)', '#neurofunk #dnb'),
           h('label', { class: 'adv-field' }, h('span', { class: 'adv-label' }, 'Music library'), libSel)),

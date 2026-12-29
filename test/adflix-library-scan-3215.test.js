@@ -121,7 +121,7 @@ test('scanInWorker returns the same films as the in-thread walk', async () => {
   assert.deepEqual(a, lib.scanLibrary(root));
 });
 
-// 3.2.19: the `.actors` walk no longer runs on the calling thread when a
+// 3.2.20: the `.actors` walk no longer runs on the calling thread when a
 // worker scan or a snapshot already carries it.
 test('a background scan and a snapshot seed never walk .actors on the main thread', async () => {
   const { root, put } = makeRoot();

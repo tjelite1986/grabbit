@@ -1197,6 +1197,10 @@
             <label id="shMusicAlbumLabel">Album</label>
             <input id="shMusicAlbum" type="text" autocomplete="off" />
           </div>
+          <div class="field" id="shMusicTrackField">
+            <label>Track number on the album</label>
+            <input id="shMusicTrack" type="text" inputmode="numeric" autocomplete="off" placeholder="e.g. 7 (blank = unknown, filed as 00)" />
+          </div>
           <div class="row2">
             <div class="field">
               <label>Release date</label>
@@ -2499,6 +2503,7 @@
         $('shMusicTitle').value = track.title || '';
         $('shMusicArtists').value = (track.artists || []).join(', ');
         $('shMusicAlbum').value = release === 'single' ? '' : track.album || '';
+        $('shMusicTrack').value = release === 'single' ? '' : track.track || '';
         $('shMusicDate').value = track.year || '';
         $('shMusicGenres').value = (track.genres || []).join(', ');
         // Fields come from the file's own tags; the music-database lookup
@@ -2569,6 +2574,7 @@
           $('shMusicFields').classList.remove('hidden');
           const rel = segValue($('shMusicRelease'));
           $('shMusicAlbumField').classList.toggle('hidden', rel === 'single');
+          $('shMusicTrackField').classList.toggle('hidden', rel === 'single');
           $('shMusicAlbumLabel').textContent = rel === 'ep' ? 'EP name' : 'Album';
           $('shWarn').textContent = 'The file is retagged and re-filed in place — nothing is downloaded.';
           $('shWarn').classList.add('show');
@@ -2643,6 +2649,7 @@
         $('shDescBox').classList.toggle('hidden', !((musicFields || bookFields) && descHasText));
         const musicRel = segValue($('shMusicRelease'));
         $('shMusicAlbumField').classList.toggle('hidden', musicRel === 'single');
+        $('shMusicTrackField').classList.toggle('hidden', musicRel === 'single');
         $('shMusicAlbumLabel').textContent = musicRel === 'ep' ? 'EP name' : 'Album';
         if (musicFields && musicFilledSeq !== sheetSeq) {
           musicFilledSeq = sheetSeq;
@@ -2870,6 +2877,7 @@
         $('shMusicTitle').value = m.track || src.title || '';
         $('shMusicArtists').value = m.artist || '';
         $('shMusicAlbum').value = m.album || '';
+        $('shMusicTrack').value = '';
         $('shMusicDate').value = m.year ? String(m.year) : '';
         $('shMusicGenres').value = m.genre || '';
         segSet($('shMusicRelease'), 'album');
@@ -2999,6 +3007,10 @@
         setv('shMusicTitle', c.title);
         setv('shMusicArtists', c.artists.join(', '));
         setv('shMusicAlbum', c.album);
+        // The number belongs to the picked album: a forced pick replaces it even
+        // when the new row has none, so another album's number cannot linger.
+        if (force) $('shMusicTrack').value = c.track ? String(c.track) : '';
+        else setv('shMusicTrack', c.track ? String(c.track) : '');
         setv('shMusicDate', c.date || '');
         setv('shMusicGenres', (c.genres || []).join(', '));
       }
@@ -3065,6 +3077,7 @@
           const rel = segValue($('shMusicRelease'));
           if (rel !== 'album') p.set('release', rel);
           if (rel !== 'single' && $('shMusicAlbum').value.trim()) p.set('album', $('shMusicAlbum').value.trim());
+          if (rel !== 'single' && $('shMusicTrack').value.trim()) p.set('track', $('shMusicTrack').value.trim());
           const dt = $('shMusicDate').value.trim();
           if (dt) p.set('date', dt);
           const g = $('shMusicGenres').value.trim();
@@ -3117,6 +3130,7 @@
               artists: $('shMusicArtists').value.trim(),
               release: segValue($('shMusicRelease')),
               album: $('shMusicAlbum').value.trim(),
+              track: $('shMusicTrack').value.trim(),
               date: $('shMusicDate').value.trim(),
               genres: $('shMusicGenres').value.trim(),
               lib: segValue($('shNavLib')),

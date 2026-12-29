@@ -59,6 +59,7 @@
       musicArtists: '',
       musicRelease: 'album',
       musicAlbum: '',
+      musicTrack: '',
       musicDate: '',
       musicGenres: '',
       bookAuthor: '',
@@ -150,6 +151,7 @@
       const rel = RELEASES.includes(s.musicRelease) ? s.musicRelease : 'album';
       if (rel !== 'album') p.release = rel;
       if (rel !== 'single' && text(s.musicAlbum)) p.album = text(s.musicAlbum);
+      if (rel !== 'single' && text(s.musicTrack)) p.track = text(s.musicTrack);
       if (text(s.musicDate)) p.date = text(s.musicDate);
       if (text(s.musicGenres)) p.genres = text(s.musicGenres);
     }

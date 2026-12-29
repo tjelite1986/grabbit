@@ -53,7 +53,8 @@
 // v61: 3.2.16 one menu breakpoint (1100px) for hub, feed player and TikShortis.
 // v62: 3.2.17 Adshortis genre change in the native player (A1G).
 // v63: 3.2.19 Review items: classify every match of a filter at once.
-const CACHE = 'grabbit-v63';
+// v64: 3.2.20 music filed in Lidarr's layout, with a track number field.
+const CACHE = 'grabbit-v64';
 const SHELL = [
   '/',
   '/share',

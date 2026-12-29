@@ -102,7 +102,7 @@ test('track edit fields and payload mirror Classic saveTrackEdit', () => {
   assert.equal(f.lib, 'kids');
   const p = ENTRY.musicEditPayload({ id: 't1' }, { ...f, title: ' S2 ', genres: ' Pop ' });
   assert.deepEqual(p, {
-    id: 't1', title: 'S2', artists: 'A', release: 'single', album: '',
+    id: 't1', title: 'S2', artists: 'A', release: 'single', album: '', track: '',
     date: '2020', genres: 'Pop', lib: 'kids',
   });
 });
@@ -130,7 +130,7 @@ test('server: /share and deep links serve the Hub shell, Classic stays', () => {
 });
 
 test('service worker shell covers the Hub share route and entry model', () => {
-  assert.match(swJs, /const CACHE = 'grabbit-v63';/);
+  assert.match(swJs, /const CACHE = 'grabbit-v64';/);
   assert.match(swJs, /'\/share',/);
   assert.match(swJs, /'\/hub\/entry\.js',/);
   assert.match(swJs, /'\/classic\/',/);

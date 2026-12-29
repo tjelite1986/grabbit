@@ -1165,6 +1165,7 @@ const READ_TAGS_SCRIPT = [
   "        out['title'] = (vals('title') or [''])[0]",
   "        out['album'] = (vals('album') or [''])[0]",
   "        out['date'] = (vals('date') or [''])[0]",
+  "        out['track'] = (vals('tracknumber') or [''])[0]",
   "        out['genres'] = vals('genre')",
   "        info = getattr(f, 'info', None)",
   "        out['duration'] = round(info.length) if info is not None and getattr(info, 'length', None) else None",
@@ -1312,6 +1313,7 @@ async function scanMusicLibraries() {
         title: t.title || path.parse(name).name,
         album: t.album || null,
         year: (String(t.date || '').match(/\d{4}/) || [null])[0],
+        track: musicTrackNo(t.track),
         genres: t.genres || [],
         duration: t.duration || null,
         sourceUrl: sources.get(name) || null,
@@ -2445,16 +2447,27 @@ function libraryDir(root, ...parts) {
   return dir;
 }
 
-// Where a track belongs inside a music library:
-// [Artist]/[Album(Year)]/[Artist] - [Album(Year)] - [Title].ext
+// A track number as the library uses it: a whole number 1-999, else null.
+// Sites and tag readers hand it over as 7, "7" or "7/12".
+function musicTrackNo(v) {
+  const m = /^\s*(\d{1,4})\s*(?:\/\s*\d*\s*)?$/.exec(String(v == null ? '' : v));
+  const n = m ? Number(m[1]) : 0;
+  return n >= 1 && n <= 999 ? n : null;
+}
+
+// Where a track belongs inside a music library. Lidarr's standard layout:
+// [Artist]/[Album] ([Year])/[Artist] - [Album] - [NN] - [Title].ext
 // Artist + album repeat in the file name on purpose — the file stays traceable
-// even when it ends up outside its folder.
-function musicLibraryTarget(root, { artist, album, year, title, ext }) {
+// even when it ends up outside its folder. An unknown track number is written
+// as 00, so every file keeps the same four parts and the gap is visible.
+function musicLibraryTarget(root, { artist, album, year, track, title, ext }) {
   const artistDir = safeMusicPart(artist, 'Unknown Artist');
-  const albumDir = safeMusicPart(album, 'Unknown Album') + (year ? `(${year})` : '');
+  const albumName = safeMusicPart(album, 'Unknown Album');
+  const albumDir = albumName + (year ? ` (${year})` : '');
+  const no = String(musicTrackNo(track) || 0).padStart(2, '0');
   // Three parts of up to 100 bytes each would still overflow the 255-byte
   // limit on their own, so the assembled stem gets its own budget.
-  const stemName = `${artistDir} - ${albumDir} - ${safeMusicPart(title, 'Unknown')}`;
+  const stemName = `${artistDir} - ${albumName} - ${no} - ${safeMusicPart(title, 'Unknown')}`;
   return {
     dir: libraryDir(root, artistDir, albumDir),
     filename: `${clampBytes(stemName, 200) || 'track'}.${ext}`,
@@ -9587,6 +9600,12 @@ async function musicApiFetch(u) {
   return r.json();
 }
 
+// A Deezer track's number on its disc. Only the track answer carries it: the
+// search row and the album's track list have neither a position nor a disc.
+function deezerTrackNo(trackRow) {
+  return trackRow ? musicTrackNo(trackRow.track_position) : null;
+}
+
 // One iTunes song row in the shape the picker and the matcher expect.
 function itunesCandidate(r) {
   return {
@@ -9600,6 +9619,7 @@ function itunesCandidate(r) {
     // field, the tag and the library raw on the path that skips lookupGenres.
     genres: normalizeGenres(r.primaryGenreName ? [r.primaryGenreName] : []),
     cover: r.artworkUrl100 || null,
+    track: musicTrackNo(r.trackNumber),
   };
 }
 
@@ -10036,6 +10056,9 @@ async function musicMetaCandidates(q, deadline = 0) {
     const albums = await Promise.allSettled(
       rows.map((r) => (r.album && r.album.id ? jfetch(`https://api.deezer.com/album/${r.album.id}`) : Promise.reject(new Error('no album'))))
     );
+    const trackRows = await Promise.allSettled(
+      rows.map((r) => (r.id ? jfetch(`https://api.deezer.com/track/${r.id}`) : Promise.reject(new Error('no track'))))
+    );
     rows.forEach((r, i) => {
       const alb = albums[i].status === 'fulfilled' ? albums[i].value : null;
       addDeezerEntity(deezerEntities, { source: 'deezer', artists: [r.artist && r.artist.name].filter(Boolean) });
@@ -10049,6 +10072,7 @@ async function musicMetaCandidates(q, deadline = 0) {
         date: (alb && alb.release_date) || null,
         genres: normalizeGenres(alb && alb.genres && Array.isArray(alb.genres.data) ? alb.genres.data.map((g) => g.name).filter(Boolean) : []),
         cover: (r.album && r.album.cover_medium) || null,
+        track: deezerTrackNo(trackRows[i].status === 'fulfilled' ? trackRows[i].value : null),
       });
     });
   }
@@ -10478,6 +10502,7 @@ function startNavidromeJob(url, navLib, watch = null) {
     album: null,
     release: 'album',
     date: null,
+    track: null,
     genres: null,
   };
   const job = newJob({ dest: 'navidrome', channel: 'main', lib: params.navLib, device: false, watch });
@@ -10954,12 +10979,14 @@ app.post('/api/music/edit', express.json(), async (req, res) => {
   const yearNum = Number(String(date || '').slice(0, 4));
   const year = yearNum >= 1900 && yearNum <= new Date().getFullYear() + 1 ? String(yearNum) : null;
   const genres = body.genres != null ? splitGenres(String(body.genres)) : (row.genres || []);
+  // A single is always track 1; an absent field keeps the row's number.
+  const track = release === 'single' ? 1 : musicTrackNo(body.track != null ? body.track : row.track);
   // Moving between the main and the kids library is a plain move of the file.
   const toLib = body.lib === 'kids' ? 'kids' : body.lib === 'main' ? 'main' : (row.lib === 'kids' ? 'kids' : 'main');
   const toRoot = NAV_LIBS[toLib];
 
   const ext = safeExt(path.extname(oldPath).slice(1), 'm4a');
-  const target = musicLibraryTarget(toRoot, { artist: artists[0], album, year, title, ext });
+  const target = musicLibraryTarget(toRoot, { artist: artists[0], album, year, track, title, ext });
   const newPath = path.join(target.dir, target.filename);
   // Never let a crafted field write outside the library root.
   if (path.relative(toRoot, newPath).startsWith('..')) {
@@ -11004,6 +11031,8 @@ app.post('/api/music/edit', express.json(), async (req, res) => {
       artist: artists,
       albumartist: artists[0],
       album,
+      // Unknown clears the tag, so the tag and the 00 in the name agree.
+      tracknumber: track ? String(track) : '',
       date: year ? date : null,
       genre: genres,
       releasetype: release,
@@ -11060,6 +11089,7 @@ app.post('/api/music/edit', express.json(), async (req, res) => {
     title,
     album,
     year,
+    track,
     genres,
     release,
     missing: false,
@@ -12305,6 +12335,9 @@ async function produceAudio(job, meta, params, onProgress) {
         // an EP keeps its own album name like a regular album.
         const album = (params.release === 'single' ? songTitle : params.album || m.album || songTitle).trim();
         const date = params.date || (m.year ? String(m.year) : null);
+        // A single is its own one-track album, so it is always track 1. Else the
+        // number from the sheet wins, then the one the site reports.
+        const track = params.release === 'single' ? 1 : musicTrackNo(params.track) || musicTrackNo(m.trackNo);
         // Only a plausible year is written into the tag and the album folder —
         // sites hand out nonsense release years ("1674") often enough.
         const yearNum = Number(String(date || '').slice(0, 4));
@@ -12331,6 +12364,8 @@ async function produceAudio(job, meta, params, onProgress) {
             artist: artists,
             albumartist: artists[0],
             album,
+            // Unknown clears the tag, so the tag and the 00 in the name agree.
+            tracknumber: track ? String(track) : '',
             // Implausible dates are dropped entirely, not written half-wrong.
             date: year ? date : null,
             genre: genres,
@@ -12349,8 +12384,8 @@ async function produceAudio(job, meta, params, onProgress) {
           console.warn('audio tagging failed, saving untagged:', String(e.message || e));
         }
         // What ended up in the tags, for the music log written after the copy.
-        navTags = { artists, title: songTitle, album, year, genres };
-        const target = musicLibraryTarget(navRoot, { artist: artists[0], album, year, title: songTitle, ext: realExt });
+        navTags = { artists, title: songTitle, album, year, track, genres };
+        const target = musicLibraryTarget(navRoot, { artist: artists[0], album, year, track, title: songTitle, ext: realExt });
         libDir = target.dir;
         finalName = target.filename;
       }
@@ -12369,6 +12404,7 @@ async function produceAudio(job, meta, params, onProgress) {
           title: navTags.title,
           album: navTags.album || null,
           year: navTags.year || null,
+          track: navTags.track || null,
           genres: navTags.genres || [],
           release: params.release,
           duration: durationKnown(meta) ? Math.round(Number(meta.duration)) : null,
@@ -12698,6 +12734,8 @@ function startJobFromQuery(query, who, via) {
         ? req.query.release
         : req.query.single === '1' ? 'single' : 'album',
       date: req.query.date ? String(req.query.date).slice(0, 10) : null,
+      // Track number on the album, 1-999; anything else is "not known".
+      track: musicTrackNo(req.query.track),
       genres: req.query.genres ? String(req.query.genres).slice(0, 200) : null,
       // Smart Video Routing: the server picks the video destination from the
       // orientation, the source and the audience once the URL is resolved.

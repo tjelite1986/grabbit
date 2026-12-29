@@ -216,6 +216,8 @@ async function resolve(url) {
       music = {
         artist: info.artist || info.creator || null,
         track: info.track || null,
+        // Position on the album, when the site reports one.
+        trackNo: info.track_number || null,
         album: info.album || null,
         // release_date first: YouTube Music's release_year is sometimes junk
         // (a "1674" next to a 2019-08-26 release date). Anything outside a

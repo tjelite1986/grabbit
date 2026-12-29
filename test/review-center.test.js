@@ -248,7 +248,7 @@ test('wiring: shared creator cards, existing endpoints, counter href, sw precach
   assert.match(serverJs, /itemSites: ITEM_STORE && ITEM_STORE\.unknownSites/);
   assert.match(read('public/hub/index.html'), /<script src="\/hub\/review\.js"><\/script>/);
   const sw = read('public/sw.js');
-  assert.match(sw, /const CACHE = 'grabbit-v63';/);
+  assert.match(sw, /const CACHE = 'grabbit-v64';/);
   assert.match(sw, /'\/hub\/review\.js',/);
   // Review never asks for the adult view: no adultParam on review paths.
   assert.doesNotMatch(hubJs, /adultParam\([^)]*review/);
