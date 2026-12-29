@@ -52,11 +52,11 @@ test('touch targets at least 40px in library and tabs', () => {
   assert.match(css, /\.adflix-file-filters \.btn, \.adflix-library-bar \.btn,\s*\.adflix-tabs \.btn, \.adflix-file-actions \.btn \{\s*min-height: 40px; font-size: 14px;/);
 });
 
-test('version 3.2.20 and service-worker cache v64 are pinned together', () => {
-  assert.equal(require('../version.js').VERSION, '3.2.20');
-  assert.equal(JSON.parse(read('package.json')).version, '3.2.20');
+test('version 3.2.21 and service-worker cache v64 are pinned together', () => {
+  assert.equal(require('../version.js').VERSION, '3.2.21');
+  assert.equal(JSON.parse(read('package.json')).version, '3.2.21');
   const lock = JSON.parse(read('package-lock.json'));
-  assert.equal(lock.version, '3.2.20');
-  assert.equal(lock.packages[''].version, '3.2.20');
+  assert.equal(lock.version, '3.2.21');
+  assert.equal(lock.packages[''].version, '3.2.21');
   assert.match(read('public/sw.js'), /const CACHE = 'grabbit-v64';/);
 });

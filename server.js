@@ -2455,6 +2455,30 @@ function musicTrackNo(v) {
   return n >= 1 && n <= 999 ? n : null;
 }
 
+// An album name as two catalogues can be compared on it. iTunes files a
+// one-track release as "Name - Single" and a short one as "Name - EP"; the
+// sites say "Name" or "Name EP". Comparison only, never written anywhere.
+function albumKey(name) {
+  const key = musicNorm(String(name == null ? '' : name).replace(/\s+-\s+(?:single|ep)\s*$/i, ''));
+  return key.replace(/\s+ep$/, '') || key;
+}
+
+// The track number the catalogues vouch for, for a download that arrived with
+// none (playlist watcher, a sheet left blank). Two gates: the row must be the
+// same song by the same artist ('full' or 'close'), and it must sit on the
+// album the file is filed under — the same song is track 3 on the album and
+// track 1 on its single, and the wrong one is worse than a visible 00.
+function trackNoFromCandidates(candidates, album) {
+  const want = albumKey(album);
+  if (!want) return null;
+  for (const c of candidates || []) {
+    if (c.match !== 'full' && c.match !== 'close') continue;
+    const n = musicTrackNo(c.track);
+    if (n && albumKey(c.album) === want) return n;
+  }
+  return null;
+}
+
 // Where a track belongs inside a music library. Lidarr's standard layout:
 // [Artist]/[Album] ([Year])/[Artist] - [Album] - [NN] - [Title].ext
 // Artist + album repeat in the file name on purpose — the file stays traceable
@@ -10436,8 +10460,9 @@ function genresFromTags(tags) {
 // a video category and deliberately dropped). Only a full artist+title match
 // may set a genre; a title-only hit is a different song by someone else.
 // Nothing in the databases falls back on the video's own tags.
-async function lookupGenres(artist, title, tags) {
-  const candidates = await musicMetaLookup({ artist, title });
+// A caller that already ran the lookup for this track hands its rows in.
+async function lookupGenres(artist, title, tags, known) {
+  const candidates = known || (await musicMetaLookup({ artist, title }));
   for (const c of candidates) {
     if ((c.match !== 'full' && c.match !== 'close') || !c.genres || !c.genres.length) continue;
     return normalizeGenres(c.genres).slice(0, 3);
@@ -12337,7 +12362,7 @@ async function produceAudio(job, meta, params, onProgress) {
         const date = params.date || (m.year ? String(m.year) : null);
         // A single is its own one-track album, so it is always track 1. Else the
         // number from the sheet wins, then the one the site reports.
-        const track = params.release === 'single' ? 1 : musicTrackNo(params.track) || musicTrackNo(m.trackNo);
+        let track = params.release === 'single' ? 1 : musicTrackNo(params.track) || musicTrackNo(m.trackNo);
         // Only a plausible year is written into the tag and the album folder —
         // sites hand out nonsense release years ("1674") often enough.
         const yearNum = Number(String(date || '').slice(0, 4));
@@ -12353,8 +12378,17 @@ async function produceAudio(job, meta, params, onProgress) {
         // YouTube rips.
         // The video's own tags are the last resort, and the only source for a
         // self-released track no catalogue carries.
-        if (!genres.length) {
-          genres = await lookupGenres(artists[0], songTitle, meta.tags).catch(() => []);
+        // Nobody named an album, so the song became its own one-track album
+        // above — the same shape as a single, and the same number.
+        if (!track && !String(params.album || m.album || '').trim()) track = 1;
+        // The same lookup answers a missing track number (the playlist watcher
+        // has no sheet to carry one), so it runs once for both.
+        if (!genres.length || !track) {
+          const candidates = await musicMetaLookup({ artist: artists[0], title: songTitle }).catch(() => null);
+          if (!genres.length) {
+            genres = candidates ? await lookupGenres(artists[0], songTitle, meta.tags, candidates).catch(() => []) : [];
+          }
+          if (!track) track = trackNoFromCandidates(candidates, album);
         }
         // Anything typed by hand joins the picker's list right away.
         if (params.genres) rememberGenres(normalizeGenres(splitGenres(params.genres)));

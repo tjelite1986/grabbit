@@ -17,10 +17,12 @@ const lift = (name) => {
   return src.slice(start, end + 3);
 };
 const libraryDir = (root, ...parts) => path.join(root, ...parts);
-const { musicTrackNo, musicLibraryTarget, deezerTrackNo } = new Function(
-  'safeMusicPart', 'clampBytes', 'libraryDir',
-  `${lift('musicTrackNo')}\n${lift('musicLibraryTarget')}\n${lift('deezerTrackNo')}\nreturn { musicTrackNo, musicLibraryTarget, deezerTrackNo };`
-)(safeMusicPart, clampBytes, libraryDir);
+const { musicNorm } = require('../music-match');
+const { musicTrackNo, musicLibraryTarget, deezerTrackNo, albumKey, trackNoFromCandidates } = new Function(
+  'safeMusicPart', 'clampBytes', 'libraryDir', 'musicNorm',
+  `${lift('musicTrackNo')}\n${lift('musicLibraryTarget')}\n${lift('deezerTrackNo')}\n${lift('albumKey')}\n${lift('trackNoFromCandidates')}\n` +
+    'return { musicTrackNo, musicLibraryTarget, deezerTrackNo, albumKey, trackNoFromCandidates };'
+)(safeMusicPart, clampBytes, libraryDir, musicNorm);
 
 test('track number: whole numbers 1-999, also from "7/12"; everything else is unknown', () => {
   assert.equal(musicTrackNo(7), 7);
@@ -64,6 +66,38 @@ test('Deezer: the track answer carries the position; no answer is unknown', () =
 });
 
 test('a single is always track 1, on download and on edit', () => {
-  assert.match(src, /const track = params\.release === 'single' \? 1 : /);
+  assert.match(src, /let track = params\.release === 'single' \? 1 : /);
   assert.match(src, /const track = release === 'single' \? 1 : /);
+});
+
+test('album key: the catalogue suffixes fold away, the name itself stays', () => {
+  assert.equal(albumKey('Record - Single'), albumKey('Record'));
+  assert.equal(albumKey('Record - EP'), albumKey('Record EP'));
+  assert.equal(albumKey('RECORD'), albumKey('record'));
+  assert.notEqual(albumKey('Record'), albumKey('Record Two'));
+  // An album that is only called "EP" keeps its name.
+  assert.equal(albumKey('EP'), 'ep');
+});
+
+test('lookup track number: only a vouched-for row on the same album counts', () => {
+  const rows = [
+    { match: 'partial', album: 'Record', track: 9 },
+    { match: 'full', album: 'Greatest Hits', track: 4 },
+    { match: 'close', album: 'Record - EP', track: 3 },
+    { match: 'full', album: 'Record', track: 7 },
+  ];
+  assert.equal(trackNoFromCandidates(rows, 'Record'), 3);
+  assert.equal(trackNoFromCandidates(rows, 'Greatest Hits'), 4);
+  // Same song, another album: its number says nothing about this one.
+  assert.equal(trackNoFromCandidates(rows, 'Live Record'), null);
+  assert.equal(trackNoFromCandidates([{ match: 'partial', album: 'Record', track: 9 }], 'Record'), null);
+  assert.equal(trackNoFromCandidates([{ match: 'full', album: 'Record', track: null }], 'Record'), null);
+  assert.equal(trackNoFromCandidates(null, 'Record'), null);
+  assert.equal(trackNoFromCandidates(rows, ''), null);
+});
+
+test('no album named: the song is its own album, so it is track 1 before any lookup', () => {
+  const own = src.indexOf("if (!track && !String(params.album || m.album || '').trim()) track = 1;");
+  const lookup = src.indexOf('if (!track) track = trackNoFromCandidates(candidates, album);');
+  assert.ok(own > 0 && lookup > own);
 });
