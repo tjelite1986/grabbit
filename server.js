@@ -12233,7 +12233,7 @@ async function saveSubtitleSidecars(meta, dir, stem) {
       const src = path.join(tmpDir, f);
       const size = fs.statSync(src).size;
       // A subtitle track is tens of kilobytes; anything huge is not one.
-      if (!size || size > 8 * 1024 * 1024) continue;
+      if (!size || size > SUBTITLES.MAX_BYTES) continue;
       const isVtt = m[2] === 'vtt';
       const data = isVtt ? SUBTITLES.vttToSrt(fs.readFileSync(src, 'utf8')) : fs.readFileSync(src);
       if (!data.length) continue;

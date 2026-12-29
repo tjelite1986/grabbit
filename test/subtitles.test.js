@@ -112,3 +112,12 @@ test('wiring: subfile=1 reaches the server-library save, from every Add path', (
   assert.ok(hub.includes('Download subtitles (.srt file)'));
   assert.equal(hub.match(/\.set\('subfile', '1'\)/g).length, 3);
 });
+
+test('a hostile cue line converts in linear time', () => {
+  const vtt = `WEBVTT\n\n00:01.000 --> 00:02.000\n${'<'.repeat(1_500_000)}\n`;
+  const t0 = Date.now();
+  const out = S.vttToSrt(vtt);
+  assert.ok(Date.now() - t0 < 2000, 'took too long');
+  assert.ok(out.length < 2200);
+  assert.ok(S.MAX_BYTES <= 2 * 1024 * 1024);
+});

@@ -16,6 +16,10 @@
 const DEFAULT_LANGS = ['sv', 'en'];
 // A sign-language or commentary source can list dozens of translations.
 const MAX_TRACKS = 4;
+// No real cue line is longer than this; the rest of an overlong one is dropped.
+const MAX_LINE = 2000;
+// A subtitle track is tens of kilobytes; a larger file is not converted.
+const MAX_BYTES = 2 * 1024 * 1024;
 
 // A language tag as it may appear in argv and in a file name: letters, digits,
 // "-" and "_", starting with a letter or digit. Anything else is dropped - a
@@ -78,12 +82,16 @@ const ENTITIES = { amp: '&', lt: '<', gt: '>', nbsp: ' ', lrm: '', rlm: '', quot
 // Cue text: italics, bold and underline survive (SRT players render them);
 // class spans (<c.teletext>), voice tags, ruby and karaoke timestamps go.
 function cueText(lines) {
+  // The text comes from the site. A tag body excludes "<" so a line of
+  // unclosed "<" cannot make the scan quadratic, and a line is cut at
+  // MAX_LINE before any pattern runs.
   return lines
     .map((line) =>
       line
-        .replace(/<\/?(?![ibu]>|\/[ibu]>)[^>]*>/gi, '')
+        .slice(0, MAX_LINE)
+        .replace(/<\/?(?![ibu]>|\/[ibu]>)[^<>]*>/gi, '')
         .replace(/&(amp|lt|gt|nbsp|lrm|rlm|quot|apos);/g, (_, name) => ENTITIES[name])
-        .replace(/[ \t]+$/, ''),
+        .trimEnd(),
     )
     .filter((line) => line.trim())
     .join('\n');
@@ -128,6 +136,7 @@ function sidecarName(stem, lang, ext = 'srt') {
 module.exports = {
   DEFAULT_LANGS,
   MAX_TRACKS,
+  MAX_BYTES,
   listLangs,
   parsePreferred,
   pickLangs,
