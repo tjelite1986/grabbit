@@ -124,6 +124,50 @@ function vttToSrt(input) {
   return out.join('\n');
 }
 
+// "H:MM:SS,mmm" (SRT; hours and milliseconds may be short) -> WebVTT's
+// "HH:MM:SS.mmm"; null when it is not a timestamp.
+function vttTime(stamp) {
+  const m = /^(\d{1,3}):(\d{2}):(\d{2})[,.](\d{1,3})$/.exec(String(stamp).trim());
+  if (!m) return null;
+  return `${pad(Number(m[1]), 2)}:${m[2]}:${m[3]}.${m[4].padEnd(3, '0')}`;
+}
+
+// SRT -> WebVTT, for the browser's <track>, which reads nothing else.
+// Counter lines go, the timing line is rewritten, the text is kept as it is
+// (cut at MAX_LINE); a line holding "-->" inside a cue would end it in a VTT
+// parser, so it is dropped. Returns '' when there is no cue.
+function srtToVtt(input) {
+  const text = String(input || '').replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n');
+  const out = [];
+  for (const block of text.split(/\n{2,}/)) {
+    const lines = block.split('\n');
+    const at = lines.findIndex((l) => l.includes('-->'));
+    if (at < 0) continue;
+    const [from, rest] = lines[at].slice(0, 200).split('-->');
+    const start = vttTime(from);
+    const end = vttTime(String(rest || '').trim().split(/\s+/)[0]);
+    if (!start || !end) continue;
+    const body = lines
+      .slice(at + 1)
+      .map((l) => l.slice(0, MAX_LINE).trimEnd())
+      .filter((l) => l.trim() && !l.includes('-->'))
+      .join('\n');
+    if (body) out.push(`${start} --> ${end}\n${body}\n`);
+  }
+  return out.length ? `WEBVTT\n\n${out.join('\n')}` : '';
+}
+
+// A sidecar file's text as WebVTT. A .vtt goes through the SRT form first,
+// which strips its STYLE blocks, cue settings and class spans.
+const toVtt = (text, ext) => srtToVtt(ext === 'vtt' ? vttToSrt(text) : text);
+
+// The language tag of "<stem>.<lang>.srt|vtt" for this video stem, else null.
+function sidecarLang(stem, name) {
+  if (typeof name !== 'string' || !stem || !name.startsWith(`${stem}.`)) return null;
+  const m = /^([^.]+)\.(srt|vtt)$/i.exec(name.slice(stem.length + 1));
+  return m ? safeLang(m[1]) : null;
+}
+
 // The file name of a sidecar: "<stem>.<lang>.<ext>", or null when the tag is
 // unusable or the name would not fit a 255-byte file name.
 function sidecarName(stem, lang, ext = 'srt') {
@@ -142,6 +186,9 @@ module.exports = {
   pickLangs,
   langPattern,
   vttToSrt,
+  srtToVtt,
+  toVtt,
+  sidecarLang,
   srtTime,
   sidecarName,
 };

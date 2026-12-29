@@ -539,6 +539,11 @@ are not fetched. Asking again for a video that is already saved adds the
 missing subtitle file and leaves the video alone. The choice is remembered in
 the browser. API parameter: `subfile=1`.
 
+A video with subtitle files beside it plays with them in Grabbit's own
+player: the **CC** button at the top of the video feed steps through the
+languages and off, and the plain viewer has a subtitle list in its header.
+The choice is remembered in the browser.
+
 **SponsorBlock** — *shown for server-library video or any audio extraction.*
 *Off*, *Remove segments* (cut sponsor/intro/etc. out) or *Keep, mark as chapters*
 (leave them in but add chapter markers).

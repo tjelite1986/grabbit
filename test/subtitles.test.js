@@ -121,3 +121,38 @@ test('a hostile cue line converts in linear time', () => {
   assert.ok(out.length < 2200);
   assert.ok(S.MAX_BYTES <= 2 * 1024 * 1024);
 });
+
+test('SRT becomes WebVTT for the player track', () => {
+  const srt = '1\r\n00:00:01,560 --> 00:00:05,720\r\nHello <i>you</i>\r\nline 2\r\n\r\n2\n0:00:06,5 --> 0:00:07,000\nx --> y\nok\n\nnot a cue\n';
+  assert.equal(S.srtToVtt(srt), 'WEBVTT\n\n00:00:01.560 --> 00:00:05.720\nHello <i>you</i>\nline 2\n\n00:00:06.500 --> 00:00:07.000\nok\n');
+  assert.equal(S.srtToVtt('nothing here'), '');
+  // A stored .vtt loses its STYLE block and cue settings on the way.
+  assert.equal(S.toVtt(VTT, 'vtt').split('\n')[2], '00:00:01.560 --> 00:00:05.720');
+  assert.doesNotMatch(S.toVtt(VTT, 'vtt'), /STYLE|align:|<c\./);
+});
+
+test('sidecar language: only "<stem>.<lang>.srt|vtt" of this video', () => {
+  assert.equal(S.sidecarLang('a_-_b', 'a_-_b.sv.srt'), 'sv');
+  assert.equal(S.sidecarLang('a_-_b', 'a_-_b.en-US.VTT'), 'en-US');
+  assert.equal(S.sidecarLang('a_-_b', 'a_-_b.jpg'), null);
+  assert.equal(S.sidecarLang('a_-_b', 'a_-_b 2.sv.srt'), null);
+  assert.equal(S.sidecarLang('a', 'a.x.y.srt'), null);
+  assert.equal(S.sidecarLang('a', 'a.-x.srt'), null);
+});
+
+test('wiring: the viewer offers the sidecars through a gated WebVTT route', () => {
+  const server = read('server.js');
+  const at = server.indexOf("app.get('/api/hub/media/:id/subs'");
+  assert.ok(at > 0);
+  const route = server.slice(at, server.indexOf("app.get('/api/hub/media/:id/file'"));
+  assert.match(route, /passesAudience\(fileAudience, wantsAdultView\(req\)\)/);
+  assert.match(route, /text\/vtt/);
+  assert.match(route, /nosniff/);
+  assert.match(server, /subtitles: mediaSubtitles\(found\)\.map/);
+  const hub = read('public/hub/hub.js');
+  assert.match(hub, /kind: 'subtitles'/);
+  assert.match(hub, /grabbit\.hub\.subs'/);
+  // Both players: the plain viewer's list and the feed's CC button.
+  assert.match(hub, /subsSel = subtitlePicker\(video, d\.id, d\.subtitles\)/);
+  assert.match(hub, /subsAttach\(s\.video, id, s\.subs, 76\)/);
+});

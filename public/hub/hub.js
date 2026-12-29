@@ -6851,6 +6851,55 @@
   // gen=2: the cache generation of H98 (general files revalidate, 18+ files are never stored).
   const fileUrl = (id, v, download) => adultParam(`/api/hub/media/${encodeURIComponent(id)}/file?v=${v}&gen=2${download ? '&download=1' : ''}`);
 
+  // Subtitle files saved beside a video ("Download subtitles" on the Add
+  // form), offered in the viewer. The choice (a language, or off) is kept.
+  const SUBS_KEY = 'grabbit.hub.subs';
+  const subsUrl = (id, lang) => adultParam(`/api/hub/media/${encodeURIComponent(id)}/subs?lang=${encodeURIComponent(lang)}`);
+  const langLabel = (lang) => {
+    try {
+      const name = new Intl.DisplayNames(['en'], { type: 'language' }).of(lang);
+      return name && name !== lang ? name : lang;
+    } catch { return lang; }
+  };
+  // The language to show for these tracks: the kept choice when this video
+  // has it, nothing when the owner turned subtitles off, else the first.
+  const subsStart = (langs) => {
+    const saved = localStorage.getItem(SUBS_KEY);
+    return saved === 'off' ? '' : (langs.includes(saved) ? saved : langs[0] || '');
+  };
+  const subsShow = (video, lang) => {
+    for (const t of video.textTracks) t.mode = t.language === lang ? 'showing' : 'disabled';
+  };
+  // One <track> per language on a video that has none yet. `line` (percent
+  // from the top) lifts the cues where a player draws its own text over the
+  // bottom of the picture.
+  function subsAttach(video, id, langs, line) {
+    if (video.querySelector('track')) return;
+    const start = subsStart(langs);
+    for (const lang of langs) {
+      const el = h('track', { kind: 'subtitles', srclang: lang, label: langLabel(lang), src: subsUrl(id, lang), default: lang === start ? '' : null });
+      if (line) el.addEventListener('load', () => {
+        for (const c of el.track.cues || []) { c.snapToLines = false; c.line = line; }
+      });
+      video.append(el);
+    }
+    subsShow(video, start);
+  }
+  function subtitlePicker(video, id, langs) {
+    const start = subsStart(langs);
+    subsAttach(video, id, langs);
+    const show = (lang) => subsShow(video, lang);
+    const sel = h('select', { class: 'field v-subs', style: 'flex:none;width:auto;max-width:46vw;padding:6px 8px;font-size:13px', 'aria-label': 'Subtitles', title: 'Subtitles' },
+      h('option', { value: '', selected: !start }, 'Subtitles off'),
+      langs.map((lang) => h('option', { value: lang, selected: lang === start }, `Subtitles: ${langLabel(lang)}`)));
+    sel.addEventListener('change', () => {
+      localStorage.setItem(SUBS_KEY, sel.value || 'off');
+      show(sel.value);
+    });
+    video.addEventListener('loadedmetadata', () => show(sel.value), { once: true });
+    return sel;
+  }
+
   function viewerNeighbours() {
     const r = route();
     let list = mediaList(r.params);
@@ -6964,6 +7013,7 @@
     const nextBtn = btn('Next', 'next', () => viewerGo(nb.next), { class: 'icon-btn nav-btn next', disabled: !nb.next });
 
     const stage = h('div', { class: 'v-stage' });
+    let subsSel = null;
     viewer.zoom = null;
     if (!d) {
       stage.append(h('p', { class: 'muted' }, 'Loading ...'));
@@ -6993,6 +7043,7 @@
           const other = (d.variants || []).find((v) => v.variant !== cur.variant && v.kind === 'video');
           stage.append(h('p', { class: 'v-err' }, 'This browser cannot play this file.', other ? ' Try the other copy below.' : ' Download it to play it elsewhere.'));
         });
+        if (Array.isArray(d.subtitles) && d.subtitles.length) subsSel = subtitlePicker(video, d.id, d.subtitles);
         stage.append(video);
         if (cur.playable === 'no') stage.append(h('p', { class: 'v-err' }, `${cur.format.toUpperCase()} with ${cur.videoCodec || 'this codec'} may not play in a browser.`));
         // Autoplay only with sound off is allowed everywhere; leave it to the user.
@@ -7015,6 +7066,7 @@
           btn('Zoom out', 'zoomout', () => viewer.zoom.step(1 / 1.5)),
           btn('Reset zoom', 'fit', () => viewer.zoom.reset()),
           btn('Zoom in', 'zoomin', () => viewer.zoom.step(1.5))) : null,
+        subsSel,
         btn('Details', 'info', () => el.classList.toggle('info-open'), { class: 'icon-btn info-btn' })),
       h('div', { class: 'v-body' },
         h('div', { class: 'v-media' }, prevBtn, stage, nextBtn),
@@ -7227,8 +7279,22 @@
       h('button', { class: `icon-btn ${cls || ''}`, type: 'button', 'aria-label': label, title: label, onclick }, icon(iconName));
     const counter = h('small', { class: 'f-count' });
     const muteBtn = btn('Sound', 'muted', () => feedSetMuted(!feed.muted, true), 'f-mute');
+    // Subtitles: shown only for a clip that has subtitle files; each press
+    // steps to the next language, then off.
+    const subsBtn = h('button', {
+      class: 'icon-btn', type: 'button', hidden: true, style: 'font-weight:700;font-size:13px',
+      onclick: () => {
+        const s = feed.slides.get(feed.active);
+        const langs = (s && s.subs) || [];
+        if (!langs.length) return;
+        const next = ['', ...langs][(['', ...langs].indexOf(subsStart(langs)) + 1) % (langs.length + 1)];
+        localStorage.setItem(SUBS_KEY, next || 'off');
+        feedSubsSync();
+        toast(next ? `Subtitles: ${langLabel(next)}` : 'Subtitles off');
+      },
+    }, 'CC');
     const info = h('aside', { class: 'v-info f-info' });
-    feed.chrome = { counter, muteBtn, info };
+    feed.chrome = { counter, muteBtn, subsBtn, info };
     viewer.el.classList.remove('info-open');
     viewer.el.replaceChildren(
       scroller,
@@ -7236,6 +7302,7 @@
         btn('Close', 'close', viewerClose),
         counter,
         h('span', { class: 'f-spacer' }),
+        subsBtn,
         muteBtn,
         btn('Details', 'info', () => viewer.el.classList.toggle('info-open'))),
       h('div', { class: 'f-nav' },
@@ -7328,10 +7395,28 @@
     feedPlay(id);
     feed.chrome.counter.textContent = `${i + 1} of ${feed.order.length}`;
     feedInfo();
+    feedSubsSync();
     // Stepping replaces the history entry, so one back press closes the feed.
     const q = new URLSearchParams(route().params);
     q.set('open', id);
     location.replace(`#/${feed.src.page}?${q}`);
+  }
+
+  // The subtitle button and the active clip's tracks follow the kept choice.
+  function feedSubsSync() {
+    const s = feed.slides.get(feed.active);
+    const b = feed.chrome && feed.chrome.subsBtn;
+    if (!b) return;
+    const langs = (s && s.subs) || [];
+    b.hidden = !langs.length;
+    if (!langs.length) return;
+    const lang = subsStart(langs);
+    subsShow(s.video, lang);
+    const label = lang ? `Subtitles: ${langLabel(lang)}` : 'Subtitles off';
+    b.title = label;
+    b.setAttribute('aria-label', label);
+    b.setAttribute('aria-pressed', String(!!lang));
+    b.style.opacity = lang ? '1' : '.5';
   }
 
   function feedLoad(id) {
@@ -7352,9 +7437,11 @@
         if (cur.playable === 'no') feedNote(s, `${cur.format.toUpperCase()} with ${cur.videoCodec || 'this codec'} may not play in a browser.`);
         s.video.preload = id === feed.active ? 'auto' : 'metadata';
         s.video.src = feed.src.fileUrl(id, cur.variant);
+        s.subs = Array.isArray(d.subtitles) ? d.subtitles : [];
+        if (s.subs.length) subsAttach(s.video, id, s.subs, 76);
         if (id === feed.active) feedPlay(id);
       }
-      if (id === feed.active) feedInfo();
+      if (id === feed.active) { feedInfo(); feedSubsSync(); }
     };
     const known = feed.details.get(id);
     if (known) return apply(known);

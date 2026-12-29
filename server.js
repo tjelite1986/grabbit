@@ -7175,10 +7175,59 @@ app.get('/api/hub/media/:id', async (req, res) => {
       reasons: a.reasons,
       available: variants.length > 0,
       variants,
+      // Subtitle files beside the video ("<name>.<lang>.srt"), by language.
+      subtitles: mediaSubtitles(found).map((s) => s.lang),
       poster: Boolean(found && found.poster),
       error: e.error || null,
     },
   });
+});
+
+// The subtitle sidecars of a found video: "<stem>.<lang>.srt|vtt" in its own
+// folder, inside the media roots. One file per language, .srt first.
+function mediaSubtitles(found) {
+  const video = found && (found.original || found.web);
+  if (!video || mediaViewer.kindOfName(video) !== 'video') return [];
+  const dir = path.dirname(video);
+  const stem = mediaViewer.stemOf(path.basename(video));
+  let names;
+  try {
+    names = fs.readdirSync(dir);
+  } catch {
+    return [];
+  }
+  const out = [];
+  for (const n of names.sort()) {
+    const lang = SUBTITLES.sidecarLang(stem, n);
+    if (!lang || out.some((s) => s.lang === lang)) continue;
+    const file = mediaViewer.insideRoots(path.join(dir, n), MEDIA_ROOTS);
+    if (file) out.push({ lang, file, ext: mediaViewer.extOf(n) });
+    if (out.length >= 8) break;
+  }
+  return out;
+}
+
+// GET /api/hub/media/:id/subs?lang=<tag> -> that subtitle file as WebVTT, for
+// the player's <track>. Same audience gate as the file itself. The text is
+// rebuilt cue by cue (subtitles.js), never passed through as stored.
+app.get('/api/hub/media/:id/subs', (req, res) => {
+  const e = mediaEntry(req.params.id);
+  if (!e) return res.status(404).json({ ok: false, error: 'Not available' });
+  const fileAudience = entryClassification(e, readProfileStoreQuietly()).audience;
+  if (!passesAudience(fileAudience, wantsAdultView(req))) return res.status(404).json({ ok: false, error: 'Not available' });
+  const found = mediaViewer.findVariants(e.filename, mediaDirsOf(e), MEDIA_ROOTS);
+  const sub = mediaSubtitles(found).find((s) => s.lang === String(req.query.lang || ''));
+  let vtt = '';
+  try {
+    if (sub && fs.statSync(sub.file).size <= SUBTITLES.MAX_BYTES) vtt = SUBTITLES.toVtt(fs.readFileSync(sub.file, 'utf8'), sub.ext);
+  } catch {
+    /* unreadable: answered as not available */
+  }
+  if (!vtt) return res.status(404).json({ ok: false, error: 'Not available' });
+  res.setHeader('Content-Security-Policy', "sandbox; default-src 'none'");
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('Cache-Control', fileAudience === 'general' ? 'private, no-cache' : 'private, no-store');
+  res.type('text/vtt; charset=utf-8').send(vtt);
 });
 
 // GET /api/hub/media/:id/file?v=original|web|poster[&download=1] -> the file,
