@@ -101,3 +101,20 @@ test('no album named: the song is its own album, so it is track 1 before any loo
   const lookup = src.indexOf('if (!track) track = trackNoFromCandidates(candidates, album);');
   assert.ok(own > 0 && lookup > own);
 });
+
+test('a failed probe never files a music track under placeholder names', () => {
+  const musicNeedsIdentity = new Function(`${lift('musicNeedsIdentity')}\nreturn musicNeedsIdentity;`)();
+  const failed = { probeError: 'timed out', creator: 'unknown', title: 'Unknown' };
+  assert.equal(musicNeedsIdentity(failed, { dest: 'navidrome' }), true);
+  // The sheet named the track, so the site's silence does not matter.
+  assert.equal(musicNeedsIdentity(failed, { dest: 'navidrome', artists: 'Band' }), false);
+  assert.equal(musicNeedsIdentity(failed, { dest: 'navidrome', titleOverride: 'Song' }), false);
+  assert.equal(musicNeedsIdentity({ probeError: null }, { dest: 'navidrome' }), false);
+  // Other destinations keep their own handling of an unread link.
+  assert.equal(musicNeedsIdentity(failed, { dest: 'server' }), false);
+  // The job asks once more, then fails as retryable before anything is fetched.
+  const run = src.slice(src.indexOf('async function runJob('));
+  const guard = run.indexOf('if (musicNeedsIdentity(meta, params)) {');
+  assert.ok(guard > 0 && guard < run.indexOf('SOURCE_META.set(job'));
+  assert.match(run.slice(guard, guard + 900), /err\.retryable = true;\s+return failJob\(job, err\.message, err\);/);
+});

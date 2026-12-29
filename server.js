@@ -11963,6 +11963,13 @@ function smartRoute(job, meta, params) {
   return d;
 }
 
+// True when a music-library job would be filed under placeholder names: the
+// probe failed, and the sheet supplied neither an artist nor a title.
+function musicNeedsIdentity(meta, params) {
+  return Boolean(params.dest === 'navidrome' && meta && meta.probeError && !params.artists && !params.titleOverride);
+}
+const MUSIC_REPROBE_DELAY_MS = 5000;
+
 // Resolve, enforce the shorts length cap, then dispatch to the right producer.
 async function runJob(job, params) {
   setJob(job, { status: 'running', phase: 'resolving' });
@@ -11971,6 +11978,23 @@ async function runJob(job, params) {
     meta = await extractors.resolve(params.url);
   } catch (e) {
     return failJob(job, 'Resolve failed: ' + String(e.message || e), e);
+  }
+  // A track whose metadata could not be read has no artist and no title, and
+  // the music library would file it as "unknown - Unknown". A failed probe is
+  // often a passing refusal, so ask once more; if the site still says nothing
+  // and the sheet named neither, the job fails as retryable instead — the
+  // playlist watcher offers the track again on a later cycle.
+  if (musicNeedsIdentity(meta, params)) {
+    await new Promise((resolve) => setTimeout(resolve, MUSIC_REPROBE_DELAY_MS));
+    try {
+      const again = await extractors.resolve(params.url);
+      if (!again.probeError) meta = again;
+    } catch { /* keep the first answer; the check below decides */ }
+    if (musicNeedsIdentity(meta, params)) {
+      const err = new Error('Could not read the artist and title for this track, so it was not filed in the music library.');
+      err.retryable = true;
+      return failJob(job, err.message, err);
+    }
   }
   // What the source said, before any override below; finishJob stores it.
   try {
