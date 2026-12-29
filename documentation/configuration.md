@@ -174,6 +174,7 @@ retention and prevention. These variables are server-side switches:
 | Variable | Default | Purpose |
 |---|---|---|
 | `YTDLP_BIN` | `yt-dlp` | yt-dlp executable. |
+| `SUBTITLE_LANGS` | `sv,en` | Subtitle languages kept by "Download subtitles" (`subfile=1`), in order of preference. A source with none of them still gets its first track. |
 | `GALLERY_DL_BIN` | `gallery-dl` | gallery-dl executable. |
 | `FFMPEG_BIN` | `ffmpeg` | ffmpeg executable. |
 | `FFPROBE_BIN` | `ffprobe` | ffprobe executable. |

@@ -621,6 +621,9 @@
   // Destinations that save extracted audio only (music, books, stories, other).
   const AUDIO_DESTS = ['navidrome', 'audiobooks', 'stories', 'audio'];
   const DEST_KEY = 'grabbit.hub.dest';
+  // "Download subtitles" on the Add form, and the destinations it applies to.
+  const SUBFILE_KEY = 'grabbit.hub.subfile';
+  const SUBFILE_DESTS = ['server', 'smart'];
   // The owner's "Classify as" choice on the Add form, kept between visits so a
   // run of downloads does not need a trip to Review for each one.
   const CLASSIFY_KEY = 'grabbit.hub.classify';
@@ -1063,16 +1066,25 @@
         : general.map(opt));
     const webBox = h('input', { type: 'checkbox' });
     const webLabel = h('label', null, webBox, ' Web copy (H.264/AAC) next to the original');
+    // Subtitles as separate .srt files next to the video. Server library
+    // only (smart routing saves them when it picks the server library); the
+    // choice is kept between visits, like the destination.
+    const subBox = h('input', { type: 'checkbox', checked: localStorage.getItem(SUBFILE_KEY) === '1' });
+    subBox.addEventListener('change', () => localStorage.setItem(SUBFILE_KEY, subBox.checked ? '1' : '0'));
+    const subLabel = h('label', { title: 'Saved next to the video as <name>.<language>.srt when the source has subtitles. Server library only.' },
+      subBox, ' Download subtitles (.srt file)');
     const savedClassify = localStorage.getItem(CLASSIFY_KEY) || '';
     const classify = h('select', { class: 'field', 'aria-label': 'Classify as', title: 'Classified by hand as soon as the link is resolved. 18+ always wins: an item, creator or site that is 18+ is never made General.' },
       CLASSIFY_CHOICES.map((c) => h('option', { value: c.value, selected: c.value === savedClassify }, c.label)));
     classify.addEventListener('change', () => localStorage.setItem(CLASSIFY_KEY, classify.value));
     const adultBox = h('input', { type: 'checkbox' });
     const adultLabel = h('label', { class: 'adult-confirm' }, adultBox, ' This link is 18+ content for Adshortis');
+    const wantsSubFile = (d) => !!d && SUBFILE_DESTS.includes(d.value) && subBox.checked;
     let advSheet = null;
     const syncDest = () => {
       const d = dests.find((x) => x.value === select.value);
       webLabel.hidden = !(d && d.shorts);
+      subLabel.hidden = !(d && SUBFILE_DESTS.includes(d.value));
       adultLabel.hidden = !(d && d.adult);
       adultBox.checked = false;
       // Audio libraries and the 18+ app have no General/18+ choice to make.
@@ -1132,6 +1144,7 @@
           if (d.adult && !adultBox.checked) return toast('Confirm that this link is 18+ content first');
           const q = new URLSearchParams({ url, device: '0', ...d.q });
           if (d.shorts && webBox.checked) q.set('web', '1');
+          if (wantsSubFile(d)) q.set('subfile', '1');
           if (!classify.hidden && classify.value) q.set('classify', classify.value);
           // Advanced sheet parameters (none until the sheet is opened).
           // Smart routing plus a cut/split is refused here with the sheet
@@ -1160,7 +1173,7 @@
     }, h('span', { class: 'field-wrap', style: 'display:contents' }, input), select, classify, button);
     // The batch list reads the destination, classification, web copy and 18+
     // confirmation from this form when its download buttons are pressed.
-    grabCtl = { dests, select, classify, webBox, adultBox, sheet: advSheet, input, form };
+    grabCtl = { dests, select, classify, webBox, adultBox, wantsSubFile, sheet: advSheet, input, form };
     const sites = ((state.summary && state.summary.sites) || []).slice(0, 8);
     return h('section', { class: 'card grab' },
       big ? h('h2', null, icon('link'), 'Add a link') : null,
@@ -1169,6 +1182,7 @@
       h('div', { class: 'grab-foot' },
         adultLabel,
         webLabel,
+        subLabel,
         sites.length ? h('span', { class: 'sites' }, 'Most used:', sites.map((s) => h('span', { class: 'chip' }, s.site))) : null));
   }
 
@@ -1447,6 +1461,7 @@
         for (const [k, v] of Object.entries(adv.params)) q.set(k, v);
         if (mode === 'music') q.set('afmt', fmt.value);
         if (d.shorts && ctl.webBox.checked) q.set('web', '1');
+        if (ctl.wantsSubFile(d)) q.set('subfile', '1');
         if (!audio && !ctl.classify.hidden && ctl.classify.value) q.set('classify', ctl.classify.value);
         try {
           rememberDeliverKey(await api('/api/jobs/start?' + q.toString()));
@@ -1869,6 +1884,7 @@
                     if (adv.error) return toast(adv.error);
                     const query = new URLSearchParams({ url: r.url, device: '0', ...dest.q });
                     if (dest.shorts && ctl.webBox.checked) query.set('web', '1');
+                    if (ctl.wantsSubFile(dest)) query.set('subfile', '1');
                     if (!ctl.classify.hidden && ctl.classify.value) query.set('classify', ctl.classify.value);
                     for (const [k, v] of Object.entries(adv.params)) query.set(k, v);
                     if (adv.params.sections || adv.params.split) query.delete('route');

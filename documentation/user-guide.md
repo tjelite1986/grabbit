@@ -530,6 +530,15 @@ where each item names its own book from its own metadata)*
 - **Embed thumbnail** — write the cover art inside the file.
 - **Embed subtitles** — include subtitles when the source has them.
 
+**Download subtitles (.srt file)** — a tick box under the Add form, *shown for
+the server library and smart routing.* Saves the source's subtitles next to
+the video as `<name>.<language>.srt`, the layout media servers pick up on
+their own. Swedish and English tracks are kept when the source has them
+(`SUBTITLE_LANGS` changes that), otherwise its first track. Automatic captions
+are not fetched. Asking again for a video that is already saved adds the
+missing subtitle file and leaves the video alone. The choice is remembered in
+the browser. API parameter: `subfile=1`.
+
 **SponsorBlock** — *shown for server-library video or any audio extraction.*
 *Off*, *Remove segments* (cut sponsor/intro/etc. out) or *Keep, mark as chapters*
 (leave them in but add chapter markers).

@@ -18,7 +18,8 @@ const extractors = require('./extractors');
 const { cleanDescription, parseTrackTitle } = require('./extractors/util');
 const { COOKIES_DIR, cookieArgs, cookieFileFor, sanitizeCookieName, listCookieFiles, saveCookieFile, deleteCookieFile } = require('./cookies');
 const { safeFetch } = require('./url-guard');
-const { readBodyCapped } = require('./bounded');
+const { readBodyCapped, runBounded } = require('./bounded');
+const SUBTITLES = require('./subtitles');
 const { createLookupGate, disconnectSignal, sendLookupError } = require('./lookup-limit');
 const { releaseSha } = require('./release');
 const { VERSION, SERIES_LABEL, VERSION_LABEL } = require('./version');
@@ -103,6 +104,9 @@ const { writeJsonAtomic } = stateFile;
 
 const PORT = process.env.PORT || 3000;
 const YTDLP = process.env.YTDLP_BIN || 'yt-dlp';
+// Subtitle languages kept for a sidecar file when the source offers several
+// (comma-separated two- or three-letter codes, in order of preference).
+const SUBTITLE_LANGS = SUBTITLES.parsePreferred(process.env.SUBTITLE_LANGS);
 const FFMPEG = process.env.FFMPEG_BIN || 'ffmpeg';
 const FFPROBE = process.env.FFPROBE_BIN || 'ffprobe';
 // The interpreter that runs the mutagen snippets: every audio tag Grabbit reads
@@ -2801,6 +2805,9 @@ app.get('/api/resolve', async (req, res) => {
       // Site-provided music metadata (artist/track/album/year), when available;
       // pre-fills the Navidrome tag fields in the UI.
       music: job.music || null,
+      // Subtitle languages the source offers (yt-dlp sites; [] when none or
+      // unknown), so the UI can say whether subfile=1 will find anything.
+      subtitles: Array.isArray(job.subtitles) ? job.subtitles : [],
       // The site's metadata could not be read (a broken extractor, or content
       // that needs a login). The download may still work, so this is a warning
       // on the card rather than an error — without it the result just reads
@@ -12187,6 +12194,69 @@ async function produceEliteVideo(job, meta, params, onProgress) {
   }
 }
 
+// Save the source's subtitles next to a server-library video as
+// "<stem>.<lang>.srt" and return how many files were written. Only yt-dlp
+// sources have them. The video is already safe when this runs, so nothing in
+// here fails the job: a source without subtitles, a refused request or a
+// track that converts to nothing all end as "0 files" and a log line.
+// WebVTT is converted in-process (subtitles.js says why ffmpeg is not used);
+// a track in any other format is kept in that format. An existing sidecar is
+// never overwritten.
+async function saveSubtitleSidecars(meta, dir, stem) {
+  if (meta.kind !== 'ytdlp') return 0;
+  // meta.subtitles is the probe's list; a failed probe leaves it unset, and
+  // yt-dlp's own default choice (English, else the first track) applies.
+  const known = Array.isArray(meta.subtitles);
+  const langs = known ? SUBTITLES.pickLangs(meta.subtitles, SUBTITLE_LANGS) : [];
+  if (known && !langs.length) return 0;
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'grabbit-subs-'));
+  const ck = cookieArgs(meta.url);
+  let saved = 0;
+  try {
+    const langArgs = langs.length ? ['--sub-langs', langs.map(SUBTITLES.langPattern).join(',')] : [];
+    const args = [
+      '--no-warnings', '--no-playlist',
+      ...ck.args,
+      '--skip-download', '--write-subs',
+      ...langArgs,
+      '--sub-format', 'vtt/srt/best',
+      '-o', path.join(tmpDir, 'sub.%(ext)s'),
+      '--', meta.url,
+    ];
+    const r = await runBounded(YTDLP, args, { timeoutMs: 180_000, maxStdoutBytes: 1024 * 1024 });
+    if (r.code !== 0) {
+      console.warn(`subtitles: yt-dlp ${r.timedOut ? 'timed out' : `exited ${r.code}`} for ${meta.url}: ${String(r.err).trim().split('\n').pop()}`);
+    }
+    for (const f of fs.readdirSync(tmpDir).sort()) {
+      const m = /^sub\.([^.]+)\.([a-z0-9]{1,5})$/.exec(f);
+      if (!m || saved >= SUBTITLES.MAX_TRACKS) continue;
+      const src = path.join(tmpDir, f);
+      const size = fs.statSync(src).size;
+      // A subtitle track is tens of kilobytes; anything huge is not one.
+      if (!size || size > 8 * 1024 * 1024) continue;
+      const isVtt = m[2] === 'vtt';
+      const data = isVtt ? SUBTITLES.vttToSrt(fs.readFileSync(src, 'utf8')) : fs.readFileSync(src);
+      if (!data.length) continue;
+      const name = SUBTITLES.sidecarName(stem, m[1], isVtt ? 'srt' : m[2]);
+      if (!name || fs.existsSync(path.join(dir, name))) continue;
+      const part = path.join(dir, `.${name.slice(0, 200)}.${process.pid}.part`);
+      try {
+        fs.writeFileSync(part, data, { flag: 'wx' });
+        fs.renameSync(part, path.join(dir, name));
+        saved++;
+      } finally {
+        fs.rmSync(part, { force: true });
+      }
+    }
+  } catch (e) {
+    console.warn(`subtitles: could not save sidecars for ${meta.url}: ${e.message}`);
+  } finally {
+    ck.cleanup();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+  return saved;
+}
+
 async function produceServerVideo(job, meta, params, onProgress) {
   const stem = `${safeCreator(meta.creator)}_-_${safeTitle(meta.title)}`;
   const dir = serverSaveDir(params.folder, meta.creator);
@@ -12202,15 +12272,24 @@ async function produceServerVideo(job, meta, params, onProgress) {
   const libPath = path.join(dir, outName);
   const already = fs.existsSync(libPath);
   const mime = videoMime(ext);
+  // A video saved earlier without its subtitles can still get them: asking
+  // again with subfile=1 adds the missing sidecar files and leaves the video.
+  const subsNote = async () => {
+    if (!params.subsFile) return '';
+    const n = await saveSubtitleSidecars(meta, dir, stem);
+    return n ? ` Saved ${n} subtitle file${n === 1 ? '' : 's'}.` : ' No subtitles found.';
+  };
   if (already && !params.device) {
+    const note = await subsNote();
     recordJobHistory(meta, params, `server/${shelf}`, outName, false, 'skipped (already present)');
-    return finishJob(job, { saved: false, dest: 'server', dir: shelf, filename: outName, message: 'Already in the library.' });
+    return finishJob(job, { saved: false, dest: 'server', dir: shelf, filename: outName, message: 'Already in the library.' + note });
   }
   if (already && params.device) {
+    const note = await subsNote();
     recordJobHistory(meta, params, `server/${shelf}`, outName, false);
     return finishJob(job, {
       saved: false, dest: 'server', dir: shelf, filename: outName, mime,
-      deliverable: true, finalPath: libPath, deliverTemp: false, message: 'Already in the library.',
+      deliverable: true, finalPath: libPath, deliverTemp: false, message: 'Already in the library.' + note,
     });
   }
   fs.mkdirSync(dir, { recursive: true });
@@ -12240,12 +12319,13 @@ async function produceServerVideo(job, meta, params, onProgress) {
     // site that handed over no thumbnail of its own.
     const posterUrl = await attachPoster(meta, libPath, { embed: !(advanced && params.embedThumb), channel: `server/${shelf}` });
     if (posterUrl && !meta.thumbnail) meta.thumbnail = posterUrl;
+    const note = await subsNote();
     recordJobHistory(meta, params, `server/${shelf}`, outName, false);
     finishJob(job, {
       saved: true, dest: 'server', dir: shelf, filename: outName, mime,
       deliverable: !!params.device, finalPath: params.device ? libPath : null, deliverTemp: false,
       savedPaths: [libPath],
-      message: 'Saved to library/' + shelf + '.',
+      message: 'Saved to library/' + shelf + '.' + note,
     });
   } finally {
     fs.rm(tmpPath, { force: true }, () => {});
@@ -12772,6 +12852,8 @@ function startJobFromQuery(query, who, via) {
       container: parseContainer(req.query.container),
       embedThumb: req.query.thumb === '1',
       embedSubs: req.query.subs === '1',
+      // Subtitles as separate .srt files next to a server-library video.
+      subsFile: req.query.subfile === '1',
       sponsorblock: parseSponsor(req.query.sponsor),
       sections: parseSections(req.query.sections),
       splitChapters: req.query.split === '1',
