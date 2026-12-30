@@ -10312,12 +10312,15 @@ async function musicMetaLookup({ artist, title, channel }) {
   return out.slice(0, 10);
 }
 
-app.get('/api/music-meta', async (req, res) => {
-  const str = (v) => String(v || '').trim().slice(0, 200);
-  const channel = str(req.query.channel);
-  let artist = str(req.query.artist);
-  let title = str(req.query.title);
-  const q = str(req.query.q);
+// One metadata lookup for a query object (q | artist, title, channel, tags):
+// shared by the owner's sheet (/api/music-meta) and the app API
+// (/api/v1/music-meta). Returns null when there is nothing to search for.
+async function musicMetaAnswer(query) {
+  const str = (v) => (typeof v === 'string' ? v : '').trim().slice(0, 200);
+  const channel = str(query.channel);
+  let artist = str(query.artist);
+  let title = str(query.title);
+  const q = str(query.q);
   // Older callers (and the "search again" button) send one blob: read the
   // credit line out of it rather than handing the noise to the databases.
   if (!title && q) {
@@ -10325,18 +10328,23 @@ app.get('/api/music-meta', async (req, res) => {
     artist = artist || (parsed && parsed.artist) || '';
     title = (parsed && parsed.track) || q;
   }
-  if (!artist && !title && !channel) return res.status(400).json({ ok: false, error: 'Missing q' });
+  if (!artist && !title && !channel) return null;
 
   const candidates = await musicMetaLookup({ artist, title, channel });
-  res.json({
-    ok: true,
+  return {
     candidates,
     // Safe to apply without asking; null when nothing vouched for the artist.
     // A 'close' row qualifies: same artist, same title bar a typo.
     best: candidates.find((c) => c.match === 'full' || c.match === 'close') || null,
     // What the video itself says, for when no database knows the track.
-    tagGenres: genresFromTags(splitList(str(req.query.tags))),
-  });
+    tagGenres: genresFromTags(splitList(str(query.tags))),
+  };
+}
+
+app.get('/api/music-meta', async (req, res) => {
+  const out = await musicMetaAnswer(req.query);
+  if (!out) return res.status(400).json({ ok: false, error: 'Missing q' });
+  res.json({ ok: true, ...out });
 });
 
 // The music library keeps every genre in English with one spelling: iTunes
@@ -13022,6 +13030,51 @@ app.get('/api/v1/targets', (req, res) => {
   v1Send(res, 200, { targets: gda.targetsFor(v1Principal(req)) });
 });
 
+// The optional `music` object of POST /api/v1/jobs -> the tag parameters the
+// job reads (title, artists, album, track, date, genres, release), or
+// { error }. Every field is optional; a field of the wrong type is refused
+// rather than dropped, so an app learns that its tags were not applied.
+function v1MusicTags(music) {
+  if (music === undefined || music === null) return {};
+  if (typeof music !== 'object' || Array.isArray(music)) return { error: 'music must be an object' };
+  const query = {};
+  for (const key of ['title', 'artists', 'album', 'date', 'genres']) {
+    const v = music[key];
+    if (v === undefined || v === null) continue;
+    if (typeof v !== 'string') return { error: `music.${key} must be a string` };
+    if (v.trim()) query[key] = v.trim();
+  }
+  if (music.track !== undefined && music.track !== null) {
+    if (!Number.isInteger(music.track) || music.track < 1 || music.track > 999) return { error: 'music.track must be an integer from 1 to 999' };
+    query.track = String(music.track);
+  }
+  if (music.release !== undefined && music.release !== null) {
+    if (!['album', 'single', 'ep'].includes(music.release)) return { error: 'music.release must be album, single or ep' };
+    query.release = music.release;
+  }
+  return Object.keys(query).length ? { query } : {};
+}
+
+// GET /api/v1/music-meta?q= | artist=&title=&channel=&tags= -> the metadata
+// lookup the owner's download sheet uses, for an app that may save into the
+// music library. Candidates only: nothing is stored and no job is made.
+app.get('/api/v1/music-meta', async (req, res) => {
+  const who = v1Principal(req);
+  try {
+    gda.authorize(who, 'library.music', 'job');
+  } catch (e) {
+    return v1Fail(res, e);
+  }
+  let out;
+  try {
+    out = await musicMetaAnswer(req.query);
+  } catch {
+    return v1Fail(res, new gda.GdaError('internal_error', 'The metadata lookup failed'));
+  }
+  if (!out) return v1Fail(res, new gda.GdaError('invalid_request', 'q, or artist and title, is required'));
+  v1Send(res, 200, { candidates: out.candidates, best: out.best, tag_genres: out.tagGenres });
+});
+
 app.post('/api/v1/jobs', (req, res) => {
   const who = v1Principal(req);
   const body = req.body && typeof req.body === 'object' ? req.body : {};
@@ -13031,11 +13084,18 @@ app.post('/api/v1/jobs', (req, res) => {
   // format at or below it, and the best there is when nothing is that small.
   const hasQuality = body.quality !== undefined && body.quality !== null;
   const quality = hasQuality && Number.isInteger(body.quality) ? parseQuality(String(body.quality)) : null;
+  // Optional tags for a save into the music library, chosen by the app's
+  // user (for example from GET /api/v1/music-meta).
+  const music = v1MusicTags(body.music);
   try {
     if (!gda.TARGETS[target]) throw new gda.GdaError('unknown_target');
     gda.authorize(who, target, 'job');
     if (!validUrl(url)) throw new gda.GdaError('invalid_request', 'Invalid URL');
     if (hasQuality && !quality) throw new gda.GdaError('invalid_request', 'quality must be an integer height from 144 to 4320');
+    if (music.error) throw new gda.GdaError('invalid_request', music.error);
+    if (music.query && gda.TARGETS[target].legacy.dest !== 'navidrome') {
+      throw new gda.GdaError('invalid_request', 'music tags are only accepted for the music library target');
+    }
   } catch (e) {
     console.log(`gda: client=${who.id} target=${target || '-'} via=v1 result=deny code=${e.code || 'invalid'}`);
     return v1Fail(res, e);
@@ -13051,6 +13111,7 @@ app.post('/api/v1/jobs', (req, res) => {
   const l = gda.TARGETS[target].legacy;
   const query = { url, dest: l.dest, channel: l.channel, folder: l.folder, device: '0' };
   if (quality) query.quality = String(quality);
+  if (music.query) Object.assign(query, music.query);
   const out = startJobFromQuery(query, who, 'v1');
   if (out.gdaError) return v1Fail(res, out.gdaError);
   if (!out.body.ok) return v1Fail(res, new gda.GdaError('invalid_request', out.body.error));

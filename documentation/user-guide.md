@@ -1162,7 +1162,8 @@ Apart from the sign-in endpoint in the table, v1 endpoints take `Authorization: 
 | `POST /api/v1/auth/token` | Grabbit Connect sign-in: `{ "password", "audience" }` with the shared password and `general` or `adult`, returns `201` and a token for the `grabbit-connect-<audience>` client (general: `legacy.tikshortis`, `server.downloads`; adult: `adshortis.inbox`), shown once and stored only as its SHA-256. Wrong password `401`, invalid body or audience `400`, cross-site request `403`, too many guesses `429` (the same failure window as `POST /login`). No token is issued while auth is disabled, because there is no shared password to prove |
 | `GET /api/v1/whoami` | client id, audience, allowed targets |
 | `GET /api/v1/targets` | targets this client may use |
-| `POST /api/v1/jobs` | `{ "url", "target" }`, optional `"quality"` (integer max height 144–4320, e.g. `720`: the best format at or below it, else the best there is; yt-dlp sites only), optional `Idempotency-Key` header, returns `202` and `job_id` |
+| `POST /api/v1/jobs` | `{ "url", "target" }`, optional `"quality"` (integer max height 144–4320, e.g. `720`: the best format at or below it, else the best there is; yt-dlp sites only), optional `"music"` for the music library target (`{ "title", "artists", "album", "date", "genres" }` as strings, `"track"` as an integer 1–999, `"release"` as `album`, `single` or `ep`; all optional, any other target answers `400`), optional `Idempotency-Key` header, returns `202` and `job_id` |
+| `GET /api/v1/music-meta` | the download sheet's metadata lookup for a client that may use `library.music`: `?q=` (free text, `Artist - Title`) or `?artist=&title=`, optional `channel` and `tags` (`;`-separated); returns `candidates`, `best` (safe to apply unasked, or `null`) and `tag_genres`. Nothing is stored |
 | `GET /api/v1/jobs/:id` | `queued`, `fetching`, `stored`, `delivered`, `failed` or `cancelled` (only the client's own jobs) |
 
 

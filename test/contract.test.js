@@ -293,6 +293,30 @@ test('v1: whoami, targets, jobs, status and scope', async () => {
   const nullQuality = await post({ url: 'http://127.0.0.1:9/q2', target: 'server.downloads', quality: null });
   assert.equal(nullQuality.status, 202);
 
+  // music: optional tags for the music library target only; a wrong type is
+  // refused before a job exists, and so are tags for any other target.
+  for (const music of ['x', [], { title: 5 }, { track: 0 }, { track: '3' }, { release: 'mixtape' }, { artists: ['a'] }]) {
+    const r = await post({ url: 'http://127.0.0.1:9/m', target: 'library.music', music });
+    assert.equal(r.status, 400, `music ${JSON.stringify(music)}`);
+    assert.equal((await r.json()).error.code, 'invalid_request');
+  }
+  const elsewhere = await post({ url: 'http://127.0.0.1:9/m', target: 'server.downloads', music: { title: 'Song' } });
+  assert.equal(elsewhere.status, 400);
+  const tagged = await post({
+    url: 'http://127.0.0.1:9/m', target: 'library.music',
+    music: { title: 'Song', artists: 'Artist One, Artist Two', album: 'Album', track: 3, date: '2024', genres: 'Pop', release: 'album' },
+  });
+  assert.equal(tagged.status, 202);
+  const emptyTags = await post({ url: 'http://127.0.0.1:9/m2', target: 'server.downloads', music: {} });
+  assert.equal(emptyTags.status, 202);
+
+  // The metadata lookup needs something to search for (no network is reached).
+  const noQuery = await fetch(`${base}/api/v1/music-meta`, { headers: auth });
+  assert.equal(noQuery.status, 400);
+  assert.equal((await noQuery.json()).error.code, 'invalid_request');
+  const metaNoAuth = await fetch(`${base}/api/v1/music-meta?q=x`);
+  assert.notEqual(metaNoAuth.status, 200);
+
   // A private address: the URL guard fails the job without any network call.
   const ok = await post({ url: 'http://127.0.0.1:9/x', target: 'server.downloads' }, { 'Idempotency-Key': 'k1' });
   assert.equal(ok.status, 202);
