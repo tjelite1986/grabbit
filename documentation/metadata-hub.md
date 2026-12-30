@@ -2,8 +2,8 @@
 
 The Metadata Hub is a separate, shared metadata service: one store of persons,
 studios and productions, keyed by external ids, that several co-hosted apps read
-from. Grabbit can read it for the Adflix library. It is optional, read-only and
-off by default.
+from. Grabbit can read it for the Adflix library and for the identity shown on
+creator profiles. It is optional, read-only and off by default.
 
 ## What it does
 
@@ -14,6 +14,12 @@ off by default.
 - **Profiles and filmography.** A performer or studio page is filled from the
   hub where the local detail has nothing: bio, info fields, aliases, sites and
   filmography rows. A film TPDB cannot describe borrows runtime and genres.
+- **Person identity.** The hub's identity for a person (shown as *Mecloud
+  ID*) appears read-only on the Adflix performer page, together with the other
+  profiles and accounts the hub knows for that person. The hub's Profiles list
+  shows it too, for profiles classified general or 18+; an unclassified
+  profile is never looked up. General-audience lookups use a token of their
+  own (`METADATA_HUB_TOKEN_GENERAL`) and are not made when it is unset.
 - **Matching.** `POST /api/hub/adflix/metadata-hub/sync` links every confirmed
   record in one batched call and compares the remaining films with the hub's
   titles. A title match is a suggestion in the report only: it links nothing
@@ -45,6 +51,8 @@ off by default.
 | --- | --- |
 | Configure | `METADATA_HUB_URL=http://host:port` in the server environment |
 | Read token | `METADATA_HUB_TOKEN=<token>` when the hub requires authenticated reads |
+| General reads | `METADATA_HUB_TOKEN_GENERAL=<token>` for general-audience identity lookups; unset, none are made |
+| Time limit | `METADATA_HUB_TIMEOUT_MS` (default 5000, at most 30000) |
 | Turn on | `POST /api/hub/adflix/metadata-hub` with `{"enabled": true}`, or `METADATA_HUB_ENABLED=1` |
 | Match the library | `POST /api/hub/adflix/metadata-hub/sync` |
 | Look | `GET /api/hub/adflix/metadata-hub` (add `?ping=1` to ask the hub's health) |
@@ -69,6 +77,7 @@ record keeps being served meanwhile. The status route reports the last error.
 
 `GET /api/health`, `/api/persons/by-external/:source/:id`,
 `/api/works/by-external/:source/:id`, `/api/studios/by-external/:source/:id`
-(each with `?audience=`), `/api/resolve` and `/api/works/index`. Against an
+(each with `?audience=`), `/api/resolve`, `/api/works/index`,
+`/api/v1/identities/resolve` and `/api/v1/identities/:id`. Against an
 older hub API without the audience field on works and studios, or without
 `/api/resolve`, those reads fail closed and Grabbit serves local metadata.

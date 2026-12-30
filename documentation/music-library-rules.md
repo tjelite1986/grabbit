@@ -11,3 +11,10 @@ Moved verbatim from `CLAUDE.md` (section "Music metadata and the library"). Thes
 - **Genre NAMES are resolved by the exact tables (`GENRE_NORMALIZE`, `GENRE_VOCABULARY`).** Substring reading is only for free-text tag lines; it once turned "Indie Pop" into "Indie" and "R&B/Soul" into "Soul". Gate bulk genre writes on the vocabulary the library already uses.
 - **`/api/music/edit` is not a partial update.** It recomputes the library path from artist + album + year + title (`musicLibraryTarget()`), so an omitted field moves the file. Echo every existing field back. Never test it against a real track.
 - **Prefer `release_date` over `release_year`, and drop years outside 1900..next year** (YouTube Music has returned 1674). mutagen's mp3/m4a easy-tag maps silently skip `releasetype`. Opus keeps its tags on the stream (`ffprobe -show_entries stream_tags`), not the format.
+
+## Added after the move
+
+- **The library path includes the track number.** `musicLibraryTarget()` files a track as `Artist/Album (Year)/Artist - Album - NN - Title.ext` (Lidarr's layout; the folder is `Album` alone without a year). `/api/music/edit` therefore recomputes the path from artist + album + year + track + title; an omitted `track` keeps the stored number.
+- **Never invent a track number.** The order is: a single is 1; the value from the sheet; the number the site reports; no album named means 1; a `full` or `close` catalogue match on the same album. Otherwise the file is `00` and the tag stays empty. Valid numbers are 1 to 999.
+- **No placeholder names in the library.** When the probe fails and the sheet names neither artist nor title, the job retries once and then fails as retryable. It must not be filed under a made-up name.
+- **The lookup has three sources:** iTunes, Deezer and SoundCloud (through a yt-dlp search). The rule about never sending a raw video title applies to all three.

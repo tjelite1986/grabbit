@@ -1,6 +1,7 @@
 # Feature map
 
-Where each feature lives. Verified against commit `73547d3`. Search by symbol,
+Where each feature lives. Verified against commit `73547d3`; the rows for
+features added since were written at 3.2.22 (146 test files). Search by symbol,
 not by line number. "Test" names are files in `test/`.
 
 ## Core
@@ -16,8 +17,17 @@ not by line number. "Test" names are files in `test/`.
 | Premium fallback (YouTube Music) | `premium-fallback.js` | |
 | Safe cross-mount copy | `safe-copy.js` | `safe-copy.test.js` |
 | Release SHA | `release.js` | `release.test.js` |
+| Version label (single source) | `version.js` | `version-labels.test.js` |
+| Start-up phases and deferred work | `boot-status.js` | `startup-3213.test.js` |
+| Login sessions (server-side expiry, revocation) | `sessions.js` | `sessions.test.js`, `auth-token.test.js` |
+| State files and the registry journal | `state-file.js` | `state-file.test.js`, `registry-journal.test.js` |
+| Bounded child processes and response bodies | `bounded.js` | `bounded.test.js`, `lookup-limit.test.js` |
+| Download option parsing, readable download errors, retry classification | `download-params.js`, `download-errors.js`, `retry-errors.js`, `media-format.js` | `download-params.test.js`, `download-errors.test.js`, `retry-errors.test.js`, `media-format.test.js` |
+| Rules (field cleaning, safe regex matching) | `rule-patterns.js` | `rule-patterns.test.js` |
+| Subtitle files beside a video | `subtitles.js` | `subtitles.test.js` |
+| Audio-track language choice | `audio-lang.js` | `audio-lang.test.js` |
 | Per-app API access (`/api/v1`) | `gda.js`, `gda-admin.js` | `gda.test.js` |
-| Extra yt-dlp args allowlist (`ALLOWED_ARGS`, `parseExtraArgs`) | `server.js`: `ALLOWED_ARGS` and `parseExtraArgs()` (about line 395 and 423); callers are `POST /api/templates/save` (validates on save, about line 5374) and `GET /api/jobs/start` (`xargs` query, about line 8587). Find: `rg -n -e ALLOWED_ARGS -e parseExtraArgs server.js` . Binding rule: `CLAUDE.md` "Security" (allowlist only, never a denylist). The synchronous `/api/download` and `/api/download-all` contracts take no `xargs`, so an allowlist change does not affect them; `/api/jobs/start` strips `xargs` for app clients without the admin audience, but the internal principal keeps it | `guard-ytdlp-args.test.js` (dedicated, through HTTP); `contract.test.js` checks that an app client's `xargs` is dropped |
+| Extra yt-dlp args allowlist (`ALLOWED_ARGS`, `parseExtraArgs`) | `server.js`: `ALLOWED_ARGS` and `parseExtraArgs()`; callers are `POST /api/templates/save` (validates on save) and `GET /api/jobs/start` (`xargs` query). Find: `rg -n -e ALLOWED_ARGS -e parseExtraArgs server.js` . Binding rule: `CLAUDE.md` "Security" (allowlist only, never a denylist). The synchronous `/api/download` and `/api/download-all` contracts take no `xargs`, so an allowlist change does not affect them; `/api/jobs/start` strips `xargs` for app clients without the admin audience, and the internal principal cannot start jobs at all | `guard-ytdlp-args.test.js` (dedicated, through HTTP); `contract.test.js` checks that an app client's `xargs` is dropped |
 
 ## Classification and routing
 
@@ -27,8 +37,10 @@ not by line number. "Test" names are files in `test/`.
 | Smart Video Routing (destination decision) | `smart-routing.js`, `smartRoute()` in `server.js` | `smart-routing.test.js` |
 | Source tags and hashtags (what a source said; never decides a destination) | `source-meta.js` | `item-meta.test.js`, `source-tags-generic.test.js` |
 | Routing decision log | `logRoutingDecision()` in `server.js`, `DATA_DIR/routing.jsonl` | |
-| Creator profiles | `profiles.js` | `profiles.test.js` |
-| Item and delivery store (SQLite); owner tags | `item-store.js`, `item-meta.js` | `item-store.test.js`, `item-meta.test.js` |
+| Creator profiles, merge suggestions, verified links to connected apps | `profiles.js`, `public/hub/profile-links.js`, `public/hub/shared/creators.js` | `profiles.test.js`, `merge-suggestions.test.js`, `merge-suggestions-ui.test.js`, `profile-linking.test.js`, `profile-links-client.test.js`, `profile-gallery.test.js`, `profile-stats-cache.test.js`, `universal-creator.test.js`, `hub-creators.test.js` |
+| Source rules (General / 18+ / Off per source) | `source-rules.js` | `source-rules.test.js`, `audience-gate.test.js`, `hub-system.test.js` |
+| Name handling (sanitizers, byte clamp, folding, list splitting) | `name-safety.js`, `name-match.js`, `name-lists.js` | `name-safety-music-part.test.js`, `name-match.test.js`, `name-lists.test.js` |
+| Item and delivery store (SQLite); owner tags; finding an item's file | `item-store.js`, `item-meta.js`, `item-file.js` | `item-store.test.js`, `item-meta.test.js`, `item-file.test.js`, `item-key-merge.test.js` |
 
 `smart-routing.js` decides destinations. `source-meta.js` only records what a
 source said. `routing.jsonl` is a log. Folders are directories. Do not merge
@@ -39,6 +51,18 @@ these concepts (see `START-HERE.md`).
 | Feature | Files | Tests |
 |---------|-------|-------|
 | Hub dashboard counts | `hub.js` (server side), `public/hub/` (browser) | `hub.test.js`, `hub-default.test.js` |
+| Dashboard Action Center and nav counters | `nav-counters.js`, `public/hub/dashboard.js` | `nav-counters.test.js`, `hub-dashboard.test.js`, `hub-contracts-server.test.js` |
+| System page (settings, rules, cookies, notifications, retry, destinations, storage, tools) | `public/hub/system.js` | `hub-system.test.js`, `hub-system-parity.test.js` |
+| Download page (advanced options, playlists, site search) and entry points (share target, old links) | `public/hub/download.js`, `public/hub/entry.js` | `hub-download-parity.test.js`, `hub-entry-parity.test.js` |
+| Review Center | `public/hub/review.js` | `review-center.test.js` |
+| Metadata & Tags Workbench | `public/hub/metadata.js` | `metadata-workbench.test.js` |
+| Privacy mode, screenshot studio, Live Show | `public/hub/privacy.js` | `privacy-screenshot.test.js`, `privacy-live-319.test.js`, `screenshot-icon-322.test.js`, `capture-repeat-324.test.js`, `capture-player-325.test.js` |
+| Music and audiobook players, audio libraries | `audio-library.js`, `audio-state.js`, `book-metadata.js`, `music-match.js`, `public/hub/audio.js` | `audio-players.test.js`, `music-player-320.test.js`, `music-player-321.test.js`, `music-layout-323.test.js`, `music-lidarr-layout.test.js`, `music-match.test.js`, `book-metadata.test.js`, `library-audio-sections.test.js`, `audio-library-adult-refusal.test.js` |
+| Adshortis gateway (`/api/ads`) and native pages | `adshortis-gateway.js`, `ads-route-matrix.js`, `ads-member-rows.js`, `ads-links.js`, `public/hub/ads/` | `ads-gateway.test.js`, `ads-gateway-member.test.js`, `ads-route-matrix.test.js`, `ads-creators-contract.test.js`, `ads-creators-ui.test.js`, `ads-genre-3217.test.js`, `ads-hub-static.test.js`, `ads-isolation.test.js`, `ads-modules.test.js`, `ads-server.test.js` |
+| Adflix: film scan (worker), file index and library manager, organize, viewing state | `adflix-library.js`, `adflix-library-worker.js`, `adflix-files.js`, `adflix-organize.js`, `adflix-state.js`, `public/hub/adflix.js` | `adflix-library.test.js`, `adflix-library-3210.test.js`, `adflix-library-3211.test.js`, `adflix-library-scale-3212.test.js`, `adflix-library-scan-3215.test.js`, `adflix-organize.test.js`, `adflix-state.test.js`, `adflix-views.test.js`, `adflix-player-views.test.js` |
+| Adflix: metadata provider, confirmed overrides, performers, studios, genres, picture cache | `tpdb.js`, `adflix-overrides.js`, `adflix-performers.js`, `adflix-studios.js`, `adflix-genres.js`, `adflix-images.js` | `tpdb.test.js`, `adflix-overrides.test.js`, `adflix-metadata-server.test.js`, `adflix-metadata-views.test.js`, `adflix-performer-326.test.js`, `adflix-performer-327.test.js`, `adflix-movie-cover-328.test.js`, `adflix-genres-329.test.js`, `adflix-actor-images.test.js` |
+| Metadata Hub reader (read-only) | `metadata-hub.js` | `metadata-hub.test.js`, `metadata-hub-server.test.js` |
+| Shared feed player and player choice per video | `public/hub/shared/feed-player.js`, `player-routing.js` | `hub-shared-static.test.js`, `player-routing.test.js`, `menu-breakpoint-3216.test.js` |
 | Module registry (on/off per section) | `modules.js` | `tik-modules.test.js` |
 | TikShortis gateway and embed | `tikshortis-gateway.js`, `tikshortis-embed.js`, `public/hub/tik/` | `tik-gateway.test.js`, `tik-server.test.js`, `tikshortis-embed.test.js`, `tik-player-static.test.js` |
 | Social & Photos (Elitogram) gateway | `egram-gateway.js`, `public/hub/social/` | `egram-gateway.test.js`, `egram-server.test.js` |
@@ -65,14 +89,16 @@ Data: `dupes.db`, `dupe-trash/`, `dupe-thumbs/`, `models/`.
 
 | Surface | Path |
 |---------|------|
-| Hub (`/`) | `public/hub/index.html`, `public/hub/hub.js`, `public/hub/hub.css` |
+| Hub (`/`) | `public/hub/index.html`, `public/hub/hub.js`, `public/hub/hub.css`, one view model per page beside them, shared components in `public/hub/shared/` (`creators.js`, `feed-player.js`, `sheets.js`, `icons.js`, `links.js`) |
 | Classic (`/classic/`) | `public/index.html` |
-| Share target (`/share`) | serves `public/index.html` |
+| Share target (`/share`) | served by the hub; a shared link fills the Add form |
 | Service worker | `public/sw.js` (must never intercept `/api/` or `/login`) |
 
 ## Selected prefix map (not a complete route list)
 
-`/api/hub/*` (most routes), `/api/library`, `/api/playlists`, `/api/music`,
+`/api/hub/*` (most routes, including `/api/hub/audio`, `/api/hub/adflix`,
+`/api/hub/sources`, `/api/hub/source-rules` and `/api/hub/nav-counters`),
+`/api/ads` (Adshortis gateway, native mode only), `/api/library`, `/api/playlists`, `/api/music`,
 `/api/jobs/*`, `/api/v1/*` (GDA), `/api/retry`, `/api/templates`, `/api/push`,
 `/api/health`, `/api/cookies`, `/api/tik`, `/api/egram`, `/api/rules`,
 `/api/history`, `/api/downloaded`, `/api/resolve`, `/api/profile`,

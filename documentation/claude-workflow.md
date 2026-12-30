@@ -1,7 +1,7 @@
 # Claude workflow: cheap, bounded, verifiable
 
 Goal: find the right code with the fewest tokens, change little, prove it.
-`server.js` is about 10k lines and `public/index.html` about 5k. Reading either
+`server.js` is about 15k lines and `public/index.html` about 5k. Reading either
 whole costs tens of thousands of tokens and is never needed.
 
 ## 1. Orient
@@ -62,7 +62,7 @@ One exact command per area (names are real files in `test/`):
 | Duplicate Manager | `node --test test/dupe-routes.test.js test/dupe-service.test.js` |
 | Guard tests (auth, URL, yt-dlp args, storage, jobs) | `node --test test/guard-*.test.js` (see `documentation/test-contracts.md`) |
 
-Run the full suite (`node --test test/`) once before handoff when the change
+Run the full suite (`npm test`) once before handoff when the change
 touches shared code. Report failures verbatim, and say which tests were not run.
 
 ## 5. Short handoff

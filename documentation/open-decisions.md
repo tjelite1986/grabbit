@@ -60,8 +60,8 @@ exactly like a save that wrote a file. Pinned by `test/guard-jobs.test.js`.
 
 | Ref | Observation | Decision needed |
 |-----|-------------|-----------------|
-| O1 | Node: `CLAUDE.md` and the Dockerfile disagreed. See `documentation/runtime.md`. | Decide when Node 20 support may end, and whether to add `engines`. |
-| O3 | `package.json` has no `engines`; no CI workflow is tracked in this checkout. | Decide whether to pin. |
+| O1 | Node: `CLAUDE.md` and the Dockerfile disagreed. See `documentation/runtime.md`. `package.json` now has `engines.node >=20`. | Decide when Node 20 support may end. |
+| O3 | Overtaken: `package.json` has `engines`, and `.github/workflows/ci.yml` runs the suite on Node 20 and 22. | None. |
 | O4 | `writeJsonAtomic()` fsyncs the file but not the parent directory after the rename (see `documentation/storage-map.md`). | Decide whether state writes must survive a power loss; that needs a code change. |
 
-Resolved: O2 (the `README.md` test-file count) now matches `test/` (50 files).
+Resolved: O2 (the `README.md` test-file count) matched `test/` when it was resolved (50 files then; 146 at 3.2.22).

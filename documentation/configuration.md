@@ -23,6 +23,9 @@ paths inside the container when you run Docker.
 | `NAVIDROME_MUSIC_DIR` | `<DL>/navidrome` | Music library destination (point it at the folder your music server scans). |
 | `NAVIDROME_KIDS_DIR` | `<DL>/navidrome-kids` | A second music library. |
 | `AUDIOBOOKS_DIR` | `<DL>/audiobooks` | Audiobook library, one folder per book. |
+| `AUDIO_STORIES_DIR` | `<DL>/audio-stories` | Audio story library, one folder per show and one file per story. |
+| `AUDIO_OTHER_DIR` | `<DL>/audio-other` | Other spoken-word audio, filed like audiobooks. |
+| `ADULTS_UNSORTED_DIR` | `<DL>/adults/sortera` | Flat folder of unsorted 18+ files, read for profile pages. |
 | `MAX_ACTIVE_JOBS` | `2` | Downloads that run at the same time. The rest wait in the queue. |
 | `CHILD_IDLE_SEC` | `600` | A child process with no output for this long is stopped. Values below 60 count as 60. |
 | `CHILD_MAX_SEC` | `21600` | Hard limit for one child process. Values below 300 count as 300. |
@@ -90,11 +93,13 @@ Elitogram is a separate application:
 
 ## Adshortis (18+)
 
-Adshortis is a separate application. Grabbit 3.0 is moving it into the hub as
-a native 18+ module, behind its own gateway at `/api/ads/*`. The gateway links
-and unlinks an Adshortis account (`/api/ads/session`) and carries the member
-calls (clips, search, comments, playlists, profiles, preferences, media and
-upload); the module's pages in the hub come later. Each person links their own
+Adshortis is a separate application. The hub has it as a native 18+ module,
+behind its own gateway at `/api/ads/*`. The gateway links and unlinks an
+Adshortis account (`/api/ads/session`) and carries the member calls (clips,
+search, comments, playlists, profiles, preferences, media, upload and a
+clip's genre). The hub has pages for the feed, Explore, liked clips, the
+creator directory, creator and person pages and settings; tags, playlists and
+upload have no page yet. Each person links their own
 Adshortis account in their own browser, after a fresh sign-in to Grabbit with
 the main password.
 
@@ -155,10 +160,13 @@ retention and prevention. These variables are server-side switches:
 | `DROP_FORMAT_MAIN`, `DROP_FORMAT_18PLUS` | `legacy` | How clips dropped into the main and 18+ shorts channels are named. `legacy` is `<creator>_-_<title>.mp4` (`.web.mp4` for a web-optimised copy) with a `.md` caption; `brackets` is `<title> [@<creator>] [id=<media id>].mp4` with a `.json` sidecar, and leaves out the `[id=…]` part when the item has no usable media id. |
 | `ADSHORTIS_LIBRARY`, `ADFLIX_LIBRARY` | unset | Mount points. When set, the hub lists the Adflix 18+ library viewer; the Adshortis folder page also needs `ADSHORTIS_FOLDER_PAGE=1` (see Adshortis above). |
 | `ADFLIX_AUTO_ORGANIZE` | unset | `1` = when a film's studio changes (local edit or TPDB confirm), move the video and its sidecars to `<section>/<Studio>/<Base>/<Base>.<ext>` with `Base = "<Studio> - <YYYY-MM-DD> - <Title> [WEBDL-<height>p]"`, the layout Whisparr writes. Needs the `ADFLIX_LIBRARY` mount writable. Nothing is overwritten: a taken target name refuses the move. The film's local edit, TPDB override and watch state follow the file. |
+| `ADFLIX_SCAN_TTL_MIN` | `60` | Minutes before the cached Adflix film list is scanned again (at least 1). The scan runs in a worker thread and the last list is served meanwhile. |
+| `TPDB_API_KEY` | unset | Key for the optional ThePornDB metadata provider used by Adflix (films, performers, studios, genre tags). Sent as a bearer header to `api.theporndb.net` only. Unset, no request is made. A match is applied only after the owner confirms it. |
 | `METADATA_HUB_URL` | unset | Origin of a Metadata Hub read API (`http://host:port`, no path), the shared metadata service the co-hosted apps read persons, studios and productions from. Unset, the integration does not exist. Set, it is still off until the flag is turned on. See [Metadata Hub](metadata-hub.md). |
 | `METADATA_HUB_TOKEN` | unset | Read token for a Metadata Hub that requires one (1.1 and later). Sent as a bearer header to `METADATA_HUB_URL` only; never logged. Unset keeps anonymous reads. |
+| `METADATA_HUB_TOKEN_GENERAL` | unset | A separate read token for general-audience lookups (the identity shown in the Profiles list for general profiles). Unset, no general-audience read is made at all. |
 | `METADATA_HUB_ENABLED` | unset | `1` forces the Metadata Hub integration on, `0` forces it off (the rollback switch). Unset, the flag stored in the data dir decides (off by default; `POST /api/hub/adflix/metadata-hub`). |
-| `METADATA_HUB_TIMEOUT_MS` | `5000` | How long one hub request may take before the answer falls back to local metadata. |
+| `METADATA_HUB_TIMEOUT_MS` | `5000` | How long one hub request may take before the answer falls back to local metadata (at most 30000). |
 | `ADSHORTIS_LIBRARY_DIR`, `PLATFORM_LIBRARY_DIR` | unset | `PLATFORM_LIBRARY_DIR` is an extra folder for the duplicate scan. Neither the 18+ app's library (`ADSHORTIS_LIBRARY_DIR`) nor its import folder (`ELITE_ROOT`) is ever scanned; files an older version recorded there are set aside at startup. |
 
 ## Notifications

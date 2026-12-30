@@ -46,16 +46,20 @@ enough.
 
 - **Download** from everything yt-dlp supports, plus dedicated extractors for
   sites it handles poorly. Long downloads run as background jobs.
-- **Organize** files into libraries for video, photos, music and audiobooks,
-  with creator profiles, tags and a manual audience classification.
+- **Organize** files into libraries for video, photos, music, audiobooks and
+  audio stories, with creator profiles, tags and a manual audience
+  classification.
+- **Listen and watch** in the hub: a music player with queue and mixes, an
+  audiobook player that remembers where you stopped, and a media viewer with
+  subtitles.
 - **Discover** your media in native feeds: short videos through TikShortis and
   photo posts through Social & Photos.
 - **Keep it clean** with the Smart Duplicate Manager. It finds exact copies,
   similar photos and re-encoded videos. By default nothing is removed until you
   say so.
 
-Grabbit runs on its own. TikShortis and Elitogram are optional separate
-applications, and this README marks clearly which features need them.
+Grabbit runs on its own. TikShortis, Elitogram and Adshortis are optional
+separate applications, and this README marks clearly which features need them.
 
 > [!NOTE]
 > Grabbit is a general-purpose tool. It hosts no content and points to
@@ -73,8 +77,11 @@ applications, and this README marks clearly which features need them.
   - [Smart Trash and safe duplicate management](#smart-trash-and-safe-duplicate-management)
 - [Native TikShortis](#native-tikshortis)
 - [Social & Photos](#social--photos)
+- [Music, audiobooks and stories](#music-audiobooks-and-stories)
 - [Creator management](#creator-management)
 - [Metadata and hashtags](#metadata-and-hashtags)
+- [Privacy mode and screenshots](#privacy-mode-and-screenshots)
+- [18+ modules](#18-modules)
 - [Architecture](#architecture)
 - [Requirements](#requirements)
 - [Docker Quick Start](#docker-quick-start)
@@ -90,23 +97,29 @@ applications, and this README marks clearly which features need them.
 
 ## Feature overview
 
-| | Feature | Status in 3.0.4 |
+| | Feature | Status in 3.2.22 |
 |:-:|---|---|
 | ⬇ | **Smart Download Engine**: site extractors with a yt-dlp fallback, background jobs, retries, playlist watching | Built in |
 | ◫ | **Smart Duplicate Manager 2.0**: exact, perceptual, AI and video matching with Smart Trash | Built in |
 | ◉ | **AI Photo Engine**: DINOv2 image embeddings, run locally | Built in, optional (model download on request) |
 | ▶ | **Native TikShortis**: vertical video feed, explore, playlists, profiles | Needs the separate [TikShortis](https://github.com/tjelite1986/tikshortis) backend |
 | ▦ | **Social & Photos**: photo feed, explore grid, collections, post editing | Needs the separate [Elitogram](https://github.com/tjelite1986/elitogram) backend |
-| ☺ | **Creator profiles**: one profile, many accounts, merge and split | Built in |
-| # | **Metadata & tags**: source captions, hashtags, edits with a change log | Built in |
-| ♫ | **Music and audiobook libraries**: music tagging through iTunes and Deezer lookups | Built in |
+| ☺ | **Creator profiles**: one profile, many accounts, merge suggestions, verified links to the connected apps | Built in |
+| # | **Metadata & tags**: source captions, hashtags, a triage queue, edits with a change log | Built in |
+| ♫ | **Music library and player**: tagging through iTunes, Deezer and SoundCloud lookups, a Lidarr-compatible folder layout, queue, mixes and playlists | Built in |
+| ❏ | **Audiobooks, audio stories and other audio**: three libraries and a player with resume, chapters and bookmarks | Built in |
+| ◐ | **Privacy mode and screenshot studio**: mask media, names and counts before you share your screen | Built in |
 | ◈ | **Per-app access (GDA)**: tokens for co-hosted apps, scoped by audience | Built in |
+| ▣ | **Adflix 18+**: a film library viewer over a folder you mount, kept apart from the general pages | Built in, optional (`ADFLIX_LIBRARY`) |
+| ▷ | **Adshortis 18+**: native short-video pages, kept apart from the general pages | Needs the separate Adshortis backend |
 | ◇ | Native Videos, Movies & music, Home | [Planned](#roadmap) |
 
 ## Screenshot showcase
 
 All screenshots come from a demo instance of 3.0.4 with generated sample
-media and sandbox backends. No real libraries or accounts were used.
+media and sandbox backends. No real libraries or accounts were used. Pages
+added after 3.0.4 (the music and audiobook players, System, the 18+ modules)
+are not pictured, and some pages have changed since.
 
 <table>
   <tr>
@@ -152,18 +165,27 @@ media and sandbox backends. No real libraries or accounts were used.
   is dropped after 12 attempts, or when an attempt fails after it has waited
   more than 72 hours. Permanent errors fail fast and are kept in the history.
 - **Destinations.** Stream to your device, save to the server library, file
-  into a music or audiobook library with tags, or hand the file to a co-hosted
-  app. App destinations are opt-in: an unset folder means the destination does
-  not exist.
+  into a music, audiobook, audio-story or other-audio library with tags, or
+  hand the file to a co-hosted app. *Smart routing* picks between shorts, long
+  videos and Review for you. App destinations are opt-in: an unset folder
+  means the destination does not exist.
 - **Playlists and schedules.** Watch a playlist and new entries are fetched
   automatically. Schedule a start time, cut sections, split by chapters, or
   handle sponsor segments with SponsorBlock.
+- **Subtitles and audio languages.** Save a video's subtitles as `.srt` files
+  next to it, where media servers find them, and play them in the hub's own
+  players. When a source has several audio tracks, pick the language, or keep
+  up to four tracks in one file.
+- **New sources wait for you.** A site Grabbit has not seen before is listed
+  on the System page until you mark it General, 18+ or Off.
 - **Already downloaded?** A registry keyed on the site's own media id marks
   what you already have, so playlists only offer what is new.
 
-Playlists, formats, scheduling, cookies, rules and notifications are still set
-up in the classic view (`/classic/`). The [user guide](documentation/user-guide.md)
-explains every field.
+Everything is set up in the hub: formats, cuts and scheduling under
+**Advanced options** on the Download page, and download defaults, rules,
+cookies, notifications and the retry queue on the System page. The 2.x classic
+view remains at `/classic/` as a fallback. The
+[user guide](documentation/user-guide.md) explains every field.
 
 ## Smart Duplicate Manager 2.0
 
@@ -338,6 +360,30 @@ and tags.
 Set `EGRAM_MODE=native` and `EGRAM_API_URL`. See
 [configuration](documentation/configuration.md#social--photos-elitogram).
 
+## Music, audiobooks and stories
+
+- **A music library other tools can read.** Tracks are tagged and filed as
+  `Artist/Album (Year)/Artist - Album - NN - Title.ext`, the layout Lidarr
+  uses, so a music server such as Navidrome can scan the same folder. A track
+  number is never invented: an unknown one is filed as `00`.
+- **Metadata from three catalogues.** iTunes, Deezer and SoundCloud are
+  searched with the cleaned-up artist and title, and you can pick the match by
+  hand. A track whose artist and title cannot be read is not filed under a
+  placeholder name; the download fails with a message instead.
+- **A player in the hub.** Songs, artists, albums and playlists, a mini player
+  that stays while you browse, a full-screen *Now playing* view, a queue you
+  can reorder, mixes that continue when the queue ends, a sleep timer, and a
+  separate *Kids* library.
+- **Three spoken-word libraries.** Audiobooks (`Author/Book/NN - Part`), audio
+  stories (filed like a podcast: one show, one file per story) and other
+  audio. The player resumes where you stopped and keeps chapters and
+  bookmarks.
+- **General libraries only.** A link from an 18+ source is refused for the
+  music and spoken-word libraries. If the check cannot run, nothing is saved.
+
+Likes, positions and playlists are stored on the server in `DATA_DIR`, so they
+follow you between devices.
+
 ## Creator management
 
 <p align="center">
@@ -347,9 +393,18 @@ Set `EGRAM_MODE=native` and `EGRAM_API_URL`. See
 - **One profile, many accounts.** A creator profile holds several platform
   accounts and filename aliases. Merge and split profiles without losing an
   alias.
+- **Merge suggestions.** Profiles lists likely duplicates with the reasons for
+  each pair. Nothing is merged until you say so, and *Not the same person*
+  hides a pair for 90 days.
+- **Verified links.** You can confirm that a Grabbit profile and a creator in
+  TikShortis, Social & Photos, Adshortis or Adflix are the same. A name match
+  is only ever a suggestion, and an 18+ profile links only to 18+. A linked
+  TikShortis person page shows the app's clips and the library files together,
+  each once.
 - **Manual classification.** The Review page classifies creators, groups and
   items as general or 18+, by hand only. Profiles created automatically stay
-  unclassified until you decide.
+  unclassified until you decide. A filtered list can be classified in one
+  step, across all its pages.
 - **Audience only tightens.** An 18+ profile or item never becomes general
   again, and general apps only receive items that were classified general.
 
@@ -367,7 +422,41 @@ Set `EGRAM_MODE=native` and `EGRAM_API_URL`. See
 - **Tags with an origin.** Tags come from the site, from `#hashtags` in the
   caption, or from you, and the origin is kept. Nothing is guessed.
 - **Bulk tools.** Search, filter, use the tag cloud, add or remove tags in
-  bulk, and rename a creator everywhere.
+  bulk, and rename a creator within one audience.
+- **Triage queue.** Walk through items that need tags or a caption one at a
+  time. Suggestions come from the caption's hashtags and the site's tags, and
+  are applied only when you click them.
+
+## Privacy mode and screenshots
+
+- **Privacy mode** blurs media, names or counts, or swaps media for icons,
+  with presets such as *Safe share*. It changes what is drawn on your screen;
+  it is not an access control.
+- **Screenshot studio** captures the visible part, the full page, a region or
+  a single card, and lets you blur, crop and annotate before you save or share
+  the picture.
+- **Live Show mode** keeps the masking on while you scroll or share your
+  screen, and survives a reload.
+
+## 18+ modules
+
+Grabbit keeps 18+ content apart from everything general. Two optional modules
+sit under their own heading in the sidebar and are hidden unless you switch
+them on.
+
+- **Adflix 18+** is a film library viewer over a folder you mount
+  (`ADFLIX_LIBRARY`). It reads `.nfo` files and posters, and offers films,
+  studios, performers, genres, search, a watch page with a queue, viewing
+  history and a library manager that reports new, changed and missing files.
+  With `TPDB_API_KEY` set it can look metadata up in an external database; a
+  match is applied only after you confirm it. Grabbit does not write to the
+  film library unless you opt in with `ADFLIX_AUTO_ORGANIZE=1`.
+- **Adshortis 18+** (`ADSHORTIS_MODE=native`) puts a short-video feed,
+  Explore, a creator directory and creator pages into the hub. The clips and
+  accounts live in the separate Adshortis application, reached through a
+  gateway at `/api/ads` that forwards an allowlist of calls.
+
+See [configuration](documentation/configuration.md#adshortis-18) for both.
 
 ## Architecture
 
@@ -381,12 +470,13 @@ flowchart TD
   SDM -. "read-only scan" .-> M
   G -- "/api/tik" --> TIK["TikShortis<br/>(separate app, optional)"]
   G -- "/api/egram" --> EG["Elitogram<br/>(separate app, optional)"]
+  G -- "/api/ads" --> ADS["Adshortis<br/>(separate app, optional)"]
 ```
 
 Grabbit is a single Node.js process with a vanilla-JavaScript interface.
 Downloads and media tools run in child processes, AI inference runs inside
-the server process, state lives in `DATA_DIR`, and TikShortis and
-Elitogram stay separate applications with their own data. The
+the server process, state lives in `DATA_DIR`, and TikShortis, Elitogram and
+Adshortis stay separate applications with their own data. The
 [architecture guide](documentation/architecture.md) has the full component
 diagram, the outbound network traffic and the planned modules.
 
@@ -463,6 +553,8 @@ common variables:
 | `TIKSHORTIS_MODE` | unset | `native` or `embed` to switch on TikShortis. Unset means `embed` when an embed URL is set, otherwise off. |
 | `EGRAM_MODE` | `off` | `native` to switch on Social & Photos. |
 | `ADSHORTIS_MODE` | `off` | `native` (with `ADSHORTIS_API_URL`, `ADSHORTIS_APP_ORIGIN`, `GRABBIT_PUBLIC_ORIGIN`) links Adshortis accounts through `/api/ads`; `embed` shows a link to `ADSHORTIS_EMBED_URL`. `ADSHORTIS_FOLDER_PAGE=1` keeps the old folder page outside `native`. |
+| `ADFLIX_LIBRARY` | unset | Mount point of the 18+ film library. Set, the hub lists Adflix 18+. |
+| `SUBTITLE_LANGS` | `sv,en` | Subtitle languages kept when a video's subtitles are saved as files. |
 | `DUPES_SCAN_MBPS` | `20` | Read limit for the duplicate scanner, in MB/s. |
 | `STATE_BACKUP_DAYS` | `7` | Daily snapshot folders to keep (0 turns them off). |
 
@@ -473,10 +565,10 @@ Every deployment variable, with its default, is listed in the
 
 | Container path | What it holds | Back it up? |
 |---|---|---|
-| `/data` | History, registry, `items.db`, `dupes.db`, cookies, models, Smart Trash, daily snapshots | **Yes, always.** |
+| `/data` | History, registry, `items.db`, `dupes.db`, cookies, models, Smart Trash, player state, daily snapshots | **Yes, always.** |
 | `/downloads` | The server library (`videos/`, `mp3/`, `photos/`, ...) | Your media |
-| `/music`, `/audiobooks` | Optional music and audiobook libraries | Your media |
-| App folders | Optional TikShortis or Elitogram import and library folders | Owned by those apps |
+| `/music`, `/audiobooks` | Optional music and audiobook libraries. Audio stories and other audio default to `audio-stories/` and `audio-other/` in the server library. | Your media |
+| App folders | Optional TikShortis, Elitogram, Adshortis or Adflix import and library folders | Owned by those apps |
 
 Create the host folders before the first start. Docker creates missing
 bind-mount folders as `root`. Merges into hard links need both copies on the
@@ -536,15 +628,15 @@ expose it to the internet.
 ```bash
 npm install
 GRABBIT_AUTH_DISABLED=1 npm start   # no login; listens on 0.0.0.0:3000
-npm test                            # node --test test/
+npm test                            # node --test test/*.test.js
 ```
 
 - `GRABBIT_AUTH_DISABLED=1` with no password opens the server to everyone who
   can reach port 3000. Use it only on a machine that is not on a shared
   network, or behind a firewall.
-- The test suite uses Node's built-in test runner. It has 57 test files that
-  cover the download contract, the gateways, audience separation and every
-  Duplicate Manager module. The guard tests and how to run them are described
+- The test suite uses Node's built-in test runner. It has 146 test files that
+  cover the download contract, the gateways, audience separation, the hub
+  pages and every Duplicate Manager module. The guard tests and how to run them are described
   in [documentation/test-contracts.md](documentation/test-contracts.md).
 - There is no build step. The hub is plain JavaScript served from `public/`.
 - New site support is a file in `extractors/`. See
@@ -552,16 +644,14 @@ npm test                            # node --test test/
 
 ## Roadmap
 
-From the module registry (`modules.js`). None of these is available in 3.0.4.
-(Separately, the hub lists the Adflix library viewer when `ADFLIX_LIBRARY` is
-mounted, and the old Adshortis folder page when `ADSHORTIS_LIBRARY` is mounted
-and `ADSHORTIS_FOLDER_PAGE=1` is set; they are not part of this roadmap.)
+From the module registry (`modules.js`). None of these is available in 3.2.22.
 
 - [ ] **Videos**: a native long-form video module
-- [ ] **Movies & music**: library browsing for films and music
+- [ ] **Movies & music**: library browsing for films and music as one module
 - [ ] **Home**: a personal start page across modules
-- [ ] **Conversion queue**: the Conversion page shows tool status today
-- [ ] **Isolated 18+ modules**: full 18+ modules kept apart from every general module by design
+- [ ] **Adult videos & photos**: a native 18+ media module
+- [ ] **Conversion queue**: System → Tools shows tool status today
+- [ ] **Adshortis tags, playlists and upload**: the gateway allows the calls, the hub has no pages for them yet
 
 ## Contributing
 

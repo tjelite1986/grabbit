@@ -1,29 +1,184 @@
 # Grabbit user guide
 
-This guide explains the download side of Grabbit in detail: the classic view,
-every download option, rules, cookies, errors, how the download engine works
-and how to add a site. It was carried over from the 2.x README and still
-applies to 3.0.4, where these features live in the classic view (`/classic/`)
-and in the hub's Download, Queue and Media pages.
+This guide explains the hub and the download side of Grabbit in detail: the
+hub's pages, every download option, rules, cookies, errors, how the download
+engine works and how to add a site. It describes Grabbit 3.2.22.
 
 For installation see [installation.md](installation.md). For every setting see
-[configuration.md](configuration.md). For an overview of the 3.0 hub and current
-screenshots from a demo instance, see the [README](../README.md). This guide
-was carried over from the 2.x README and covers the classic view in depth.
+[configuration.md](configuration.md). For an overview with screenshots from a
+demo instance, see the [README](../README.md).
 
-## The hub (Grabbit 3.0.4)
+Most of the download chapters below were written for the classic view
+(`/classic/`), and they name its buttons and menus. The options themselves are
+the same in the hub; [where they are in the hub](#where-the-classic-settings-are-in-the-hub)
+says where to find each one.
 
-The hub is the start page (`/`): a front end over the same API with a dashboard
-of counts from the downloaded registry, a paste-a-link box, the live job queue,
-the latest downloads, creators found in file names, app destinations, system
-status, and the Media, Review, Profiles, Inbox, Duplicates and Metadata & tags
-pages. Every number comes from the server.
+## The hub
 
-The classic interface lives at `/classic/`, keeps every feature and is linked
-from the hub's sidebar. It still owns the share target (`/share`) and the app
-shortcuts; the old deep links `/?tab=…` and `/?action=…` (installed apps, push
-notifications) are redirected to `/classic/` with their query. `/hub/`, the
-hub's address before it became the start page, redirects to `/`.
+The hub is the start page (`/`). Every number it shows comes from the server.
+Its sidebar is grouped into Library, Manage and System:
+
+| Page | What it is for |
+|---|---|
+| Dashboard | *Needs you* (new sources awaiting a decision, duplicate groups, Review pending, failed or retrying downloads), the Add form, the active queue and the latest downloads. A count that could not be read shows as a dash, not as zero. |
+| Download | Paste one link or many, pick a destination, open **Advanced options**, search sites in plain words, and open a playlist or profile link as a pick list with **Save playlist** and **Watch for new**. |
+| Queue & jobs | Running and waiting jobs, and the download history. |
+| Media | Everything you downloaded, by kind and audience, with the [media viewer](#media-viewer). |
+| Library | The library folders by section (Shortis, Videos, Music, Audiobooks, Audio Stories, Audio, Movies, Photos), by category or by profile, with a General / 18+ switch. |
+| Music | The [music player](#music-and-audiobook-players) and the library log. |
+| Audiobooks & Stories | The player for audiobooks, audio stories and other audio. |
+| TikShortis, Social & Photos | Shown when those apps are connected. See the README. |
+| Adshortis 18+, Adflix 18+ | Shown when they are switched on. See [the 18+ modules](#the-18-modules-adshortis-and-adflix). |
+| Profiles | [Creator profiles](#creator-profiles), merge suggestions and verified links. |
+| Review | Classify creators and items as General or 18+. |
+| Inbox | Items held for a decision. |
+| Duplicates | The Smart Duplicate Manager. See the README. |
+| Metadata & tags | Captions, tags and creator names, as a table or a triage queue. |
+| System | Settings, rules, cookies, notifications, the retry queue, destinations, storage and tools. |
+
+The classic interface still lives at `/classic/` as a fallback and is linked
+from System. The hub owns the share target (`/share`) and the app shortcuts
+(*Paste & grab*, *Queue*, *Music library*). Old deep links such as `/?tab=…`
+open the matching hub page, and `/hub/`, the hub's address before it became
+the start page, redirects to `/`. When a new version has been installed the
+hub shows *Grabbit was updated.* with a **Reload** button.
+
+### Where the classic settings are in the hub
+
+| Classic | Hub |
+|---|---|
+| Default download options | System → Downloads (shared with the classic view in the same browser) |
+| The download sheet | Download → **Advanced options** |
+| Playlists and subscriptions | Download (paste the playlist or profile link); saved playlists are listed there once one exists |
+| Schedule a download | Advanced options, for a single link |
+| Rules | System → Rules |
+| Cookies | System → Cookies |
+| Notifications | System → Notifications |
+| Retry queue | System → Retry |
+| Health and supported sites | System → Tools |
+| Download history | Queue & jobs |
+| Music library | Music → Library log |
+
+Two options exist only in the hub: **Download subtitles (.srt file)** and
+**Audio language**. A batch pasted into the hub is queued as one job per link.
+
+### The System page
+
+System has ten tabs: Overview, Routing, Downloads, Rules, Cookies,
+Notifications, Retry, Destinations, Storage and Tools. It replaces the earlier
+Settings, Distribution and Conversion pages, whose addresses open the matching
+tab.
+
+**New sources** are listed first. A site Grabbit has not seen before waits for
+a decision: *General*, *18+* or *Off*. A source that is known to be 18+ is not
+offered *General*, and *Off* leaves its downloads in Review. A decision applies
+to later downloads only; it does not reclassify what is already there.
+
+### Review
+
+Review lists creators and items that have no audience yet. Filter by kind
+(All, Creators, Items), by source or by search text, and decide one row at a
+time or with the keyboard (`G` general, `A` 18+, `Space`, `D`, `J`/`K`).
+Creators are also grouped by source and delivery history, and a suggested
+group can be confirmed as General in one step.
+
+For a filtered list there is also **All N general** and **All N 18+**, which
+classify every match of the current filter, on every page. If the number of
+matches changed after the page was drawn, the server refuses and asks you to
+look again. A decision cannot be undone from the *Latest decisions* list, and
+a classification only ever tightens.
+
+The general view of Review never shows 18+ decisions or counts. Creators whose
+files are all covered by a standing General source rule are left out of the
+queue.
+
+### Metadata & tags
+
+The page works on one audience at a time and opens on General. Besides the
+table it has a **Triage queue** that walks through items one at a time, with
+the chips *Needs tags*, *Needs caption*, *Has suggestions*, *Edited* and
+*All*. Suggestions come from the caption's hashtags and the site's own tags
+and are applied only when you click them. The tag cloud is grouped into your
+tags, site tags and hashtags, and a *Similar tags* list helps find spelling
+variants. Renaming a creator applies to the audience you are looking at.
+
+### Music and audiobook players
+
+**Music** has the tabs Home, Songs, Artists, Albums, Playlists, Search and
+Library log, and a switch between *My music* and *Kids*. A kids track cannot
+be added to a queue or a mix from the main library.
+
+A mini player stays at the bottom of every hub page. Tap it for the
+full-screen *Now playing* view: seek, shuffle, repeat, 30 seconds back or
+forward, like, volume, speed (0.5 to 2 times) and a sleep timer. Swipe the
+cover sideways for the next or previous track and down to minimise. The queue
+can be reordered by dragging, cleared, or saved as a playlist. **Start mix**
+builds a mix from a track, and a mix starts by itself when a music queue runs
+out (this can be switched off).
+
+**Library log** is the list of both music libraries with search, status
+filters, **Rescan libraries** and the pencil that retags and re-files a track
+in place (see [the music log](#the-music-log-and-do-i-already-have-this-song)).
+
+**Audiobooks & Stories** has the tabs Home, Audiobooks, Stories, Other audio
+and Search. Home starts with *Continue listening*. A book page shows the
+author, how much you have heard, the chapters, your bookmarks and **Mark
+finished**. Narrator, series and description are shown when the book folder
+has a `metadata.json`.
+
+Likes, resume positions, bookmarks and playlists are kept on the server
+(`DATA_DIR/audio-state.json`), so they follow you between devices. The
+position is saved about every ten seconds, and an item counts as finished at
+97 percent. Volume, speed and the autoplay choice stay in the browser.
+
+### Privacy mode and screenshots
+
+Open the privacy panel from the shield button, the sidebar's **Privacy**
+button or `Alt+Shift+P`.
+
+- **Privacy mode** blurs media, names or counts, or swaps media for icons.
+  The presets are *Safe share*, *Names only*, *Images only* and *Custom*. It
+  changes what is drawn on your screen and nothing else: it is not an access
+  control and does not change the General / 18+ view.
+- **Screenshot studio** captures the visible part, the full page, a region or
+  one card as PNG or JPEG. The preview lets you blur, crop and annotate before
+  you download, copy or share the picture.
+- **Live Show mode** keeps the masking on while you scroll or share your
+  screen, and it survives a reload. Masked videos pause; music keeps playing.
+  Tap the *Live privacy on* pill to stop.
+
+### The 18+ modules (Adshortis and Adflix)
+
+Both are listed under their own *18+* heading in the sidebar, and only when
+they are switched on.
+
+**Adshortis 18+** (`ADSHORTIS_MODE=native`) is a short-video module backed by
+the separate Adshortis application, reached through a gateway at `/api/ads`
+that forwards an allowlist of calls. The hub has its feed, Explore, liked
+clips, a creator directory, creator and person pages and settings. A user
+with the curate right can change a clip's genre from the player. Tags,
+playlists and upload have no page in the hub yet.
+
+**Adflix 18+** (`ADFLIX_LIBRARY`) is a film library viewer over a folder you
+mount, read as `<section>/<studio>/…` with `.nfo` files and posters. It has
+the tabs Home, Films, Studios, Performers, Genres, History, Favourites,
+Library and Metadata, a search, a watch page with *up next* and a queue, and
+it remembers favourites, what you have seen and where you stopped.
+
+- The **Library** tab is a library manager: all files, new files, files with
+  missing metadata, orphans, a rescan that reports what is new, changed and
+  removed, and CSV or JSON export.
+- The film list is scanned in the background and refreshed every
+  `ADFLIX_SCAN_TTL_MIN` minutes (default 60); the last list is served
+  meanwhile.
+- With `TPDB_API_KEY` set, the **Metadata** tab can look films, performers
+  and studios up in an external database. A match is applied only after you
+  confirm it. Without the key no request is made.
+- Grabbit does not write to the film library, with one opt-in exception:
+  `ADFLIX_AUTO_ORGANIZE=1` on a writable mount moves a film and its sidecar
+  files when its studio changes. It never overwrites a file.
+- The optional [Metadata Hub](metadata-hub.md) reader can fill gaps in
+  performer details.
 
 ### Media viewer
 
@@ -189,27 +344,51 @@ as [Navidrome](https://www.navidrome.org/), point the music destination at its
 library folder and Grabbit files each track into a clean, scannable tree:
 
 ```
-[Artist]/[Album (Year)]/[Artist] - [Album (Year)] - [Title].ext
+[Artist]/[Album (Year)]/[Artist] - [Album] - [NN] - [Title].ext
 ```
 
-(Artist and album repeat in the file name on purpose, so a track stays
-identifiable even if it ends up outside its folder.)
+This is the layout Lidarr uses, so both tools can share one library. Artist
+and album repeat in the file name on purpose, so a track stays identifiable
+even if it ends up outside its folder. An album without a known year gets a
+folder named after the album alone.
 
-**Audiobooks and audio stories get their own shelf.** The *Audiobooks /
-stories* destination is a separate library where every book or story lives in
-its own folder:
+`NN` is the track number on the album. Grabbit takes it from the first of
+these that answers: a single is track 1; the number you typed in the download
+sheet (**Track number on the album**); the number the site reports; a
+confident catalogue match on the same album. When none of them answers the
+track is filed as `00` and the number tag is left empty, so nothing is
+invented. Tracks saved before 3.2.20 keep their old names until you edit
+them.
 
-```
-[Author]/[Book]/[NN - ][Part].ext
-```
+If Grabbit cannot read an artist and a title for a track, and you did not type
+them either, the download fails with a message instead of being filed under a
+placeholder name. It can be retried.
 
-A story that arrives as a single file keeps the plain book name; a book that
+**Spoken word gets three shelves of its own.** Audiobooks, audio stories and
+other audio are separate destinations, each with its own folder:
+
+| Destination | Folder (default) | Layout |
+|---|---|---|
+| *Audiobooks* | `AUDIOBOOKS_DIR` (`audiobooks/` in the server library) | `[Author]/[Book]/[NN - ][Part].ext` |
+| *Audio stories* | `AUDIO_STORIES_DIR` (`audio-stories/`) | `[Show]/[Story].ext` |
+| *Other audio* | `AUDIO_OTHER_DIR` (`audio-other/`) | the same as audiobooks |
+
+A book that arrives as a single file keeps the plain book name; a book that
 comes as one long recording can be split on its chapters (**Split by chapters**
 in the download sheet), and each chapter lands as a numbered, individually
 tagged part of the same book. Adding a part later continues the numbering
 instead of overwriting part one, and Grabbit tries to save the source
 thumbnail as `cover.jpg` next to the book, which is what audiobook players
 look for (best effort: the save goes ahead without a cover if that fails).
+
+Audio stories are filed the way a podcast is: the show is the channel and each
+story is one episode in the show's folder. A story that is already there is
+not saved a second time.
+
+**Music and spoken-word libraries are general libraries.** A link from an 18+
+source is refused for all four, both when you submit it and again once the
+link has been resolved. If the audience check cannot run, nothing is saved.
+A source that is merely unclassified is allowed.
 
 **Auto or hand-picked metadata.** Leave tagging on **auto** and Grabbit names
 and tags the track for you. Prefer to curate it? Do it manually and pick the
@@ -320,11 +499,11 @@ current track count and the time of the last one.
 
 **Editing a track you already have.** Every row in the music list has a pencil
 button: it opens the same tag fields the download sheet uses — song title,
-artists, release type, album, date, genres (with the picker) and which library
-the track belongs to — but applies them to the file that is already on disk. No
+artists, release type, album, track number, date, genres (with the picker) and
+which library the track belongs to — but applies them to the file that is already on disk. No
 download happens: the tags are rewritten in place (cover art survives), the file
 is re-filed under the layout the new tags imply, the folders it left behind are
-removed if empty, and the music log follows along. The iTunes/Deezer lookup is
+removed if empty, and the music log follows along. The metadata lookup is
 available there too, so a badly tagged rip can be fixed from a database match,
 and the track's **description** is shown above the fields — the text embedded in
 the file, or failing that the source page's own description, which is where the
@@ -373,8 +552,11 @@ up only once the destination is Navidrome); that's noted per setting.
   - *Server library* — a plain folder library on the server.
   - *Navidrome (music)* — a tagged music library: audio only, filed by
     artist/album (see the naming scheme above).
-  - *Audiobooks / stories* — a tagged audiobook library: audio only, one folder
-    per book, filed by author/book (see the naming scheme above).
+  - *Audiobooks* — a tagged audiobook library: audio only, one folder per
+    book, filed by author/book (see the naming scheme above).
+  - *Audio stories* — audio only, filed as a show with one file per story.
+  - *Other audio* — audio only, for spoken word that is neither; filed like
+    audiobooks.
 
 - **Music library** — *shown only when Save to = Navidrome.* Which music library
   the audio lands in: *My music* or *Kids* (a separate library/instance).
@@ -462,8 +644,8 @@ batches, which tag each track automatically from its own metadata)*
 - **Source description** — a collapsible panel showing the original post's
   description, where the real song title often hides when the video title is
   clickbait.
-- **Metadata lookup (iTunes + Deezer)** — a dropdown of matches from a music
-  database; picking one fills every tag field below at once. The button beside it
+- **Metadata lookup (iTunes + Deezer + SoundCloud)** — a dropdown of matches
+  from three music catalogues; picking one fills every tag field below at once. The button beside it
   re-runs the search. Each row is marked by how well it answers: `✓` matched both
   the artist and the title, `≈` matched the artist and a title one typo away
   (found in that artist's own catalogue, so `Eyes Dem Open` still finds
@@ -538,6 +720,12 @@ their own. Swedish and English tracks are kept when the source has them
 are not fetched. Asking again for a video that is already saved adds the
 missing subtitle file and leaves the video alone. The choice is remembered in
 the browser. API parameter: `subfile=1`.
+
+Limits: the tick box is in the hub, not in the classic view. It works for
+sources that go through yt-dlp. At most four subtitle tracks are saved per
+video, and a track larger than 2 MB is skipped. A cut or split save gets no
+subtitle file, and with smart routing the file is saved only when the video
+ends up in the server library.
 
 **Audio language** — tick boxes in the advanced options, *shown only when
 the link has more than one audio track* (a dubbed film, an "enhanced speech"
@@ -933,6 +1121,8 @@ folders. A client never sends a path.
 | `library.adults` | adult | `dest=server&folder=adults` |
 | `library.music` | general | `dest=navidrome` |
 | `library.audiobooks` | general | `dest=audiobooks` |
+| `library.stories` | general | `dest=stories` |
+| `library.audio` | general | `dest=audio` |
 
 A `general` client can never be given an `adult` target, or the other way
 round. That rule is checked in code on every request, and a registry entry

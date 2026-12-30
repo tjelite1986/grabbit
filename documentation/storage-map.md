@@ -2,7 +2,7 @@
 
 Everything Grabbit remembers lives under `DATA_DIR` (`/data` in the image,
 `./data` outside Docker). Verified against commit `73547d3` by grepping
-`path.join(DATA_DIR, ...)`. This file lists names and roles only; it holds no
+`path.join(DATA_DIR, ...)`; the entries added since were listed at 3.2.22. This file lists names and roles only; it holds no
 paths from a real host and no secret values. Media directories are
 configured independently of `DATA_DIR` (see `documentation/configuration.md`).
 
@@ -42,7 +42,9 @@ them.
 | `push-subscriptions.json` | `server.js` | Web Push subscriptions (sensitive) |
 | `gda-clients.json` | `gda.js` (registry read/write), `gda-admin.js` (CLI) | Per-app API clients (sensitive) |
 | `sessions.json` | `sessions.js` | Revoked login session ids with their expiry; not snapshotted, so a restore cannot revive a revoked session |
-| `profiles.json` | `profiles.js`, `server.js` | Creator profiles |
+| `profiles.json` | `profiles.js`, `server.js` | Creator profiles, including verified links to creators in the connected apps |
+| `source-rules.json` | `server.js`, `source-rules.js` | The owner's General / 18+ / Off decision per source. Snapshotted daily |
+| `ads-seal-key.json` | `ads-links.js` | Key that seals Adshortis account links (sensitive). Snapshotted daily |
 | `inbox-settings.json` | `server.js`, `inbox.js` | Inbox settings |
 | `thumb-index.json` | `thumb-index.js`, `server.js` | Thumbnail provenance: which entries, jobs, items or previews each cached picture belongs to. `/api/thumb` serves or fetches only an indexed picture, to a view its strictest provenance allows. |
 
@@ -50,6 +52,13 @@ them.
 
 | Path | Owner | Notes |
 |------|-------|-------|
+| `audio-state.json` | `server.js`, `audio-state.js` | Music and audiobook player state: likes, resume positions, history, bookmarks, playlists |
+| `ads-logins.json`, `ads-mode.json` | `ads-links.js` | Adshortis links per login and the stored mode |
+| `adflix-state.json` | `server.js`, `adflix-state.js` | Adflix favourites, seen, resume positions, history |
+| `adflix-overrides.json`, `adflix-genres.json`, `adflix-library.json` | `server.js`, `adflix-overrides.js`, `adflix-genres.js`, `adflix-files.js` | Owner-confirmed metadata matches, genre preferences and local library edits |
+| `metadata-hub.json`, `metadata-hub-cache.json` | `metadata-hub.js` | Metadata Hub flag, links and fetched records. See `metadata-hub.md` |
+| `adflix-library-scan.json`, `adflix-performer-cache.json`, `adflix-studio-cache.json`, `adflix-image-cache/` | `server.js`, `adflix-*.js` | Regenerable Adflix caches: the last film scan, fetched performer and studio details, fetched pictures (5 MB per picture, no total limit) |
+| `disk-frames/` | `server.js` | Regenerable frames cut from local videos for profile galleries; unused ones are pruned after `DISK_FRAME_MAX_DAYS` (default 30) |
 | `downloaded.journal.jsonl` | `server.js`, `state-file.js` | Registry marks since the last compaction of `downloaded.json`, one fsynced JSON line each (`{"set":{...}}` / `{"del":[...]}`), replayed at boot and truncated when the registry is compacted (5 s after the first pending mark, at 500 pending, or on shutdown/snapshot/batch drain/manual mark). Not snapshotted: a snapshot compacts first, so it holds the whole registry. Holds source URLs and file names: **treat as sensitive**. |
 | `items.db` | `item-store.js` | SQLite (WAL). Migrations copy the DB first (`VACUUM INTO`). A newer DB than the code is refused. |
 | `dupes.db` | `dupe-store.js` | SQLite for the Duplicate Manager |
@@ -153,8 +162,9 @@ Exceptions:
   `/api/resolve?url=<a URL you downloaded>` and check that the JSON field
   `downloaded` is `true` (this resolves the URL online through its extractor).
 - Rolling back to an older image: `items.db` is refused if newer than the
-  code. `scripts/library-downgrade-v6.js` only downgrades the item schema from
-  v6 to v5 (covered by `test/library-downgrade.test.js`). Take a copy of
+  code. The item schema is v7. `scripts/library-downgrade-v7.js` downgrades it from
+  v7 to v6 and `scripts/library-downgrade-v6.js` from v6 to v5 (the latter is
+  covered by `test/library-downgrade.test.js`). Take a copy of
   `DATA_DIR` before upgrading.
 - Never delete or blanket-clean `DATA_DIR` to tidy after a test; remove only
   files the test created.

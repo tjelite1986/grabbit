@@ -4,7 +4,8 @@ Quickstart for a new developer (human or AI). Read this page first; it points
 to the rest. Rules that must never be broken live in `CLAUDE.md` (always loaded
 for Claude sessions). This file is documentation only and changes no behaviour.
 
-Facts below were checked against commit `73547d3`. Line numbers drift, so
+Facts below were checked against commit `73547d3`; the file table and the
+document index were updated at 3.2.22. Line numbers drift, so
 search by symbol name.
 
 ## What Grabbit is
@@ -20,7 +21,7 @@ TikShortis and Elitogram are separate apps reached through gateways.
 npm ci                                   # needs network; skip in offline sandboxes
 node --test test/smart-routing.test.js   # one focused file
 node --test test/guard-*.test.js         # guard tests; see documentation/test-contracts.md
-node --test test/                        # whole suite (npm test)
+npm test                                 # whole suite: node --test test/*.test.js
 ```
 
 Run the app locally with a password you know and disposable storage (never a
@@ -72,8 +73,8 @@ must also build and run on Node 20) and
 
 | What | Where |
 |------|-------|
-| Server, routes, job engine | `server.js` (about 10k lines; never read whole, see `documentation/claude-workflow.md`) |
-| Hub (start page, `/`) | `public/hub/index.html`, `public/hub/hub.js` (browser), `public/hub/hub.css`, plus `public/hub/dupes/`, `social/`, `tik/`. Root `hub.js` is server-side (dashboard counts), not the browser file |
+| Server, routes, job engine | `server.js` (about 15k lines; never read whole, see `documentation/claude-workflow.md`) |
+| Hub (start page, `/`) | `public/hub/index.html`, `public/hub/hub.js` (browser), `public/hub/hub.css`, plus `public/hub/dupes/`, `social/`, `tik/`, `ads/` and `shared/`, and one file per page model (`dashboard.js`, `download.js`, `system.js`, `review.js`, `metadata.js`, `audio.js`, `adflix.js`, `privacy.js`). Root `hub.js` is server-side (dashboard counts), not the browser file |
 | Classic UI (`/classic/`) | `public/index.html` (about 5k lines, vanilla SPA) |
 | Service worker, PWA manifest | `public/sw.js`, `public/manifest.webmanifest` |
 | Site extractors | `extractors/index.js` (auto-loads every `.js` file in `extractors/` except `index.js`, `generic.js`, `util.js`) and one file per site |
@@ -204,4 +205,4 @@ are kept on purpose; installed apps and push notifications still use them.
 | `documentation/music-library-rules.md` | Music and library rules (moved from `CLAUDE.md`) |
 | `documentation/claude-workflow.md` | Token-efficient working method |
 | `documentation/test-contracts.md` | Guard tests: what they protect, how to run them, known gaps |
-| `documentation/architecture.md`, `configuration.md`, `installation.md`, `user-guide.md` | Product docs |
+| `documentation/architecture.md`, `configuration.md`, `installation.md`, `user-guide.md`, `metadata-hub.md` | Product docs |

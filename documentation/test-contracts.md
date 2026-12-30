@@ -10,7 +10,7 @@ behaviour: fix the code, or get the owner's decision before changing the test.
 
 ```bash
 npm ci                                    # once, needs network
-node --test test/                         # whole suite (npm test), about 1 minute
+npm test                                  # whole suite: node --test test/*.test.js
 node --test test/guard-*.test.js          # guard tests only, about 25 seconds
 node --test test/guard-http.test.js       # one area
 ```
@@ -23,9 +23,9 @@ words `not ok` (a known gap prints `not ok ... # TODO`, see below).
 
 | Command | Expected summary |
 |---------|------------------|
-| `node --test test/guard-*.test.js` | `tests 92`, `pass 92`, `fail 0`, `skipped 0`, `todo 0` |
-| `node --test test/known-gaps.test.js` | `tests 2`, `pass 0`, `fail 0`, `todo 2` |
-| `node --test test/` | `fail 0` and `todo 2`. `skipped` depends on the machine: 1 where `onnxruntime-node` is installed (the ONNX-missing test skips), 0 where it is not |
+| `node --test test/guard-*.test.js` | `tests 100`, `pass 100`, `fail 0`, `skipped 0`, `todo 0` (at 3.2.22) |
+| `node --test test/known-gaps.test.js` | `tests 1`, `pass 1`, `fail 0`, `todo 0` (no gap is open) |
+| `npm test` | `fail 0` and `todo 0`. `skipped` depends on the machine: some tests skip without `ffmpeg`, `nice`/`ionice` or `onnxruntime-node`, and the ONNX-missing test skips where it is installed |
 
 `todo` is not a failure. `skipped` is not a failure either.
 
@@ -94,7 +94,8 @@ not ok 4 - KNOWN GAP Dn: <desired behaviour>
    assertion). This is a real failure and the run exits 1. A broken harness
    never passes for an open gap.
 
-Quick check that all five gaps are open, for a handoff or CI:
+No gap is open at 3.2.22, so the check below prints 0 today. With gaps open
+(five, when this was written) it is the quick check for a handoff or CI:
 
 ```bash
 node --test test/known-gaps.test.js 2>&1 | grep -c '^not ok .*# TODO D[0-9] open owner decision'   # must print 5
