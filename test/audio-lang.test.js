@@ -68,6 +68,25 @@ test('videoFormat: a language pins the audio track and never falls back to anoth
   for (const alt of A.videoFormat(720, 'en').split('/')) assert.match(alt, /\[language=en\]/);
 });
 
+test('several languages: one merge, in the order picked, and only with --audio-multistreams', () => {
+  assert.equal(A.parseAudioLang('sv, en,sv,x]y'), 'sv,en');
+  assert.equal(A.parseAudioLang('a,b,c,d,e,f'), 'a,b,c,d');
+  assert.equal(A.videoFormat(null, 'sv,en'), 'bv+ba[language=sv]+ba[language=en]');
+  assert.equal(
+    A.videoFormat(720, 'sv,en'),
+    'bv[height<=720]+ba[language=sv]+ba[language=en]/bv+ba[language=sv]+ba[language=en]',
+  );
+  assert.deepEqual(A.multiArgs('sv,en'), ['--audio-multistreams']);
+  assert.deepEqual(A.multiArgs('sv'), []);
+  assert.deepEqual(A.multiArgs(null), []);
+  assert.equal(A.first('sv,en'), 'sv');
+  assert.equal(A.first(null), null);
+  assert.equal(A.isMulti('sv,en'), true);
+  assert.equal(A.isMulti('sv'), false);
+  // An audio extraction is one track.
+  assert.equal(A.audioFormat('en,sv'), 'ba[language=en]/b[language=en]');
+});
+
 test('audioFormat', () => {
   assert.equal(A.audioFormat(null), 'ba/b');
   assert.equal(A.audioFormat('en'), 'ba[language=en]/b[language=en]');
@@ -77,7 +96,12 @@ test('wiring: alang reaches every params-driven yt-dlp download', () => {
   const server = read('server.js');
   assert.match(server, /audioLang: AUDIO_LANG\.parseAudioLang\(req\.query\.alang\)/);
   assert.match(server, /audioLangs: Array\.isArray\(job\.audioLangs\) \? job\.audioLangs : \[\]/);
-  assert.equal(server.match(/audioLang: params\.audioLang/g).length, 5);
+  // The server-library save and the audio extraction get the pick as given;
+  // the paths that remux the file themselves get its first track only.
+  assert.equal(server.match(/audioLang: params\.audioLang/g).length, 2);
+  assert.equal(server.match(/audioLang: AUDIO_LANG\.first\(params\.audioLang\)/g).length, 3);
+  assert.match(server, /\|\| AUDIO_LANG\.isMulti\(params\.audioLang\)\);/);
+  assert.match(server, /\.\.\.AUDIO_LANG\.multiArgs\(opts\.audioLang\),/);
   assert.equal(server.match(/AUDIO_LANG\.videoFormat\(q, opts\.audioLang\)/g).length, 2);
   assert.equal(server.match(/AUDIO_LANG\.audioFormat\(opts\.audioLang\)/g).length, 2);
   assert.match(read('extractors/generic.js'), /job\.audioLangs = listAudioLangs\(info\)/);
@@ -91,4 +115,11 @@ test('hub sheet: alang is sent for one link, never for a batch', () => {
   assert.equal('alang' in DL.sheetParams('server', sheet, { batch: true }).params, false);
   assert.equal('alang' in DL.sheetParams('server', DL.sheetDefaults({})).params, false);
   assert.equal('alang' in DL.sheetParams('server', { ...sheet, alang: 'en]/b' }).params, false);
+  // Several tracks: a server-library video only, the first pick elsewhere.
+  const multi = { ...sheet, alang: 'sv,en,sv,a,b,c' };
+  assert.equal(DL.sheetParams('server', multi).params.alang, 'sv,en,a,b');
+  assert.equal(DL.sheetParams('smart', multi).params.alang, 'sv');
+  assert.equal(DL.sheetParams('main', multi).params.alang, 'sv');
+  assert.equal(DL.sheetParams('server', { ...multi, audioOnly: true }).params.alang, 'sv');
+  assert.equal(DL.MAX_AUDIO_LANGS, A.MAX_PICK);
 });

@@ -18,6 +18,8 @@
   const QUALITIES = ['', '2160', '1440', '1080', '720', '480', '360'];
   const CONTAINERS = ['mp4', 'mkv', 'webm'];
   const AUDIO_FORMATS = ['best', 'm4a', 'mp3', 'opus', 'flac', 'wav', 'vorbis', 'aac', 'alac'];
+  // Audio tracks one file may carry (the server's MAX_PICK).
+  const MAX_AUDIO_LANGS = 4;
   const AUDIO_BITRATES = ['', '320', '256', '192', '160', '128', '96'];
   const SPONSOR_MODES = ['', 'remove', 'mark'];
   const NAV_LIBS = ['main', 'kids'];
@@ -136,7 +138,14 @@
     if (vis.container && CONTAINERS.includes(s.container) && s.container !== 'mp4') p.container = s.container;
     if (vis.thumb && s.thumb) p.thumb = '1';
     if (vis.subs && s.subs) p.subs = '1';
-    if (vis.audioLang && /^[A-Za-z0-9][A-Za-z0-9_-]{0,34}$/.test(text(s.alang))) p.alang = text(s.alang);
+    if (vis.audioLang) {
+      // Ticked languages in order. Several tracks in one file is a server
+      // library video save; anything else gets the first one.
+      const langs = text(s.alang).split(',').map((l) => l.trim())
+        .filter((l, i, all) => /^[A-Za-z0-9][A-Za-z0-9_-]{0,34}$/.test(l) && all.indexOf(l) === i)
+        .slice(0, vis.container ? MAX_AUDIO_LANGS : 1);
+      if (langs.length) p.alang = langs.join(',');
+    }
     if (vis.sponsor && SPONSOR_MODES.includes(s.sponsor) && s.sponsor) p.sponsor = s.sponsor;
     if (vis.audioFormat) {
       if (AUDIO_FORMATS.includes(s.afmt)) p.afmt = s.afmt;
@@ -385,7 +394,7 @@
   }
 
   const api = {
-    AUDIO_DESTS, BOOK_DESTS, QUALITIES, CONTAINERS, AUDIO_FORMATS, AUDIO_BITRATES,
+    AUDIO_DESTS, BOOK_DESTS, QUALITIES, CONTAINERS, AUDIO_FORMATS, AUDIO_BITRATES, MAX_AUDIO_LANGS,
     SPONSOR_MODES, NAV_LIBS, RELEASES, HISTORY_FILTERS,
     isAudioDest, isBookDest, sheetDefaults, visibleFields, sheetParams,
     historyKind, historyRows, playlistRow, searchRows, healthGroups, siteRows,

@@ -9,6 +9,8 @@
 // argv element, so nothing else (brackets, quotes, slashes) may get in.
 const LANG_RE = /^[A-Za-z0-9][A-Za-z0-9_-]{0,34}$/;
 const MAX_LANGS = 30;
+// How many tracks one file may be asked to carry.
+const MAX_PICK = 4;
 const MAX_NAME = 60;
 
 const safeLang = (lang) => (typeof lang === 'string' && LANG_RE.test(lang) ? lang : null);
@@ -45,8 +47,24 @@ function listAudioLangs(info) {
   return langs.slice(0, MAX_LANGS).map((lang) => ({ lang, name: seen.get(lang) || null }));
 }
 
-// The alang= request parameter: a safe tag, or null for "the source's default".
-const parseAudioLang = (value) => safeLang(typeof value === 'string' ? value.trim() : value);
+// The alang= request parameter: one tag or a comma-separated list of them
+// (several tracks in one file, the first is the default track), normalised to
+// "a,b,c"; null for "the source's default". Entries that are not a plain tag
+// are dropped.
+function parseAudioLang(value) {
+  if (typeof value !== 'string') return null;
+  const out = [];
+  for (const part of value.split(',')) {
+    const l = safeLang(part.trim());
+    if (l && !out.includes(l)) out.push(l);
+  }
+  return out.length ? out.slice(0, MAX_PICK).join(',') : null;
+}
+
+// A parsed choice as a list, and its first (default) track.
+const pickList = (lang) => (parseAudioLang(lang) || '').split(',').filter(Boolean);
+const first = (lang) => pickList(lang)[0] || null;
+const isMulti = (lang) => pickList(lang).length > 1;
 
 // -f for a video download. Without a language this is the selector Grabbit
 // has always used. With one, the video part is video-only ("bv", not "bv*"):
@@ -54,19 +72,30 @@ const parseAudioLang = (value) => safeLang(typeof value === 'string' ? value.tri
 // already carries audio would silently win over the chosen track. There is
 // no fallback to another language - a track that is not there fails the job
 // instead of saving the wrong one.
+//
+// Several languages become one merge of the video and each track, in the
+// order picked; it needs --audio-multistreams (multiArgs) or yt-dlp keeps
+// only the first.
 function videoFormat(quality, lang) {
   const cap = quality ? `[height<=${quality}]` : '';
-  const l = safeLang(lang);
-  if (!l) return quality ? `bv*${cap}+ba/b${cap}/bv*+ba/b` : 'bv*+ba/b';
-  const sel = `[language=${l}]`;
+  const picks = pickList(lang);
+  if (!picks.length) return quality ? `bv*${cap}+ba/b${cap}/bv*+ba/b` : 'bv*+ba/b';
+  if (picks.length > 1) {
+    const tracks = picks.map((l) => `ba[language=${l}]`).join('+');
+    return quality ? `bv${cap}+${tracks}/bv+${tracks}` : `bv+${tracks}`;
+  }
+  const sel = `[language=${picks[0]}]`;
   const any = `bv+ba${sel}/b${sel}`;
   return quality ? `bv${cap}+ba${sel}/b${cap}${sel}/${any}` : any;
 }
 
-// -f for an audio extraction.
+// Extra yt-dlp arguments a video download with several tracks needs.
+const multiArgs = (lang) => (isMulti(lang) ? ['--audio-multistreams'] : []);
+
+// -f for an audio extraction: one track, the first picked.
 function audioFormat(lang) {
-  const l = safeLang(lang);
+  const l = first(lang);
   return l ? `ba[language=${l}]/b[language=${l}]` : 'ba/b';
 }
 
-module.exports = { listAudioLangs, parseAudioLang, videoFormat, audioFormat, MAX_LANGS };
+module.exports = { listAudioLangs, parseAudioLang, videoFormat, audioFormat, multiArgs, first, isMulti, MAX_LANGS, MAX_PICK };

@@ -12226,7 +12226,7 @@ async function produceEliteVideo(job, meta, params, onProgress) {
   try {
     if (!skipImport) fs.mkdirSync(destDir, { recursive: true });
     if (meta.kind === 'direct') await downloadDirect(meta, tmpPath, { onProgress });
-    else await downloadYtdlp(meta, tmpPath, { quality: params.quality, audioLang: params.audioLang, onProgress, extraArgs: params.extraArgs });
+    else await downloadYtdlp(meta, tmpPath, { quality: params.quality, audioLang: AUDIO_LANG.first(params.audioLang), onProgress, extraArgs: params.extraArgs });
     setJob(job, { phase: 'processing', percent: 100 });
     await embedMetadata(tmpPath, buildPath, meta, params.web, 'mp4');
     if (!skipImport) commitDrop(params.channel, meta, destDir, buildPath, finalPath, sidecarName, sidecar);
@@ -12319,7 +12319,7 @@ async function produceServerVideo(job, meta, params, onProgress) {
   // mux + embed the final file and skip the mp4-only ffmpeg remux. Direct
   // extractors (no yt-dlp) can't do this, so they always take the mp4 path.
   const advanced =
-    meta.kind === 'ytdlp' && (container !== 'mp4' || params.embedThumb || params.embedSubs || params.sponsorblock);
+    meta.kind === 'ytdlp' && (container !== 'mp4' || params.embedThumb || params.embedSubs || params.sponsorblock || AUDIO_LANG.isMulti(params.audioLang));
   const ext = advanced ? container : 'mp4';
   const outName = `${stem}.${ext}`;
   const libPath = path.join(dir, outName);
@@ -12357,12 +12357,18 @@ async function produceServerVideo(job, meta, params, onProgress) {
         extraArgs: params.extraArgs,
       });
       setJob(job, { phase: 'processing', percent: 100 });
+      // Several audio tracks: name them and leave only the first as default.
+      const named = await nameAudioTracks(tmpPath, container, params.audioLang, meta);
       // copy (not rename) — tmp and the library mount may be different devices;
       // the finally block removes tmpPath.
-      fs.copyFileSync(tmpPath, libPath);
+      try {
+        fs.copyFileSync(named || tmpPath, libPath);
+      } finally {
+        if (named) fs.rmSync(named, { force: true });
+      }
     } else {
       if (meta.kind === 'direct') await downloadDirect(meta, tmpPath, { onProgress });
-      else await downloadYtdlp(meta, tmpPath, { quality: params.quality, audioLang: params.audioLang, onProgress, extraArgs: params.extraArgs });
+      else await downloadYtdlp(meta, tmpPath, { quality: params.quality, audioLang: AUDIO_LANG.first(params.audioLang), onProgress, extraArgs: params.extraArgs });
       setJob(job, { phase: 'processing', percent: 100 });
       await embedMetadata(tmpPath, libPath, meta, false);
     }
@@ -12661,7 +12667,7 @@ async function produceCut(job, meta, params, onProgress) {
       afmt: params.afmt,
       aq: params.aq,
       quality: params.quality,
-      audioLang: params.audioLang,
+      audioLang: AUDIO_LANG.first(params.audioLang),
       container: params.container,
       embedThumb: params.embedThumb,
       embedSubs: params.embedSubs,
@@ -13925,6 +13931,7 @@ function downloadYtdlpRaw(job, dest, opts = {}) {
       ...ck.args,
       '-f',
       fmt,
+      ...AUDIO_LANG.multiArgs(opts.audioLang),
       ...(isTikTok ? ['-S', 'vcodec:h264'] : []),
       '--merge-output-format',
       opts.container || 'mp4',
@@ -14084,6 +14091,44 @@ function thumbFallbackLogger(job) {
       console.warn(`thumbnail fallback: retry failed too: ${url} (${firstErrorLine(ev.retryError)})`);
     }
   };
+}
+
+// A file yt-dlp merged with several audio tracks has every track flagged as
+// default and none named, so two tracks in one language ("Svenska" and
+// "Svenska (Tydligare tal)") cannot be told apart in a player. Rewrites the
+// file (stream copy) next to itself with the picked order's first track as
+// the only default and each track titled with the source's own name for it.
+// Resolves with the new path, or null when there is nothing to do or ffmpeg
+// failed - the merged file is still a good download, so the caller keeps it.
+function nameAudioTracks(file, container, audioLang, meta) {
+  if (!AUDIO_LANG.isMulti(audioLang)) return Promise.resolve(null);
+  const names = new Map((Array.isArray(meta && meta.audioLangs) ? meta.audioLangs : []).map((a) => [a.lang, a.name]));
+  const out = `${file}.tracks`;
+  const args = ['-v', 'error', '-y', '-i', file, '-map', '0', '-c', 'copy', '-disposition:a', '0', '-disposition:a:0', 'default'];
+  AUDIO_LANG.parseAudioLang(audioLang).split(',').forEach((lang, i) => {
+    const title = String(names.get(lang) || lang).slice(0, 60);
+    // mp4 shows handler_name, Matroska shows title.
+    args.push(`-metadata:s:a:${i}`, `title=${title}`, `-metadata:s:a:${i}`, `handler_name=${title}`);
+  });
+  args.push('-f', container === 'mkv' ? 'matroska' : container === 'webm' ? 'webm' : 'mp4', out);
+  return new Promise((resolve) => {
+    const fail = (why) => {
+      console.warn(`audio tracks: could not name the tracks of ${meta && meta.url}: ${why}`);
+      fs.rmSync(out, { force: true });
+      resolve(null);
+    };
+    const p = spawn(FFMPEG, args);
+    const timedOut = guardChild(p, 'ffmpeg');
+    let err = '';
+    p.stderr.on('data', (d) => { err = (err + d).slice(-2000); });
+    p.on('error', (e) => fail(e.message));
+    p.on('close', (code) => {
+      let size = 0;
+      try { size = fs.statSync(out).size; } catch { /* no output */ }
+      if (code === 0 && size > 0) return resolve(out);
+      fail(timedOut() || err.trim().split('\n').pop() || `ffmpeg exited ${code}`);
+    });
+  });
 }
 
 function downloadYtdlp(job, dest, opts = {}) {

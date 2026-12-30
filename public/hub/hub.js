@@ -872,6 +872,32 @@
     atInput.addEventListener('change', () => { sheet.at = atInput.value; });
     sheet.atInput = atInput;
 
+    // Audio language: a tick box per track of the resolved link. Nothing
+    // ticked leaves the choice to the source; the first one ticked is the
+    // default track, and sheet.alang keeps the order ("sv,en").
+    const langBox = h('div', { class: 'adv-langs' });
+    const langField = h('div', { class: 'adv-field' },
+      h('span', { class: 'adv-label' }, 'Audio language'), langBox,
+      h('span', { class: 'adv-hint' }, 'None ticked = the source decides. Several tracks in one file: server library video only, the first ticked is the default track; elsewhere only the first is used.'));
+    fields.alang = langField;
+    function paintLangs() {
+      const picks = String(sheet.alang || '').split(',').filter(Boolean);
+      langBox.replaceChildren(...audioLangs.map((a) => {
+        const at = picks.indexOf(a.lang);
+        const box = h('input', { type: 'checkbox', checked: at >= 0, disabled: at < 0 && picks.length >= DL.MAX_AUDIO_LANGS });
+        box.addEventListener('change', () => {
+          const next = picks.filter((l) => l !== a.lang);
+          if (box.checked) next.push(a.lang);
+          sheet.alang = next.join(',');
+          paintLangs();
+          sync();
+        });
+        const label = a.name ? `${a.name} (${a.lang})` : audioLangLabel(a.lang);
+        return h('label', { class: 'adv-check' }, box,
+          h('span', null, label, at === 0 && picks.length > 1 ? h('span', { class: 'adv-hint' }, ' - default track') : null));
+      }));
+    }
+
     const body = h('div', { class: 'adv-body', hidden: true },
       ruleNote,
       h('div', { class: 'adv-grid' },
@@ -886,7 +912,7 @@
         select('aq', 'Audio bitrate', aqOpts)),
       check('thumb', 'Embed thumbnail', 'Cover art inside the file'),
       check('subs', 'Embed subtitles', 'When the source has them'),
-      select('alang', 'Audio language', [['', 'Default']], 'This link has more than one audio track'),
+      langField,
       select('sponsor', 'SponsorBlock', [['', 'Off'], ['remove', 'Remove segments'], ['mark', 'Keep, mark as chapters']]),
       field('folder', 'Library folder', folderSelect),
       text('newFolder', 'New folder name', 'my-folder'),
@@ -940,7 +966,7 @@
       // would be asked for a track it may not have.
       const langFor = extractUrls(getInput());
       const langOk = vis.audioLang && audioLangs.length > 1 && langFor.length === 1 && langFor[0] === langsFor;
-      if (!langOk && sheet.alang) setField('alang', '');
+      if (!langOk && sheet.alang) { sheet.alang = ''; paintLangs(); }
       show('alang', langOk);
       show('sponsor', vis.sponsor);
       show('folder', vis.folder);
@@ -969,9 +995,8 @@
     function applyAudioLangs(url, d) {
       langsFor = url;
       audioLangs = (Array.isArray(d && d.audioLangs) ? d.audioLangs : []).filter((a) => a && typeof a.lang === 'string');
-      sheet.alangInput.replaceChildren(h('option', { value: '' }, 'Default'),
-        ...audioLangs.map((a) => h('option', { value: a.lang }, a.name ? `${a.name} (${a.lang})` : audioLangLabel(a.lang))));
-      setField('alang', '');
+      sheet.alang = '';
+      paintLangs();
     }
     function linkChanged() {
       clearTimeout(langTimer);
