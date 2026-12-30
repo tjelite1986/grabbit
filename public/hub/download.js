@@ -235,6 +235,36 @@
   }
 
   // --- Playlists --------------------------------------------------------------
+  // The /api/music-meta query for the sheet's lookup, Classic's musicLookup:
+  // artist and title from the tag fields, the channel alongside (it is often
+  // the catalogue's artist name when the credit line is shorter), the source
+  // title as `q` when the fields carry no credit of their own (the server
+  // reads the credit line out of it), and the video's tags for the genre fallback. A typed
+  // free-text query replaces all of that: it goes alone as `q`, so a search
+  // for something else is not pulled back towards the source's channel.
+  // Returns '' when there is nothing to search for.
+  function musicMetaQuery({ query = '', artist = '', title = '', channel = '', sourceTitle = '', tags = [] } = {}) {
+    const text = (v) => String(v == null ? '' : v).trim().slice(0, 200);
+    const p = new URLSearchParams();
+    const free = text(query);
+    if (free) {
+      p.set('q', free);
+    } else {
+      // A title field still holding the untouched source title (the sheet
+      // prefills it when the source names no track) is a raw video title:
+      // it goes as `q` like an empty field would, never as `title`.
+      const raw = !text(artist) && text(title) === text(sourceTitle);
+      if (text(artist)) p.set('artist', text(artist));
+      if (text(title) && !raw) p.set('title', text(title));
+      if (text(channel)) p.set('channel', text(channel));
+      if (!text(artist) && (raw || !text(title)) && text(sourceTitle)) p.set('q', text(sourceTitle));
+    }
+    if (![...p.keys()].length) return '';
+    const list = (Array.isArray(tags) ? tags : []).map(text).filter(Boolean).slice(0, 20);
+    if (list.length) p.set('tags', list.join(';'));
+    return p.toString();
+  }
+
   // One saved playlist row: the music-library switch and the failure
   // counters Classic showed as chips, with the same words.
   function playlistRow(p) {
@@ -396,7 +426,7 @@
   const api = {
     AUDIO_DESTS, BOOK_DESTS, QUALITIES, CONTAINERS, AUDIO_FORMATS, AUDIO_BITRATES, MAX_AUDIO_LANGS,
     SPONSOR_MODES, NAV_LIBS, RELEASES, HISTORY_FILTERS,
-    isAudioDest, isBookDest, sheetDefaults, visibleFields, sheetParams,
+    isAudioDest, isBookDest, sheetDefaults, visibleFields, sheetParams, musicMetaQuery,
     historyKind, historyRows, playlistRow, searchRows, healthGroups, siteRows,
   };
   root.GrabbitDownload = api;

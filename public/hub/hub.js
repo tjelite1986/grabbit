@@ -661,6 +661,12 @@
     let foldersLoaded = false;
     let genresLoaded = false;
     let musicCandidates = [];
+    let musicLookupToken = 0;
+    // The resolved link's own channel, title and tags (they widen the
+    // metadata search), and the link the automatic search last ran for.
+    let musicSource = { creator: '', title: '', tags: [] };
+    let musicSourceFor = '';
+    let musicLookedUpFor = '';
     let prefilledFor = '';
     let prefillPromise = null;
     let descText = '';
@@ -785,14 +791,28 @@
       const c = musicCandidates[Number(musicPick.value)];
       if (c) applyCandidate(c, true);
     });
-    const musicLookup = async () => {
-      const p = new URLSearchParams();
-      if (String(sheet.musicArtists || '').trim()) p.set('artist', sheet.musicArtists.trim());
-      if (String(sheet.musicTitle || '').trim()) p.set('title', sheet.musicTitle.trim());
-      if (![...p.keys()].length) return toast('Type a song title or artist first');
+    // What the search sends is built in download.js (musicMetaQuery):
+    // the tag fields plus the source's channel and tags, or the free-text
+    // box alone. `auto` is the search the sheet runs by itself when it
+    // opens on a music link; it stays quiet when there is nothing to send.
+    const musicLookup = async ({ query = '', auto = false } = {}) => {
+      const qs = DL.musicMetaQuery({
+        query,
+        artist: sheet.musicArtists,
+        title: sheet.musicTitle,
+        channel: musicSource.creator,
+        sourceTitle: musicSource.title,
+        tags: musicSource.tags,
+      });
+      if (!qs) {
+        if (!auto) toast('Type a song title or artist first');
+        return;
+      }
+      const token = ++musicLookupToken;
       musicPick.replaceChildren(h('option', { value: '' }, 'Searching...'));
       try {
-        const d = await api(`/api/music-meta?${p}`);
+        const d = await api(`/api/music-meta?${qs}`);
+        if (token !== musicLookupToken) return;
         musicCandidates = d.candidates || [];
         musicPick.replaceChildren(
           h('option', { value: '' }, musicCandidates.length ? 'Pick a match...' : 'No matches'),
@@ -807,10 +827,28 @@
           setField('musicGenres', d.tagGenres.join(', '));
         }
       } catch (err) {
+        if (token !== musicLookupToken) return;
         musicPick.replaceChildren(h('option', { value: '' }, 'Lookup failed'));
-        toast(err.message);
+        if (!auto) toast(err.message);
       }
     };
+    // Free-text search: for when the source's own title and artist lead
+    // nowhere. It never touches the tag fields; a row picked from the
+    // result does. Enter must not submit the download form around it.
+    const musicQuery = h('input', {
+      class: 'field', type: 'search', autocomplete: 'off',
+      placeholder: 'Artist - Title', 'aria-label': 'Search the music databases',
+    });
+    const musicQueryGo = () => {
+      const query = musicQuery.value.trim();
+      if (!query) return toast('Type what to search for first');
+      musicLookup({ query });
+    };
+    musicQuery.addEventListener('keydown', (e) => {
+      if (e.key !== 'Enter') return;
+      e.preventDefault();
+      musicQueryGo();
+    });
 
     // Genre picker from the library vocabulary, Classic's chips.
     const genreBox = h('div', { class: 'adv-genres', hidden: true });
@@ -921,7 +959,12 @@
       h('div', { class: 'adv-block', 'data-adv': 'music' },
         field('musicPick', 'Metadata lookup (iTunes + Deezer + SoundCloud)',
           h('span', { class: 'adv-pair' }, musicPick,
-            h('button', { class: 'btn ghost small', type: 'button', onclick: musicLookup }, 'Search again'))),
+            h('button', { class: 'btn ghost small', type: 'button', onclick: () => musicLookup() }, 'Search again')),
+          'Searches with the song title and artist below'),
+        field('musicQuery', 'Search for something else',
+          h('span', { class: 'adv-pair' }, musicQuery,
+            h('button', { class: 'btn ghost small', type: 'button', onclick: musicQueryGo }, 'Search')),
+          'Free text; picking a match fills the fields'),
         h('div', { class: 'adv-grid' },
           text('musicTitle', 'Song title'),
           text('musicArtists', 'Artists / group (comma-separated)', 'Artist 1, Artist 2'),
@@ -985,6 +1028,13 @@
       show('musicAlbum', vis.music && sheet.musicRelease !== 'single');
       show('musicTrack', vis.music && sheet.musicRelease !== 'single');
       show('bookPart', vis.book && !sheet.split);
+      // Classic searched as soon as its sheet opened on a music link: once
+      // per resolved link, whenever the music fields are on screen (also
+      // when the destination is switched to the music library later).
+      if (engaged && vis.music && musicSourceFor && musicLookedUpFor !== musicSourceFor) {
+        musicLookedUpFor = musicSourceFor;
+        musicLookup({ auto: true });
+      }
       if (engaged && vis.folder) loadFolders();
     }
 
@@ -1043,6 +1093,12 @@
       setEmpty('bookPart', m.track || d.title);
       setEmpty('bookDate', m.year ? String(m.year) : '');
       setEmpty('bookGenres', m.genre);
+      musicSource = {
+        creator: String(d.creator || ''),
+        title: String(d.title || ''),
+        tags: Array.isArray(d.tags) ? d.tags : [],
+      };
+      musicSourceFor = urls[0];
       applyAudioLangs(urls[0], d);
       descText = String(d.description || '').trim();
       if (descText) descBox.querySelector('pre').textContent = descText;

@@ -658,6 +658,11 @@ batches, which tag each track automatically from its own metadata)*
   title itself (`Artist – Track (Official 2026)`), so a track that only ever
   existed on its artist's channel still arrives tagged. If no database knows it
   either, the genre field falls back to the genres named in the video's own tags.
+  In the hub the search runs by itself when Advanced options is opened on a
+  single link with the music library as the destination, and a second box,
+  **Search for something else**, takes free text (`Artist - Title`) when the
+  source's own title leads nowhere. That search leaves the tag fields alone
+  until a match is picked.
 - **Song title** — the track title tag.
 - **Artists / group (comma-separated)** — one or more artists.
 - **Release type** — *Album*, *Single* or *EP*. A *Single* has no album and is

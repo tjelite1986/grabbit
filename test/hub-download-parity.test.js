@@ -286,7 +286,7 @@ test('download.js is in the shell, revalidated and loaded before hub.js', () => 
   const at = html.indexOf('<script src="/hub/download.js">');
   assert.ok(at > 0 && at < html.indexOf('<script src="/hub/hub.js">'));
   assert.match(read('public/sw.js'), /'\/hub\/download\.js'/);
-  assert.match(read('public/sw.js'), /const CACHE = 'grabbit-v64';/);
+  assert.match(read('public/sw.js'), /const CACHE = 'grabbit-v65';/);
   assert.match(read('server.js'), /'download\.js',/);
   // Pure model: no fetching, no storage, no markup building.
   const src = read('public/hub/download.js').replace(/^\s*\/\/.*$/gm, '');
@@ -298,4 +298,39 @@ test('the P3c CSS wraps instead of overflowing at phone width', () => {
   assert.match(hubCss, /\.adv-pair \{ display: flex; flex-wrap: wrap;/);
   assert.match(hubCss, /\.site-search \{ display: flex; flex-wrap: wrap;/);
   assert.match(hubCss, /@media \(max-width: 560px\) \{\n  \.adv-grid \{ grid-template-columns: 1fr; \}/);
+});
+
+test('metadata lookup query: fields, channel and tags like Classic, free text alone', () => {
+  const q = (o) => Object.fromEntries(new URLSearchParams(DL.musicMetaQuery(o)));
+  // Fields filled: artist + title, the channel alongside, tags capped at 20.
+  assert.deepEqual(
+    q({ artist: ' Some Artist ', title: 'Some Song', channel: 'SOME ARTIST MUSIC', sourceTitle: 'x', tags: ['dnb', '', 'neurofunk'] }),
+    { artist: 'Some Artist', title: 'Some Song', channel: 'SOME ARTIST MUSIC', tags: 'dnb;neurofunk' });
+  const many = Array.from({ length: 30 }, (_, i) => `t${i}`);
+  assert.equal(q({ title: 'Song', tags: many }).tags.split(';').length, 20);
+  // No credit in the fields: the source title goes as q, never as title.
+  assert.deepEqual(
+    q({ channel: 'Chan', sourceTitle: 'Artist - Song (Official Video)' }),
+    { channel: 'Chan', q: 'Artist - Song (Official Video)' });
+  assert.deepEqual(
+    q({ title: 'Artist - Song (Official Video)', channel: 'Chan', sourceTitle: 'Artist - Song (Official Video)' }),
+    { channel: 'Chan', q: 'Artist - Song (Official Video)' });
+  // An edited title is the user's own and goes as title.
+  assert.deepEqual(q({ title: 'Song', sourceTitle: 'Artist - Song (Official Video)' }), { title: 'Song' });
+  // Free text replaces fields and channel; the tags still ride along.
+  assert.deepEqual(
+    q({ query: ' Other Artist - Other Song ', artist: 'A', title: 'B', channel: 'C', sourceTitle: 'D', tags: ['pop'] }),
+    { q: 'Other Artist - Other Song', tags: 'pop' });
+  // Nothing to search for: no request at all, tags alone do not count.
+  assert.equal(DL.musicMetaQuery({ tags: ['pop'] }), '');
+  assert.equal(DL.musicMetaQuery(), '');
+});
+
+test('hub.js wires the automatic lookup and the free-text search box', () => {
+  assert.match(hubJs, /DL\.musicMetaQuery\(\{/);
+  assert.match(hubJs, /musicLookup\(\{ auto: true \}\)/);
+  assert.match(hubJs, /musicLookedUpFor !== musicSourceFor/);
+  // Enter in the search box must not submit the download form.
+  assert.match(hubJs, /musicQuery\.addEventListener\('keydown'[\s\S]{0,120}e\.preventDefault\(\)/);
+  assert.match(hubJs, /field\('musicQuery', 'Search for something else'/);
 });
