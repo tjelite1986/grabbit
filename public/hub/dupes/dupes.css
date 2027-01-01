@@ -259,3 +259,5 @@ a.dm-stat:hover { border-color: var(--accent); }
   .dm-table th, .dm-table td { padding: 8px 6px; }
   .dm-table thead th { white-space: normal; overflow-wrap: anywhere; }
 }
+.dm-gfix{margin-top:6px}
+.dm-fixbtn{white-space:nowrap}

@@ -112,4 +112,28 @@ function choose(members, rule = 'recommended', manualId = null) {
   };
 }
 
-module.exports = { choose, scoreMember, RULES, RULE_LABELS, CODEC_EFFICIENCY };
+
+// The one-click rule (Thomas, 2027-01-01): always keep the copy with the
+// highest resolution. Resolution (pixels) is the primary key; ties fall
+// back to the shared quality score (sharpness for pictures, codec-adjusted
+// picture data for videos, in-use/original bonuses), then to the oldest
+// copy. A generated copy (thumbnail, poster, cache) or a web-optimised
+// rendition is never the keeper while an original is in the group, which
+// chooseHighest inherits from the same originals filter as choose().
+function chooseHighest(members) {
+  const scores = new Map(members.map((m) => [m.id, scoreMember(m, members)]));
+  const originals = members.filter((m) => !m.derivative && !m.webOptimized);
+  const list = originals.length ? [...originals] : [...members];
+  const pick = list.sort((a, b) => (pixels(b) - pixels(a))
+    || (scores.get(b.id).score - scores.get(a.id).score)
+    || ((a.mtime_ms || 0) - (b.mtime_ms || 0))
+    || (a.id - b.id))[0];
+  return {
+    keepId: pick ? pick.id : null,
+    rule: "highest_resolution",
+    reasons: pick ? scores.get(pick.id).reasons : [],
+    scores,
+  };
+}
+
+module.exports = { choose, chooseHighest, scoreMember, RULES, RULE_LABELS, CODEC_EFFICIENCY };

@@ -429,8 +429,8 @@
 
       const intro = {
         identical: 'Files with exactly the same bytes. Generated thumbnails and posters are under Cache & Thumbnails.',
-        photos: 'Pictures that show the same image or look alike. Nothing is removed for you: pick what to keep in each group.',
-        videos: 'Videos that are the same despite other codecs, sizes or bitrates. Partial matches (a clip of a longer video) are listed but never removable.',
+        photos: 'Pictures that show the same image or look alike. One click fixes a group: the highest-resolution copy stays, the rest go to the Trash.',
+        videos: 'Videos that are the same despite other codecs, sizes or bitrates. One click fixes a group: the highest-resolution copy stays, the rest go to the Trash. Partial matches (a clip of a longer video) are listed but never removable.',
         cache: '',
       }[tab];
 
@@ -485,8 +485,32 @@
         }
         return null;
       }
+      async function runFixSelected(btn) {
+        const keys = keysHere();
+        if (!keys.length) return;
+        await busyBtn(btn, async () => {
+          try {
+            const out = await post('groups/fix-highest-batch', { keys, marks: Object.fromEntries(keys.filter((k) => selected.get(k)).map((k) => [k, selected.get(k)])) });
+            const lines = [
+              h('ul', { class: 'dm-sum' },
+                h('li', null, h('b', null, num(out.fixed.length)), ' groups fixed (highest resolution kept)'),
+                h('li', null, h('b', null, num(out.skipped.length)), ' skipped, untouched'),
+                h('li', null, h('b', null, num(out.failed.length)), ' failed')),
+              out.skipped.length ? h('details', { class: 'dm-blocked' }, h('summary', null, 'Why groups were skipped'),
+                h('ul', null, out.skipped.map((x) => h('li', null, h('b', null, x.key), ': ', x.reason)))) : null,
+              out.failed.length ? h('details', { class: 'dm-blocked' }, h('summary', null, 'What failed'),
+                h('ul', null, out.failed.map((x) => h('li', null, h('b', null, x.key), ': ', x.reason)))) : null,
+              h('p', { class: 'muted small' }, 'Removed copies are in the Trash and can be restored until it is emptied.'),
+            ];
+            await dialog('Fix selected – keep highest resolution', lines, []);
+            selected.clear();
+            viewGroups(body, generation, tab, r);
+          } catch (e) { toast(e.message); }
+        });
+      }
       fill(batchBar,
         h('span', { class: 'dm-batch-n' }),
+        tab === 'identical' || tab === 'photos' || tab === 'videos' ? h('button', { class: 'btn small', type: 'button', onclick: (e) => runFixSelected(e.currentTarget) }, 'Fix selected – keep highest resolution') : null,
         tab === 'identical' || tab === 'cache' ? h('button', { class: 'btn small danger', type: 'button', onclick: () => runBatch('trash_extras') }, 'Move selected to Trash') : null,
         h('button', { class: 'btn small ghost', type: 'button', onclick: () => runBatch('mark_reviewed') }, 'Mark selected as reviewed'),
         h('button', { class: 'btn small ghost', type: 'button', onclick: () => { selected.clear(); list.querySelectorAll('.dm-gsel').forEach((c) => { c.checked = false; }); updateBatch(); } }, 'Clear'));
@@ -535,6 +559,25 @@
 
     function groupCard(g, ctx) {
       const rec = g.members.find((m) => m.recommended) || g.members[0];
+      const fixButton = () => {
+        const oc = g.oneClick || { ok: false, reason: 'Cannot be fixed with one click' };
+        return h('button', { class: 'btn small dm-fixbtn', type: 'button', disabled: oc.ok ? null : true,
+          title: oc.ok ? 'Keep the highest-resolution copy. Every other copy goes to the trash (or its app trash) and can be restored. Nothing is deleted permanently.' : (oc.reason || 'Cannot be fixed with one click'),
+          onclick: async (e) => {
+            const btn = e.currentTarget;
+            await busyBtn(btn, async () => {
+              try {
+                const out = await post('groups/fix-highest', { key: g.key, mark: g.mark });
+                if (out.fixed) toast(`Fixed: kept ${out.keeperName} – ${num(out.done.length)} ${out.done.length === 1 ? 'copy' : 'copies'} moved to the Trash.`);
+                else toast(`Not fixed: ${out.reason}`);
+                ctx.rerender();
+              } catch (err) {
+                toast(err.message);
+                if (err.code === 'group_changed') { selected.delete(g.key); ctx.rerender(); }
+              }
+            });
+          } }, 'Fix – keep highest resolution');
+      };
       const head = h('div', { class: 'dm-ghead' },
         h('label', { class: 'dm-gselwrap', title: 'Select this group' },
           h('input', { type: 'checkbox', class: 'dm-gsel', value: g.key, checked: selected.has(g.key) ? true : null, 'aria-label': 'Select this group',
@@ -551,7 +594,8 @@
           h('div', { class: 'muted small' },
             `${plural(g.files, 'copy', 'copies')} - ${bytes(g.bytes)}${g.match === 'exact' ? ' each' : ' largest'}`,
             g.reclaim ? h('b', { class: 'dm-reclaim' }, ` - ${bytes(g.reclaim)} reclaimable`) : g.protected ? h('span', null, ' - ', ic('lock', 12), ' protected') : null),
-          h('div', { class: 'dm-apps' }, g.apps.map((a) => h('span', { class: 'chip' }, a)))),
+          h('div', { class: 'dm-apps' }, g.apps.map((a) => h('span', { class: 'chip' }, a))),
+          h('div', { class: 'dm-gfix' }, fixButton())),
         h('button', { class: 'dm-iconbtn dm-expand', type: 'button', 'aria-expanded': 'false', 'aria-label': 'Show the copies', onclick: (e) => toggleOpen(e.currentTarget) }, ic('expand')));
       const detail = h('div', { class: 'dm-gdetail', hidden: true });
       const card = h('article', { class: `dm-group${g.adult ? ' dm-adult' : ''}`, 'data-key': g.key }, head, detail);
@@ -638,7 +682,8 @@
         const deletes = g.members.filter((m) => m.action === 'delete' && !m.recommended);
         const deleteApp = deletes.length ? deletes[0].app || deletes[0].rootLabel : '';
         const actions = h('div', { class: 'dm-gactions' },
-          h('button', { class: 'btn small', type: 'button', onclick: () => compare(g) }, ic('compare', 14), ' Compare side by side'),
+          fixButton(),
+          h('button', { class: 'btn small ghost', type: 'button', onclick: () => compare(g) }, ic('compare', 14), ' Compare side by side'),
           act('keep', 'Keep', { title: 'Keep the recommended copy and mark the group reviewed' }),
           act('keep_both', g.files > 2 ? 'Keep multiple' : 'Keep both', { title: 'Every copy stays; the group is not offered again' }),
           act('keep_selected', 'Keep selected', { danger: true, confirm: confirmKeepSelected }),

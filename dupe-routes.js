@@ -89,6 +89,23 @@ function createRouter({ service, scanner, analyzer, models, trash, actorOf, kind
     const mark = MARK_RE.test(String(b.mark)) ? b.mark : null;
     return service.act(b.key, b.action, { keep, by: who(req), note, mark });
   }));
+  // One-click fix (2027-01-01): keep the highest-resolution copy, move
+  // every other copy through its existing safe route. Pre-flight is
+  // atomic per group: a group that cannot be fully fixed is left
+  // untouched and the answer says why.
+  r.post('/groups/fix-highest', wrap(async (req) => {
+    const b = req.body || {};
+    if (!KEY_RE.test(String(b.key))) throw new DupeError('Not a group key');
+    const mark = MARK_RE.test(String(b.mark)) ? b.mark : null;
+    return service.fixHighest(b.key, { by: who(req), mark });
+  }));
+  r.post('/groups/fix-highest-batch', wrap(async (req) => {
+    const b = req.body || {};
+    const keys = idList(b.keys, KEY_RE);
+    const marks = new Map(Object.entries(b.marks && typeof b.marks === 'object' ? b.marks : {}).filter(([k, v]) => KEY_RE.test(k) && MARK_RE.test(String(v))));
+    return service.fixHighestMany(keys, { by: who(req), marks });
+  }));
+
   r.post('/batch', wrap(async (req) => {
     const b = req.body || {};
     const keys = b.filter ? [] : idList(b.keys, KEY_RE);

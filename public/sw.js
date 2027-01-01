@@ -54,8 +54,8 @@
 // v62: 3.2.17 Adshortis genre change in the native player (A1G).
 // v63: 3.2.19 Review items: classify every match of a filter at once.
 // v64: 3.2.20 music filed in Lidarr's layout, with a track number field.
-// v65: 3.2.23 hub metadata lookup searches by itself and takes free text.
-const CACHE = 'grabbit-v65';
+// v66: 3.2.24 one-click duplicate fix keeps the highest resolution.
+const CACHE = 'grabbit-v66';
 const SHELL = [
   '/',
   '/share',

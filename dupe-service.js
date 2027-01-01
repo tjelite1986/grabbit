@@ -1558,8 +1558,14 @@ class DupeService {
   }
 
   publicGroup(g, adult = 'hide') {
+    let oneClick = { ok: false, reason: 'Cannot be fixed with one click', keeperId: null };
+    try {
+      const p = this.planOneClick(g);
+      oneClick = { ok: p.ok, reason: p.ok ? null : p.reason, keeperId: p.ok ? p.keeper.id : (p.keeperId || null) };
+    } catch {}
     return {
       ...g,
+      oneClick,
       members: g.members.map((m) => ({
         id: m.id, sha256: m.sha256, name: m.name, rel: m.rel, rootLabel: m.rootLabel, app: m.app, owner: m.owner,
         bytes: m.bytes, mtime_ms: m.mtime_ms, kind: m.kind, what: m.what, derivative: m.derivative, webOptimized: m.webOptimized,
@@ -1744,7 +1750,7 @@ class DupeService {
     return g.members.filter((m) => m.suggested && kinds.includes(m.action));
   }
 
-  async applyGroup(g, action, { keep, by }) {
+  async applyGroup(g, action, { keep, by, oneClick = false }) {
     const go = this.selectionOf(g, action, keep);
     const goIds = new Set(go.map((m) => m.id));
     const staying = g.members.filter((m) => !goIds.has(m.id));
@@ -1759,7 +1765,7 @@ class DupeService {
     // call before anything changes.
     const nearGoers = action === 'keep_selected' && g.match !== 'exact'
       ? go.filter((m) => m.action === 'delete' || m.action === 'hold-import') : [];
-    if (nearGoers.length > 1) {
+    if (nearGoers.length > 1 && !oneClick) {
       const error = 'Only one near-duplicate app copy can go at a time: these files are not identical, so keep the others selected and remove them one by one; nothing changed';
       for (const m of go) {
         out.refused.push({ id: m.id, name: m.name, error: m.action ? error : m.why || 'Kept', fix: m.action ? 'Keep all but one of the near-duplicate app copies selected.' : m.fix || null });
@@ -2116,6 +2122,118 @@ class DupeService {
   // --- batch ----------------------------------------------------------------------
   // action: trash_extras | mark_reviewed | ignore | keep_both
   // marks: group key -> mark, for the groups in `keys` (see checkMark).
+
+  // --- one-click fix: keep the highest resolution --------------------------------
+  // The one-click rule (2027-01-01): one button fixes a whole group. The
+  // keeper is the copy with the highest resolution; every other copy goes
+  // through its own existing safe route (Grabbit trash, app post delete,
+  // app hold, merge/link). Nothing is ever deleted permanently here.
+  //
+  // Pre-flight is atomic: every non-keeper copy is checked BEFORE anything
+  // moves. If any copy cannot go (protected with no delete capability, a
+  // partial video match, a copy whose removal depends on a different copy
+  // staying, a rendition relationship, an 18+/general crossing), the whole
+  // group is left untouched and the reason is returned. The keeper file is
+  // verified on disk before and its scan row after the removals; the
+  // per-copy routes themselves re-verify hashes/survivors as they run.
+  planOneClick(g) {
+    if (g.match === "partial") {
+      return { ok: false, reason: "A clip and its source are different videos: nothing to remove", blocked: [] };
+    }
+    const members = g.members;
+    const hasOriginal = members.some((x) => !x.deleted && !x.derivative && !x.webOptimized);
+    const generated = (m) => m.derivative || (m.webOptimized && hasOriginal);
+    const candidates = members.filter((m) => !m.deleted && !generated(m) && !this.isImportMember(m));
+    if (!candidates.length) return { ok: false, reason: "No copy in this group can stand as the keeper", blocked: [] };
+    const pick = quality.chooseHighest(candidates);
+    const keeper = candidates.find((m) => m.id === pick.keepId);
+    const blocked = [];
+    const goers = [];
+    const synth = [];
+    for (const m of members) {
+      if (m.id === keeper.id) continue;
+      if (m.dev === keeper.dev && m.ino === keeper.ino) continue; // another name for the keeper file itself
+      const fail = (error) => blocked.push({ id: m.id, name: m.name, error });
+      if (!m.action && m.id === g.keepId && m.owner === "grabbit" && !m.deleted && !generated(m) && !m.item_id && (!m.link || m.link === "none")) {
+        // The plan's own keeper, in a Grabbit folder, with nothing using
+        // it: it can go to Grabbit's trash like any other local copy when
+        // the highest-resolution copy is a different one. fixHighest sets
+        // the trash action on a clone before applying.
+        goers.push(m);
+        synth.push(m.id);
+        continue;
+      }
+      if (!m.action) {
+        const ad = this.adapters.get(m.root);
+        const appName = (ad && ad.app) || (this.rootOf(m.root) || {}).app || null;
+        fail(m.owner !== "grabbit" && !(ad && ad.caps.has("delete")) && appName ? `Protected \u2013 delete in ${appName}` : (m.why || "Protected: this copy cannot be removed here"));
+        continue;
+      }
+      if (m.action === "hold" && m.holdTo !== keeper.id) { fail("This copy can only be held against a different copy staying"); continue; }
+      if (m.action === "hold-import" && m.holdImportTo !== keeper.id) { fail("This import copy can only be held against a different copy staying"); continue; }
+      if (m.action === "merge" && keeper.owner !== "grabbit") { fail("The highest-resolution copy is not in a Grabbit folder, so references cannot be merged into it"); continue; }
+      if (m.action === "link" && keeper.root !== m.root) { fail("The highest-resolution copy is in another app, so this copy cannot be merged into it"); continue; }
+      if (m.action === "delete" && g.match !== "exact") {
+        if (keeper.root !== m.root) { fail("The highest-resolution copy is in another app, so this post cannot be deleted against it"); continue; }
+        if (keeper.sha256 === m.sha256) { fail("Identical to the kept copy (see the Identical tab)"); continue; }
+        if (this.audienceClass(keeper) !== this.audienceClass(m)) { fail("Kept: never matched across 18+ and general"); continue; }
+        if (relatedRenditions({ ...m, rootInfo: this.rootOf(m.root) }, { ...keeper, rootInfo: this.rootOf(keeper.root) })) { fail("An original and its web-optimised rendition: related versions, both stay"); continue; }
+      }
+      goers.push(m);
+    }
+    if (blocked.length) return { ok: false, reason: blocked[0].error, blocked, keeperId: keeper.id };
+    if (!goers.length) return { ok: false, reason: "Nothing to remove in this group", blocked: [], keeperId: keeper.id };
+    return { ok: true, keeper, goers, synth, reasons: pick.reasons };
+  }
+
+  keeperOnDisk(m) {
+    try { return fs.statSync(path.join(m.root, m.rel)).isFile(); } catch { return false; }
+  }
+
+  async fixHighest(key, { by = null, mark = undefined } = {}) {
+    const first = this.findMarked(key, mark, "keep_selected");
+    await this.refreshAppRefs({ members: first.members.filter((m) => this.refsAdapter(m.root)) });
+    const g = this.findMarked(key, mark, "keep_selected");
+    return this.exclusive(`fix_highest ${g.key}`, async () => {
+      const plan = this.planOneClick(g);
+      if (!plan.ok) return { fixed: false, reason: plan.reason, blocked: plan.blocked || [], keeperId: plan.keeperId || null };
+      if (!this.keeperOnDisk(plan.keeper)) {
+        return { fixed: false, reason: "The highest-resolution copy is not on disk; nothing changed", blocked: [], keeperId: plan.keeper.id };
+      }
+      const target = plan.synth && plan.synth.length
+        ? { ...g, members: g.members.map((m) => (plan.synth.includes(m.id) ? { ...m, action: "trash", state: "trash" } : m)) }
+        : g;
+      const out = await this.applyGroup(target, "keep_selected", { keep: [plan.keeper.id], by, oneClick: true });
+      if (out.refused.length) {
+        return { fixed: false, partial: out.done.length > 0, reason: "Some copies could not be removed; the group was not fully fixed", done: out.done, refused: out.refused, keeperId: plan.keeper.id };
+      }
+      const row = this.db.prepare("SELECT id FROM file_hashes WHERE id = ? AND gone_at IS NULL").get(plan.keeper.id);
+      if (!row || !this.keeperOnDisk(plan.keeper)) {
+        return { fixed: false, partial: true, reason: "The keeper copy could not be verified after the fix", done: out.done, refused: [], keeperId: plan.keeper.id };
+      }
+      this.invalidate();
+      return { fixed: true, keeperId: plan.keeper.id, keeperName: plan.keeper.name, done: out.done, bytes: out.bytes, reasons: plan.reasons };
+    });
+  }
+
+  // The selected-groups run: same rules per group, sequential, with an
+  // honest per-group outcome. A group that fails pre-flight is skipped
+  // untouched; nothing is hidden.
+  async fixHighestMany(keys, { by = null, marks = new Map() } = {}) {
+    const out = { fixed: [], skipped: [], failed: [] };
+    for (const key of keys) {
+      try {
+        const r = await this.fixHighest(key, { by, mark: marks.get(key) });
+        if (r.fixed) out.fixed.push({ key, keeperId: r.keeperId, removed: r.done.length, bytes: r.bytes });
+        else if (r.partial) out.failed.push({ key, reason: r.reason, refused: r.refused || [] });
+        else out.skipped.push({ key, reason: r.reason });
+      } catch (e) {
+        out.failed.push({ key, reason: e.message });
+      }
+    }
+    return out;
+  }
+
   async batch({ keys = [], marks = undefined, filter = null, action, dryRun = true, by = null, expect = null }) {
     if (!['trash_extras', 'mark_reviewed', 'ignore', 'keep_both'].includes(action)) throw new DupeError('Unknown batch action');
     // Copies move to the trash only from groups the owner picked one by one
